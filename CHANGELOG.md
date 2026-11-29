@@ -9,6 +9,10 @@ versioning.
 
 ### Changed
 
+- Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` bytes
+  needs `authorize=true` (new parameter): lint runs their init code, like
+  `renforge_eval`. Without `staged` it is classified `observational`.
+
 ### Fixed
 
 - A running game is never treated as isolated when it reports a relative save
