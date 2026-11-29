@@ -58,6 +58,24 @@ versioning.
   meaning, and the Live Editor's imports stay store names because its screens
   use them. The aliases live on the `builtins` module, so they still resolve
   while `renpy.reload_script()` has the store wiped.
+- Saving a game with the bridge injected no longer fails with "cannot pickle
+  '_thread.lock' object". In `init python`, `object` is Ren'Py's
+  `RevertableObject`, so the bridge's runtime objects (and the Live Editor's
+  coordinator IO) entered the rollback log and every save tried to pickle
+  their queues and locks. They now derive from the plain `builtins.object`.
+- Requests that load, restart, or quit the engine reach it instead of being
+  reported as errors, on every 8.x: a Quit, Load, or Main Menu button clicked
+  through `renforge_click_element`, and `renforge_saves(action="load")` on
+  Ren'Py 8.0 and 8.1, where the load runs inside the request (there is no
+  `invoke_in_main_thread` before 8.2). The bridge replies first; an inline
+  load replies `restarting: true` (with any `rescan_error`), and a queued load
+  on 8.2 and later reports `load.completed` once.
+- The bridge starts on Ren'Py 8.0, which has a single `config.label_callback`
+  instead of the `label_callbacks` list (the game's own callback still runs),
+  and records dialogue on 8.0-8.2, whose character callbacks carry no `what`:
+  the line as the say statement wrote it, with `[...]` interpolations
+  unsubstituted (substituting them again would rerun the game's expressions),
+  and for `extend` the previous line plus the extension.
 
 ## [0.7.6] - 2026-11-18
 
