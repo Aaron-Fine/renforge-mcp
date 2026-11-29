@@ -5,9 +5,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Iterable
 
+import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -156,31 +158,216 @@ def _version_tuple(version: str) -> tuple[int, int, int] | None:
     return tuple(int(component) for component in match.groups())
 
 
-def _sdk_internal_version(root: Path) -> str | None:
-    version_file = root / "renpy" / "vc_version.py"
+# renpy/__init__.py is about 20 KiB; anything far larger is not a version record.
+_VERSION_FILE_MAX_BYTES: Final = 256 * 1024
+
+
+def _read_version_file(path: Path) -> str:
+    """Text of a small regular file that records an engine version, or "" when unreadable.
+
+    The file is opened without blocking and must be a regular file (a link to
+    one is fine), so a FIFO or device planted in a game folder cannot stall
+    or flood the version check. A file over the cap, or not UTF-8, reads as "".
+    """
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        text = version_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeError):
-        return None
+        fd = os.open(path, flags)
+    except OSError:
+        return ""
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return ""
+        with os.fdopen(fd, "rb", closefd=False) as handle:
+            data = handle.read(_VERSION_FILE_MAX_BYTES + 1)
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+    if len(data) > _VERSION_FILE_MAX_BYTES:
+        return ""
+    try:
+        return data.decode("utf-8-sig")
+    except UnicodeError:
+        return ""
+
+
+def _sdk_internal_version(root: Path) -> str | None:
+    """Report the engine triple from an SDK or a distributed game.
+
+    Releases from 8.1 onward write ``version = '8.1.2.23090503'`` in
+    ``renpy/vc_version.py``. Ren'Py 8.0 writes only a numeric ``vc_version``
+    there and keeps the triple in ``renpy/__init__.py``, once for the Python 2
+    line and once for Python 3. The Python 3 triple is the one this bridge
+    runs, unless the build ships only Python 2 runtimes.
+    """
+    text = _read_version_file(root / "renpy" / "vc_version.py")
     match = re.search(
-        r"(?m)^\s*version\s*=\s*(['\"])(?P<version>\d+\.\d+\.\d+[^'\"]*)\1",
+        r"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>\d+\.\d+\.\d+[^'\"]*)\1",
         text,
     )
-    return match.group("version") if match else None
+    if match is not None:
+        return match.group("version")
+    init_text = _read_version_file(root / "renpy" / "__init__.py")
+    tuples: list[tuple[tuple[int, int, int], str | None]] = []
+    for found in re.finditer(
+        r"version_tuple\s*=\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?",
+        init_text,
+    ):
+        triple = tuple(int(found.group(index)) for index in range(1, 4))
+        tuples.append((triple, found.group(4)))
+    if not tuples:
+        return None
+    # A dual 7.5/8.0 build runs on Python 3 only when it ships a py3 runtime.
+    # With only lib/py2-* its launcher starts the Python 2 engine, the one
+    # its scripts are written for.
+    pick = max
+    try:
+        runtimes = [entry.name for entry in (root / "lib").iterdir()]
+    except OSError:
+        runtimes = []
+    if (any(name.startswith("py2-") for name in runtimes)
+            and not any(name.startswith("py3-") for name in runtimes)):
+        pick = min
+    triple, build = pick(tuples, key=lambda item: item[0])
+    version = ".".join(str(part) for part in triple)
+    if build is not None:
+        version = f"{version}.{build}"
+    return version
 
 
-def _compatible_sdk_version(installed: str, required: str) -> bool:
+def _compatible_sdk_version(installed: str, required: str, *, same_minor: bool = False) -> bool:
+    """Same major, and an installed version that is the same or newer.
+
+    With ``same_minor`` the minor must match too, with the same or a newer
+    patch: Ren'Py rejects scripts across a minor boundary (an 8.1 game does
+    not parse on 8.5), while a later patch of the same minor still loads them.
+    That stricter rule applies only to a version a game records for itself.
+    The build suffix after the triple is ignored.
+    """
     installed_tuple = _version_tuple(installed)
     required_tuple = _version_tuple(required)
     if installed_tuple is None or required_tuple is None:
         return False
-    return (
-        installed_tuple[0] == required_tuple[0]
-        and installed_tuple >= required_tuple
-    )
+    if installed_tuple[0] != required_tuple[0]:
+        return False
+    if same_minor:
+        return installed_tuple[1] == required_tuple[1] and installed_tuple[2] >= required_tuple[2]
+    return installed_tuple >= required_tuple
 
 
-def _validated_sdk_version(root: Path, required_version: str) -> str | None:
+PROJECT_FILE: Final = "renforge.json"
+
+
+MINIMUM_RUNTIME_MAJOR: Final = 8
+
+
+def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
+    """``renpy_version`` from the project's ``renforge.json``, if any.
+
+    Ren'Py never reads this file, so pinning a source project here changes
+    nothing about how the game runs. A missing or unparseable file, or one
+    without the key, pins nothing; a ``renpy_version`` that is not an
+    ``X.Y.Z`` string raises ``ValueError`` rather than being ignored.
+    """
+    try:
+        payload = json.loads(_read_version_file(root / PROJECT_FILE))
+    except ValueError:
+        return None
+    if not isinstance(payload, dict) or "renpy_version" not in payload:
+        return None
+    version = payload["renpy_version"]
+    triple = _version_tuple(version) if isinstance(version, str) else None
+    if triple is None or not re.fullmatch(r"\d+\.\d+\.\d+", version.strip()):
+        raise ValueError(
+            f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got {version!r}"
+        )
+    return triple
+
+
+def bundled_engine_version(project_root: Path) -> str | None:
+    """Return the ``X.Y.Z`` engine a game was made for, or None.
+
+    In order: ``renpy_version`` in the project's ``renforge.json`` (an explicit
+    pin for source projects); the shipped engine's ``renpy/vc_version.py``
+    (``8.1.2.23090503`` becomes ``8.1.2``); then ``game/script_version.txt``
+    (``(8, 5, 2)``), which Ren'Py writes into builds. Adding a
+    ``script_version.txt`` to a source project is not a neutral pin: Ren'Py
+    turns developer mode off when it exists. A project with none of these keeps
+    the stable SDK.
+    """
+    root = Path(project_root)
+    triple = _declared_project_version(root) or _version_tuple(_sdk_internal_version(root) or "")
+    if triple is None:
+        declared = _read_version_file(root / "game" / "script_version.txt")
+        match = re.match(r"^\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", declared)
+        if match is None:
+            return None
+        triple = tuple(int(part) for part in match.groups())
+    return f"{triple[0]}.{triple[1]}.{triple[2]}"
+
+
+def _follows_game_engine(version: str) -> bool:
+    """Whether a version selector means the game's own engine when it names one:
+    ``stable``, or no selector."""
+    return not version or version == "stable"
+
+
+def _requested_version(version: str, project_root: Path | None) -> tuple[str, bool]:
+    """The selector to resolve, and whether it is the engine the game records.
+
+    ``stable`` (or no selector) with a project that records its engine means
+    that engine; anything else is the caller's own choice and is kept.
+    """
+    if project_root is not None and _follows_game_engine(version):
+        bundled = bundled_engine_version(project_root)
+        if bundled is not None:
+            return bundled, True
+    return version, False
+
+
+def require_supported_runtime(version: str = "stable", *, project_root: Path) -> None:
+    """Reject legacy game/SDK engines before runtime launch has side effects.
+
+    Raises :class:`~renforge.launch_env.LaunchError` with
+    ``UNSUPPORTED_RENPY_VERSION`` when the game's own engine or the SDK that
+    ``version`` selects for it is older than 8.0, and ``INVALID_RENPY_VERSION``
+    for a malformed ``version`` or ``renforge.json`` pin. Nothing is
+    downloaded, written or launched.
+    """
+    from .launch_env import LaunchError
+
+    try:
+        bundled = bundled_engine_version(project_root)
+        requested, _from_game = _requested_version(version, project_root)
+        selected = _validate_version_identifier(_resolve_version(requested))
+        majors = [(source, candidate, int(candidate.split(".", 1)[0]))
+                  for source, candidate in (("bundled_engine", bundled), ("selected_sdk", selected))
+                  if candidate is not None]
+    except (ValueError, TypeError) as exc:
+        raise LaunchError(
+            "INVALID_RENPY_VERSION",
+            str(exc),
+            phase="checking_runtime_compatibility",
+            suggested_fix="Pass version='stable' or a version such as 8.3.7, and check renforge.json's renpy_version.",
+            details={"version": version if isinstance(version, str) else repr(version)},
+        ) from exc
+    for source, candidate, major in majors:
+        if major < MINIMUM_RUNTIME_MAJOR:
+            raise LaunchError(
+                "UNSUPPORTED_RENPY_VERSION",
+                f"Ren'Py {candidate} is incompatible with RenForge runtime control; Ren'Py 8.0 or newer is required.",
+                phase="checking_runtime_compatibility",
+                suggested_fix="Use a game build targeting Ren'Py 8.x or newer.",
+                details={"source": source, "detected_version": bundled,
+                         "selected_version": selected, "minimum_version": "8.0.0"},
+            )
+
+
+def _validated_sdk_version(root: Path, required_version: str, *, same_minor: bool = False) -> str | None:
+    """The installed version of the SDK at ``root``, or None if it is unusable or incompatible.
+
+    ``same_minor`` applies the game-engine rule of :func:`_compatible_sdk_version`.
+    """
     try:
         launcher = _find_entrypoint(root)
         real_root = root.resolve(strict=True)
@@ -194,19 +381,23 @@ def _validated_sdk_version(root: Path, required_version: str) -> str | None:
     if real_launcher.suffix != ".py" and os.name != "nt" and not os.access(real_launcher, os.X_OK):
         return None
     installed_version = _sdk_internal_version(real_root)
-    if installed_version is None or not _compatible_sdk_version(installed_version, required_version):
+    if installed_version is None or not _compatible_sdk_version(
+        installed_version, required_version, same_minor=same_minor
+    ):
         return None
     return installed_version
 
 
-def _first_valid_sdk(candidates: Iterable[Path], version: str) -> Path | None:
+def _first_valid_sdk(candidates: Iterable[Path], version: str, *, same_minor: bool = False) -> Path | None:
+    """The first candidate SDK root compatible with ``version``, resolved, or None."""
     for candidate in candidates:
-        if _validated_sdk_version(candidate, version) is not None:
+        if _validated_sdk_version(candidate, version, same_minor=same_minor) is not None:
             return candidate.resolve()
     return None
 
 
-def _cache_candidates(version: str) -> list[Path]:
+def _cache_candidates(version: str, *, same_minor: bool = False) -> list[Path]:
+    """Cached SDK roots to try for ``version``: its own cache slot, then compatible ones, oldest first."""
     cache_root = _cache_dir()
     exact = _cache_version_dir(version)
     resolved_cache_root = cache_root.resolve(strict=False)
@@ -226,7 +417,7 @@ def _cache_candidates(version: str) -> list[Path]:
             continue
         if not admissible or not is_directory or child == exact:
             continue
-        installed = _validated_sdk_version(child, version)
+        installed = _validated_sdk_version(child, version, same_minor=same_minor)
         installed_tuple = _version_tuple(installed or "")
         if installed_tuple is not None:
             compatible.append((installed_tuple, child))
@@ -416,36 +607,58 @@ def get_or_install_sdk(
     version: str = "stable",
     *,
     project_root: Path | None = None,
+    project_sdks: bool = True,
 ) -> RenpySdk:
     """
     Discover or prepare a Ren'Py SDK directory.
+
+    With ``stable`` and a project that records its engine (see
+    :func:`bundled_engine_version`), that engine is the requested version, and
+    a project-local or cached SDK must have the same minor. Otherwise any SDK
+    of the same major that is the same or newer qualifies, as before. An
+    ``RENPY_SDK_HOME`` SDK is the user's explicit choice and is always judged
+    by that major-version rule, even for a game that records another minor,
+    and for such a game it comes before an SDK the project ships.
+    ``project_sdks=False`` skips SDKs found inside the project (for callers
+    that must not run code the project ships).
 
     Discovery never rewrites files under the chosen SDK root. Graph inspection
     injects an isolated dump adapter into the ``compile --json-dump``
     subprocess instead of patching ``renpy/dump.py``.
     """
-    resolved_version = _validate_version_identifier(_resolve_version(version))
-    if project_root is not None:
-        local_root = _first_valid_sdk(
-            _project_candidate_roots(project_root, resolved_version),
-            resolved_version,
-        )
-        if local_root is not None:
-            return RenpySdk(version=resolved_version, root=local_root)
-
+    requested, from_game = _requested_version(version, project_root)
+    resolved_version = _validate_version_identifier(_resolve_version(requested))
     explicit_root = _first_valid_sdk(
         _explicit_candidate_roots(resolved_version),
         resolved_version,
     )
+    # For a game that records its engine, the user's RENPY_SDK_HOME comes
+    # before an SDK the project ships; otherwise the project's SDK comes first,
+    # as before.
+    if from_game and explicit_root is not None:
+        return RenpySdk(version=resolved_version, root=explicit_root)
+    if project_root is not None and project_sdks:
+        local_root = _first_valid_sdk(
+            _project_candidate_roots(project_root, resolved_version),
+            resolved_version,
+            same_minor=from_game,
+        )
+        if local_root is not None:
+            return RenpySdk(version=resolved_version, root=local_root)
+
     if explicit_root is not None:
         return RenpySdk(version=resolved_version, root=explicit_root)
 
-    cached_root = _first_valid_sdk(_cache_candidates(resolved_version), resolved_version)
+    cached_root = _first_valid_sdk(
+        _cache_candidates(resolved_version, same_minor=from_game), resolved_version, same_minor=from_game
+    )
     if cached_root is not None:
         return RenpySdk(version=resolved_version, root=cached_root)
 
     with _sdk_install_lock(resolved_version):
-        cached_root = _first_valid_sdk(_cache_candidates(resolved_version), resolved_version)
+        cached_root = _first_valid_sdk(
+            _cache_candidates(resolved_version, same_minor=from_game), resolved_version, same_minor=from_game
+        )
         if cached_root is not None:
             return RenpySdk(version=resolved_version, root=cached_root)
 
@@ -456,12 +669,23 @@ def get_or_install_sdk(
             dir=cache_root.parent,
         ) as scratch:
             scratch_dir = Path(scratch)
-            archive_path = _download_archive(_archive_url(resolved_version), scratch_dir)
+            try:
+                archive_path = _download_archive(_archive_url(resolved_version), scratch_dir)
+            except (HTTPError, URLError, OSError) as exc:
+                if not from_game:
+                    raise
+                raise ValueError(
+                    f"Could not download Ren'Py {resolved_version}, the engine this game records ({exc}). "
+                    f"Pin another release of that minor in {PROJECT_FILE} (renpy_version), pass an explicit "
+                    "version, or set RENPY_SDK_HOME."
+                ) from exc
             extraction_root = scratch_dir / "extracted"
             extraction_root.mkdir(parents=True, exist_ok=True)
             _extract_archive(archive_path, extraction_root)
             discovered_root = _find_sdk_root(extraction_root)
-            if _validated_sdk_version(discovered_root, resolved_version) is None:
+            # For a game's recorded engine, a download of another minor (a
+            # mirror's substitute) must not fill that version's cache slot.
+            if _validated_sdk_version(discovered_root, resolved_version, same_minor=from_game) is None:
                 raise ValueError(
                     f"Downloaded Ren'Py SDK is invalid or incompatible with {resolved_version}."
                 )
