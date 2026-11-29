@@ -276,6 +276,10 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "Lint timeout in seconds. `0` derives `min(180, max(1, attestation_timeout*3))` (90 seconds by "
                 "default); explicit values are clamped to 1-600."
             ),
+            "authorize": (
+                "Explicitly authorize `staged` bytes when `RENFORGE_POLICY=enforce`: lint runs their init code "
+                "with your privileges, like `renforge_eval`."
+            ),
         },
         parameter_schemas={
             "checks": {"items": _enum("lint")},
