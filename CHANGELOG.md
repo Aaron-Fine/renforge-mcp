@@ -12,6 +12,11 @@ versioning.
 - Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` bytes
   needs `authorize=true` (new parameter): lint runs their init code, like
   `renforge_eval`. Without `staged` it is classified `observational`.
+- Every write receipt uses `/`: the savedir receipt of `renforge_saves save`
+  and the save files `renforge_saves import` copied were native paths
+  (backslashes on Windows). Inside the project a savedir receipt is now
+  project-relative, like every other receipt; the `savedir` field keeps the
+  form the bridge reported.
 
 ### Fixed
 
