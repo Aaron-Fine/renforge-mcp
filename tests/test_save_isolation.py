@@ -9,7 +9,7 @@ import shutil
 import stat
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from types import SimpleNamespace
 
 import pytest
@@ -32,6 +32,7 @@ from renforge.save_isolation import (
     resolve_launch_isolation,
     reuse_keeps_isolation,
 )
+from renforge.util.files import receipt_path
 
 
 @pytest.fixture
@@ -1599,7 +1600,10 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     home = tmp_path / "home"
 
     done = import_host_slots(project, dest, slot="1-1", home=home)
-    assert done["files_touched"] == [str(dest / "1-1-LT1.save"), str(dest / "1-1-LT1.save.json")]
+    assert [Path(item) for item in done["files_touched"]] == [
+        (dest / "1-1-LT1.save").resolve(),
+        (dest / "1-1-LT1.save.json").resolve(),
+    ]
 
     none = import_host_slots(project, dest, slot="9-9", home=home)
     assert none["code"] == "NO_MATCHING_SAVE_SLOTS"
@@ -1617,11 +1621,77 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     monkeypatch.setattr(save_isolation, "replace_file_at_nofollow", disk_full_on)
     failed = import_host_slots(project, dest, pattern="*", home=home)
     assert failed["code"] == "SAVE_IMPORT_FAILED"
-    assert failed["files_touched"] == [
-        str(dest / "1-1-LT1.save"),
-        str(dest / "1-1-LT1.save.json"),
-        str(dest / "2-1-LT1.save"),
+    assert [Path(item) for item in failed["files_touched"]] == [
+        (dest / "1-1-LT1.save").resolve(),
+        (dest / "1-1-LT1.save.json").resolve(),
+        (dest / "2-1-LT1.save").resolve(),
     ]
+
+
+def _windows_receipt(project_root, path) -> str:
+    """``receipt_path`` as it answers on Windows: the same file under a drive, ``/``-separated."""
+    return PureWindowsPath("C:\\", *Path(path).resolve().parts[1:]).as_posix()
+
+
+@pytest.mark.parametrize("windows", [False, True], ids=["native", "windows"])
+def test_save_import_and_savedir_receipts_are_posix_paths(
+    tmp_path: Path, host_save_root: Path, monkeypatch, windows: bool
+) -> None:
+    # One receipt rule (util.files.receipt_path) on every OS: the save files
+    # an import copied and the savedir a save wrote use /, and each names its
+    # file when read back as a path. The windows case swaps in the rule as it
+    # answers there, so a receipt built with str(path) shows its backslashes.
+    import renforge.save_isolation as save_isolation
+    from renforge.tools import live
+
+    if windows:
+        monkeypatch.setattr(save_isolation, "receipt_path", _windows_receipt)
+        monkeypatch.setattr(live, "receipt_path", _windows_receipt)
+    project, host_saves = _host_project(tmp_path, host_save_root)
+    (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
+    (host_saves / "1-1-LT1.save.json").write_text("{}", encoding="utf-8")
+    dest = tmp_path / "session" / "saves"
+    dest.mkdir(parents=True)
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(dest)}
+
+    imported = import_host_slots(project, dest, slot="1-1", home=tmp_path / "home")
+    saved = live._save_slot_with_receipt(str(project), "1-1", "", FakeClient())
+
+    receipts = imported["files_touched"] + saved["files_touched"]
+    files = [dest / "1-1-LT1.save", dest / "1-1-LT1.save.json", dest]
+    assert len(receipts) == len(files)
+    for receipt, path in zip(receipts, files):
+        assert "\\" not in receipt, receipt
+        if windows:
+            assert PureWindowsPath(receipt) == PureWindowsPath("C:\\", *path.resolve().parts[1:])
+        else:
+            assert Path(receipt) == path.resolve()
+
+
+def test_receipt_path_names_a_link_loop_without_raising(tmp_path: Path, monkeypatch) -> None:
+    # Python 3.11 and 3.12 raise RuntimeError from a non-strict resolve() of a
+    # symlink loop (3.13 does not), so the loop is simulated: a receipt for
+    # a savedir swapped for a looping link must still name it, not raise.
+    project = tmp_path / "proj"
+    project.mkdir()
+    loop = tmp_path / "saves"
+
+    class _LoopingPath(type(Path())):
+        def resolve(self, strict=False):
+            if self.name == loop.name:
+                raise RuntimeError(f"Symlink loop from {str(self)!r}")
+            return super().resolve(strict)
+
+    # Only util.files sees the looping Path; pathlib stays real for the rest.
+    from renforge.util import files as files_module
+
+    monkeypatch.setattr(files_module, "Path", _LoopingPath)
+
+    assert receipt_path(project, loop) == loop.absolute().as_posix()
+    assert receipt_path(project, str(loop)) == loop.absolute().as_posix()
 
 
 def test_import_receipt_reaches_the_activity_journal(
@@ -1665,12 +1735,14 @@ def test_import_receipt_reaches_the_activity_journal(
         live._SESSIONS.pop(live._key(project), None)
 
     assert result["ok"] is True
-    assert result["files_touched"] == [str(dest / "1-1-LT1.save")]
+    receipt = receipt_path(project, dest / "1-1-LT1.save")
+    assert result["files_touched"] == [receipt]
+    assert Path(receipt) == (dest / "1-1-LT1.save").resolve()
     lines = (project / ".renforge" / "activity.jsonl").read_text(encoding="utf-8").splitlines()
     entry = json.loads(lines[-1])
     assert entry["name"] == "renforge_saves"
     assert entry["files_touched_recorded"] is True
-    assert entry["files_touched"] == [str(dest / "1-1-LT1.save")]
+    assert entry["files_touched"] == [receipt]
 
 
 def test_every_exposure_check_counts_the_projects_game_saves(tmp_path: Path) -> None:
