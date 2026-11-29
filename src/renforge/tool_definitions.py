@@ -287,6 +287,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "Start or attach a running game session with Live Editor enabled by default (pass editor=false for non-editor "
             "runtime launch). Launch starts the background startup flow, usually returning while startup is still in progress; "
             "poll `renforge_launch_status` and capture with `renforge_screenshot` before interaction. "
+            "Runtime control requires Ren'Py 8.0 or newer: a pre-8 game or selected SDK returns "
+            "UNSUPPORTED_RENPY_VERSION before SDK download, bridge injection, or process launch (an explicit newer "
+            "SDK does not bypass a legacy game), and a malformed `version` returns INVALID_RENPY_VERSION. "
             "Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) "
             "to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's "
             "normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started "
@@ -319,7 +322,14 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "`language_applied` is `true`, `false`, or `null` when the bridge did not report a language; a "
                 "successful launch with the default savedir adds a `warning` because it changed the stored preference."
             ),
-            "version": "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`).",
+            "version": (
+                "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). "
+                "`stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the "
+                "shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else "
+                "the configured stable SDK. For a game that records its engine, a project or cached SDK must have the "
+                "same minor; an explicit version, a project with no record, and RENPY_SDK_HOME accept any SDK of the "
+                "same major that is the same or newer."
+            ),
             "editor": "Enable/disable live editor injection; default True for interactive work.",
             "display": (
                 "Display strategy: `auto`, `native`, `xvfb`, or `external`. The accepted token `none` returns an error because "

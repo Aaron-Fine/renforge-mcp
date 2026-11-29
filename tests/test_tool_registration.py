@@ -3,6 +3,8 @@ import inspect
 import json
 from pathlib import Path
 
+import pytest
+
 from renforge.server import create_app
 from renforge.tool_definitions import TOOL_DEFINITIONS
 from renforge.tool_registration import DOMAIN_MODULES
@@ -422,14 +424,15 @@ def test_validate_never_uses_a_project_local_sdk(monkeypatch, tmp_path) -> None:
 
     assert result["ok"] is True, result
     assert result["sdk_version"] == "8.5.3"
-    assert captured == {"version": "stable"}
+    # The game's recorded engine still picks the minor; SDKs inside the project never run.
+    assert captured == {"version": "stable", "project_root": project.resolve(), "project_sdks": False}
 
     captured.clear()
     explicit = wrapper(str(project), version="8.5.3")
 
     assert explicit["ok"] is True, explicit
     assert explicit["sdk_version"] == "8.5.3"
-    assert captured == {"version": "8.5.3"}
+    assert captured == {"version": "8.5.3", "project_root": project.resolve(), "project_sdks": False}
 
 
 def test_validate_does_not_log_staged_source_text(monkeypatch, tmp_path) -> None:
@@ -581,3 +584,41 @@ def test_validate_wrapper_returns_editor_error_measurements(monkeypatch, tmp_pat
     assert unsupported["ok"] is False
     assert isinstance(unsupported["error"], str)
     assert unsupported["code"] == "VALIDATE_CHECKS_UNSUPPORTED"
+
+
+def test_validate_reports_a_malformed_renforge_json_pin(monkeypatch, tmp_path) -> None:
+    import renforge.tools.validate as validate_tool
+
+    project = _validate_project(tmp_path)
+    (project / "renforge.json").write_text('{"renpy_version": "8.5"}', encoding="utf-8")
+    monkeypatch.setattr(validate_tool, "get_or_install_sdk",
+                        lambda *_a, **_k: pytest.fail("must not resolve an SDK for a malformed pin"))
+    wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
+
+    result = wrapper(str(project))
+
+    assert result["ok"] is False
+    assert result["code"] == "INVALID_RENPY_VERSION"
+    assert "renpy_version" in result["error"]
+    assert result["checks"] == ["lint"]
+    assert result["details"] == {"version": "stable", "project_path": str(project)}
+
+
+def test_validate_refuses_a_project_on_an_engine_older_than_8(monkeypatch, tmp_path) -> None:
+    """The shadow lint's save adapter needs Ren'Py 8; a project that records 7.x is refused, as a launch is."""
+    import renforge.tools.validate as validate_tool
+
+    project = _validate_project(tmp_path)
+    (project / "renforge.json").write_text('{"renpy_version": "7.4.11"}', encoding="utf-8")
+    monkeypatch.setattr(validate_tool, "get_or_install_sdk",
+                        lambda *_a, **_k: pytest.fail("must not resolve an SDK below 8.0"))
+    wrapper = build_tool_wrappers(_MetadataToolRegistry())["renforge_validate"]
+
+    result = wrapper(str(project))
+
+    assert result["ok"] is False
+    assert result["code"] == "UNSUPPORTED_RENPY_VERSION"
+    assert result["details"]["project_path"] == str(project)
+    assert result["details"]["minimum_version"] == "8.0.0"
+    assert result["checks"] == ["lint"]
+

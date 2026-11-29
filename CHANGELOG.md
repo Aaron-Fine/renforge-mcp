@@ -7,7 +7,31 @@ versioning.
 
 ### Added
 
+- Launches refuse a game or SDK older than Ren'Py 8.0 with
+  `UNSUPPORTED_RENPY_VERSION` before any SDK download, bridge injection, or
+  process launch, and a malformed `version` selector or `renforge.json` pin
+  with `INVALID_RENPY_VERSION`. Autopilot and the Python launcher apply the
+  same check. A build that ships both a 7.5 and an 8.0 engine counts as 8.0
+  only when it ships a Python 3 runtime.
+- A project can pin its engine with `{"renpy_version": "X.Y.Z"}` in
+  `renforge.json` at the project root. Ren'Py never reads that file. The demo
+  game pins 8.5.3 this way.
+
 ### Changed
+
+- `version="stable"` now follows the game's own engine: the `renforge.json`
+  pin, then the shipped `renpy/vc_version.py` (or `renpy/__init__.py` on
+  Ren'Py 8.0), then `game/script_version.txt`. For such a game a project-local
+  or cached SDK is used only within the same minor version, with the same or a
+  newer patch, because Ren'Py does not load scripts across a minor version, so
+  RenForge may download more SDKs than before. An explicit `version`, a
+  project that records no engine, and an SDK in `RENPY_SDK_HOME` keep the
+  previous rule (same major, same or newer); `RENPY_SDK_HOME` wins even for a
+  game that records another minor, and before an SDK such a project ships. `renforge_validate` follows the game's
+  engine too, still without using an SDK inside the project, and refuses
+  engines older than 8.0 and malformed selectors or pins as a launch does. A
+  download that turns out to be another minor is not cached under the
+  recorded version.
 
 ### Fixed
 
