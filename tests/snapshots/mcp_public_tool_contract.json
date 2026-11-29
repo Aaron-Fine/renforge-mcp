@@ -1395,7 +1395,7 @@
       "openWorldHint": true,
       "readOnlyHint": false
     },
-    "description": "Start or attach a running game session with Live Editor enabled by default (pass editor=false for non-editor runtime launch). Launch starts the background startup flow, usually returning while startup is still in progress; poll `renforge_launch_status` and capture with `renforge_screenshot` before interaction. Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started by another process has no `session_id`; its `isolation` is what its bridge reports). It may download/cache the selected SDK, inject session-owned `.rpy` files and editor assets under `game/`, and publish authenticated ownership/bridge metadata under `.renforge/control/`. `renforge_stop` removes only owned session artifacts. Copy selected host slots into an isolated session with `renforge_saves(action=\"import\")` instead of bind-mounting the user tree.",
+    "description": "Start or attach a running game session with Live Editor enabled by default (pass editor=false for non-editor runtime launch). Launch starts the background startup flow, usually returning while startup is still in progress; poll `renforge_launch_status` and capture with `renforge_screenshot` before interaction. Runtime control requires Ren'Py 8.0 or newer: a pre-8 game or selected SDK returns UNSUPPORTED_RENPY_VERSION before SDK download, bridge injection, or process launch (an explicit newer SDK does not bypass a legacy game), and a malformed `version` returns INVALID_RENPY_VERSION. Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started by another process has no `session_id`; its `isolation` is what its bridge reports). It may download/cache the selected SDK, inject session-owned `.rpy` files and editor assets under `game/`, and publish authenticated ownership/bridge metadata under `.renforge/control/`. `renforge_stop` removes only owned session artifacts. Copy selected host slots into an isolated session with `renforge_saves(action=\"import\")` instead of bind-mounting the user tree.",
     "parameters": {
       "additionalProperties": false,
       "properties": {
@@ -1487,7 +1487,7 @@
         },
         "version": {
           "default": "stable",
-          "description": "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`).",
+          "description": "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). `stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else the configured stable SDK. For a game that records its engine, a project or cached SDK must have the same minor; an explicit version, a project with no record, and RENPY_SDK_HOME accept any SDK of the same major that is the same or newer.",
           "type": "string"
         },
         "warp": {

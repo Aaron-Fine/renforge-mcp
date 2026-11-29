@@ -1,6 +1,7 @@
 import inspect
 import io
 import os
+import sys
 import tarfile
 import uuid
 from contextlib import contextmanager
@@ -153,6 +154,275 @@ def test_explicit_sdk_dump_py_is_never_rewritten(
 def test_get_or_install_sdk_has_no_sdk_source_patch_flag() -> None:
     assert "patch_json_dump" not in inspect.signature(sdk.get_or_install_sdk).parameters
     assert not hasattr(sdk, "_patch_sdk_json_dump")
+
+
+def test_renpy_8_0_version_tuple_identifies_the_python3_line(tmp_path: Path) -> None:
+    root = tmp_path / "sdk"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 22090809\n")
+    (root / "renpy" / "__init__.py").write_text(
+        "if PY2:\n"
+        "    version_tuple = (7, 5, 3, vc_version)\n"
+        "else:\n"
+        "    version_tuple = (8, 0, 3, vc_version)\n",
+        encoding="utf-8",
+    )
+    (root / "renpy.py").write_text("print('renpy')\n")
+
+    assert sdk._sdk_internal_version(root) == "8.0.3"
+    assert sdk._validated_sdk_version(root, "8.0.3") == "8.0.3"
+    assert sdk._validated_sdk_version(root, "8.1.0") is None
+    assert sdk.bundled_engine_version(root) == "8.0.3"
+
+
+def test_a_dual_build_with_only_python2_runtimes_is_its_python2_engine(tmp_path: Path) -> None:
+    """A dual 7.5.3/8.0.3 build with lib/py2-* only; its scripts are Python 2."""
+    root = tmp_path / "game"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 22090809\n")
+    (root / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 5, 3, vc_version)\nelse:\n    version_tuple = (8, 0, 3, vc_version)\n",
+        encoding="utf-8",
+    )
+    for runtime in ("py2-linux-x86_64", "py2-windows-x86_64", "python2.7"):
+        (root / "lib" / runtime).mkdir(parents=True)
+    assert sdk._sdk_internal_version(root).startswith("7.5.3")
+    (root / "lib" / "py3-linux-x86_64").mkdir()
+    assert sdk._sdk_internal_version(root).startswith("8.0.3")
+
+
+def test_a_python2_build_records_its_version_as_a_unicode_literal(tmp_path: Path) -> None:
+    """A Python 2 build records `version = u'7.7.3.24061702'`."""
+    root = tmp_path / "game"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("branch = u'fix'\nversion = u'7.7.3.24061702'\n")
+    assert sdk._sdk_internal_version(root) == "7.7.3.24061702"
+
+
+def test_newer_same_minor_patch_satisfies_older_request(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cache_sdk = _write_fake_sdk(tmp_path / "cache" / "8.1.2", "8.1.2.23090503")
+    _write_fake_sdk(tmp_path / "cache" / "8.5.3", "8.5.3.26010101")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_sdk.parent))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setattr(
+        sdk,
+        "_download_archive",
+        lambda *_args, **_kwargs: pytest.fail("download must not be attempted"),
+    )
+
+    discovered = sdk.get_or_install_sdk("8.1.0")
+
+    assert discovered.root == cache_sdk
+
+
+def test_older_same_minor_patch_does_not_satisfy_newer_request(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    cache_dir = tmp_path / "cache"
+    _write_fake_sdk(cache_dir / "8.1.0", "8.1.0.22010101")
+    archive_path = _write_fake_sdk_archive(tmp_path, "8.1.2")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.setenv(sdk.RENPY_SDK_ARCHIVE_URL_ENV, archive_path.as_uri())
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    discovered = sdk.get_or_install_sdk("8.1.2")
+
+    assert discovered.root == cache_dir / "8.1.2"
+    assert (discovered.root / "renpy" / "vc_version.py").read_text() == "version = '8.1.2'\n"
+
+
+def test_an_explicit_version_keeps_the_major_version_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """An explicit selector is the caller's choice: a newer minor of the same major still serves it."""
+    cache_dir = tmp_path / "cache"
+    newer_minor = _write_fake_sdk(cache_dir / "8.5.3", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+
+    assert sdk.get_or_install_sdk("8.1.2").root == newer_minor
+
+
+def test_a_game_that_records_its_minor_never_gets_another_minor_from_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script_version.txt").write_text("(8, 1, 2)\n", encoding="utf-8")
+    cache_dir = tmp_path / "cache"
+    newer_minor = _write_fake_sdk(cache_dir / "8.5.3", "8.5.3.26051504")
+    archive_path = _write_fake_sdk_archive(tmp_path, "8.1.2")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.setenv(sdk.RENPY_SDK_ARCHIVE_URL_ENV, archive_path.as_uri())
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    discovered = sdk.get_or_install_sdk("stable", project_root=project)
+
+    assert discovered.root == cache_dir / "8.1.2"
+    assert newer_minor.exists()
+
+
+def test_renpy_sdk_home_wins_whatever_the_game_records(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """RENPY_SDK_HOME is the user's explicit choice; the same-minor rule never overrides it."""
+    home_sdk = _write_fake_sdk(tmp_path / "my-sdk", "8.6.0.26100101")
+    monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(home_sdk))
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "empty-cache"))
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+
+    # No project at all, the configured stable is an older minor.
+    assert sdk.get_or_install_sdk("stable").root == home_sdk
+    # A game that records 8.1.2 still gets the user's SDK.
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == home_sdk
+
+
+def test_a_project_without_a_version_record_keeps_the_major_version_rule(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    local = _write_fake_sdk(project / "renpy-sdk", "8.6.0.26100101")
+    cache_dir = tmp_path / "cache"
+    cached_newer = _write_fake_sdk(cache_dir / "8.6.0", "8.6.0.26100101")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "8.5.3")
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
+    # Without project SDKs, a newer cached minor serves a project that records nothing.
+    assert sdk.get_or_install_sdk("stable", project_root=project, project_sdks=False).root == cached_newer
+
+
+def test_without_project_sdks_the_game_engine_still_picks_the_minor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    _write_fake_sdk(project / "renpy-sdk", "8.1.2.23090503")  # project-controlled: never used here
+    cache_dir = tmp_path / "cache"
+    cached = _write_fake_sdk(cache_dir / "8.1.3", "8.1.3.23091801")
+    _write_fake_sdk(cache_dir / "8.5.3", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    assert sdk.get_or_install_sdk("stable", project_root=project, project_sdks=False).root == cached
+
+
+def test_a_failed_download_of_the_recorded_engine_says_how_to_choose_another(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from urllib.error import HTTPError
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script_version.txt").write_text("(8, 1, 9)\n", encoding="utf-8")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    def not_served(url, _destination):
+        raise HTTPError(url, 404, "Not Found", None, None)
+
+    monkeypatch.setattr(sdk, "_download_archive", not_served)
+    with pytest.raises(ValueError, match="renforge.json"):
+        sdk.get_or_install_sdk("stable", project_root=project)
+
+
+def test_a_malformed_renforge_json_pin_is_refused_not_ignored(tmp_path: Path) -> None:
+    from renforge.launch_env import LaunchError
+
+    (tmp_path / "game").mkdir()
+    for bad in ('"8.5"', "8.5", '"8.5.3.1"', '"latest"'):
+        (tmp_path / "renforge.json").write_text('{"renpy_version": %s}' % bad, encoding="utf-8")
+        with pytest.raises(ValueError, match="renpy_version"):
+            sdk.bundled_engine_version(tmp_path)
+        with pytest.raises(LaunchError) as excinfo:
+            sdk.require_supported_runtime("stable", project_root=tmp_path)
+        assert excinfo.value.code == "INVALID_RENPY_VERSION"
+        assert excinfo.value.details["version"] == "stable"
+
+
+def test_a_version_file_that_is_a_folder_is_ignored(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    (tmp_path / "renforge.json").mkdir()
+    (tmp_path / "game" / "script_version.txt").write_text("(8, 1, 0)\n", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="opening a FIFO read-write without blocking is Linux behaviour")
+def test_a_version_file_that_is_not_a_regular_file_is_never_read(tmp_path: Path) -> None:
+    """A FIFO that already holds a valid pin is still not a version record."""
+    (tmp_path / "game").mkdir()
+    fifo = tmp_path / "renforge.json"
+    os.mkfifo(fifo)
+    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
+    try:
+        os.write(writer, b'{"renpy_version": "8.4.1"}')
+        (tmp_path / "game" / "script_version.txt").write_text("(8, 2, 0)\n", encoding="utf-8")
+        assert sdk.bundled_engine_version(tmp_path) == "8.2.0"
+    finally:
+        os.close(writer)
+
+
+def test_stable_follows_bundled_engine_within_its_minor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    (project / "renpy").mkdir(parents=True)
+    (project / "renpy" / "vc_version.py").write_text("version = '8.1.2.23090503'\n")
+    (project / "game").mkdir()
+    cache_sdk = _write_fake_sdk(tmp_path / "cache" / "8.1.3", "8.1.3.23091801")
+    _write_fake_sdk(tmp_path / "cache" / "8.5.3", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_sdk.parent))
+    monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "8.5.3")
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setattr(
+        sdk,
+        "_download_archive",
+        lambda *_args, **_kwargs: pytest.fail("download must not be attempted"),
+    )
+
+    discovered = sdk.get_or_install_sdk("stable", project_root=project)
+
+    assert discovered.root == cache_sdk
+    assert sdk.bundled_engine_version(project) == "8.1.2"
+
+
+def test_stable_without_bundled_engine_stays_on_configured_stable(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    cache_sdk = _write_fake_sdk(tmp_path / "cache" / "8.5.3", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_sdk.parent))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setattr(
+        sdk,
+        "_download_archive",
+        lambda *_args, **_kwargs: pytest.fail("download must not be attempted"),
+    )
+
+    discovered = sdk.get_or_install_sdk("stable", project_root=project)
+
+    assert discovered.root == cache_sdk
 
 
 def test_incompatible_project_sdk_falls_back_to_compatible_cache(
@@ -339,3 +609,109 @@ def test_sdk_install_rechecks_cache_after_acquiring_lock(
 
 def test_default_renpy_version_tracks_current_stable() -> None:
     assert sdk.DEFAULT_RENPY_VERSION == "8.5.3"
+
+
+def test_script_version_declares_the_engine_for_a_source_project(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    assert sdk.bundled_engine_version(tmp_path) is None
+    (tmp_path / "game" / "script_version.txt").write_text("(8, 5, 3)\n", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.5.3"
+    (tmp_path / "game" / "script_version.txt").write_text("not a version", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) is None
+
+
+def test_bundled_engine_wins_over_script_version(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script_version.txt").write_text("(8, 5, 3)\n", encoding="utf-8")
+    (tmp_path / "renpy").mkdir()
+    (tmp_path / "renpy" / "vc_version.py").write_text("version = '8.1.2.23090503'\n", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.2"
+
+
+def test_renforge_json_pin_wins_and_leaves_ren_py_files_alone(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script_version.txt").write_text("(8, 1, 0)\n", encoding="utf-8")
+    (tmp_path / "renforge.json").write_text('{"renpy_version": "8.5.3"}', encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.5.3"
+    (tmp_path / "renforge.json").write_text("not json", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+
+
+def test_demo_game_pins_its_engine_without_script_version() -> None:
+    demo = Path(__file__).resolve().parents[1] / "examples" / "demo_game"
+    # script_version.txt would switch Ren'Py's developer mode off.
+    assert not (demo / "game" / "script_version.txt").exists()
+    assert sdk.bundled_engine_version(demo) == "8.5.3"
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
+def test_a_fifo_or_oversized_version_file_is_ignored_without_blocking(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    os.mkfifo(tmp_path / "renforge.json")  # opening it for reading would block
+    (tmp_path / "game" / "script_version.txt").write_text("(8, 1, 0)\n", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+
+    (tmp_path / "renpy").mkdir()
+    huge = "version = '8.4.1'\n" + "#" * (sdk._VERSION_FILE_MAX_BYTES + 1)
+    (tmp_path / "renpy" / "vc_version.py").write_text(huge, encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+
+
+def test_a_version_file_reached_through_a_link_still_counts(tmp_path: Path) -> None:
+    target = tmp_path / "pin.json"
+    target.write_text('{"renpy_version": "8.2.3"}', encoding="utf-8")
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    try:
+        (project / "renforge.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    assert sdk.bundled_engine_version(project) == "8.2.3"
+
+
+def test_a_version_file_that_is_not_utf8_is_ignored(tmp_path: Path) -> None:
+    (tmp_path / "game").mkdir()
+    (tmp_path / "renforge.json").write_bytes(b'{"renpy_version": "8.2.3"}\xff')
+    assert sdk.bundled_engine_version(tmp_path) is None
+
+
+def test_a_download_of_another_minor_is_not_published_under_the_recorded_version(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """A mirror that serves 8.5.3 for a game recording 8.1.2 must not fill the 8.1.2 cache slot."""
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    cache_dir = tmp_path / "cache"
+    archive_path = _write_fake_sdk_archive(tmp_path, "8.5.3")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
+    monkeypatch.setenv(sdk.RENPY_SDK_ARCHIVE_URL_ENV, archive_path.as_uri())
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    with pytest.raises(ValueError, match="incompatible"):
+        sdk.get_or_install_sdk("stable", project_root=project)
+    assert not (cache_dir / "8.1.2").exists()
+
+
+
+def test_renpy_sdk_home_wins_over_a_project_sdk_of_the_recorded_minor(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """The documented precedence: the user's RENPY_SDK_HOME is used even when the project ships a matching SDK."""
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    local = _write_fake_sdk(project / "renpy-sdk", "8.1.2.23090503")
+    home_sdk = _write_fake_sdk(tmp_path / "my-sdk", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+
+    monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(home_sdk))
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == home_sdk
+    # Without a compatible override, the project's own SDK of the recorded minor is still found.
+    monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(_write_fake_sdk(tmp_path / "old-sdk", "7.4.11.2266")))
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV)
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
