@@ -35,6 +35,18 @@ versioning.
 
 ### Fixed
 
+- Dashboard lint, shadow lint, compile dumps, and the translation and
+  dialogue tools no longer rewrite the player's persistent data: Ren'Py
+  writes it whenever it starts, so each one-shot command now runs with a
+  disposable HOME, a single disposable save location (kept even when the
+  game's `python early` sets `config.savedir`), and a disposable
+  `RENPY_MULTIPERSISTENT`.
+- The JSON-dump adapter, and the new save adapter, ship as `.rpe` zips, which
+  every Ren'Py 8 loads. The `.rpe.py` form loads only from 8.3, so graph
+  inspection on 8.0-8.2 ran without the adapter. The dump is written inside
+  the run's own temporary folder, which also removes the partial file a
+  timeout leaves.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
