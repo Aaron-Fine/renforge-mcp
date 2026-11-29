@@ -290,6 +290,12 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "Runtime control requires Ren'Py 8.0 or newer: a pre-8 game or selected SDK returns "
             "UNSUPPORTED_RENPY_VERSION before SDK download, bridge injection, or process launch (an explicit newer "
             "SDK does not bypass a legacy game), and a malformed `version` returns INVALID_RENPY_VERSION. "
+            "A game that stops on Ren'Py's error or parse-error screen during startup fails with GAME_STARTUP_ERROR, "
+            "whose `details.report` holds its traceback.txt or errors.txt (a display or audio failure keeps its own code, "
+            "with the report attached); an isolated launch (savedir=temporary) that failed while compiling changed scripts "
+            "is started once more, and a ready result then carries `startup_warning` with the first error. A launch that "
+            "times out or exits early "
+            "carries `details.log_tail`, the end of the game's log.txt. "
             "Saves and HOME default to the user's own; pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) "
             "to isolate saves, persistent data, preferences, and HOME so the session does not read or write the user's "
             "normal Ren'Py state. The ready payload includes `session_id` and an `isolation` object (a reused game started "
@@ -343,7 +349,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "directories, explicit HOME paths, and existing user files are not deleted."
             ),
             "timeout": (
-                "Ren'Py background startup deadline in seconds (0 uses the launcher default). This does not control the MCP "
+                "Ren'Py background startup deadline in seconds (0 uses the server's RENFORGE_STARTUP_TIMEOUT, default "
+                "180). This does not control the MCP "
                 "response wait; poll `renforge_launch_status` after a `starting` result."
             ),
         },
@@ -359,7 +366,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             "Poll launch progress and return `idle`, `starting`, `ready`, `failed`, `closing`, or `closed`. Use after any "
             "launch start when the first call has not returned an immediate ready state. A ready payload repeats "
-            "`session_id` and the `isolation` object from launch (only `isolation` for a game started by another process)."
+            "`session_id` and the `isolation` object from launch (only `isolation` for a game started by another process), "
+            "and `startup_warning` when the game started only on a second attempt."
         ),
         annotations=_ann(
             readOnlyHint=True,

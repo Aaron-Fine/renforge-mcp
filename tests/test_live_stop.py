@@ -865,6 +865,41 @@ def test_new_launch_resolves_sdk_for_exact_project_root(tmp_path: Path, monkeypa
     live._SESSIONS.pop(live._key(project), None)
 
 
+def test_a_launch_that_started_on_retry_reports_its_startup_warning(tmp_path: Path, monkeypatch) -> None:
+    project = _make_project(tmp_path)
+    monkeypatch.setattr(live, "get_or_install_sdk", lambda *_args, **_kwargs: "sdk")
+    retried = _LaunchedSession()
+    retried.startup_warning = "The first launch compiled changed scripts and stopped on an error: boom"
+    monkeypatch.setattr(live, "launch_with_bridge", lambda *_args, **_kwargs: retried)
+
+    result = live.launch_game(str(project), version="8.5.3")
+
+    assert result["ok"] is True
+    assert result["startup_warning"] == retried.startup_warning
+    live._SESSIONS.pop(live._key(project), None)
+
+    monkeypatch.setattr(live, "launch_with_bridge", lambda *_args, **_kwargs: _LaunchedSession())
+    plain = live.launch_game(str(project), version="8.5.3")
+    assert plain["ok"] is True
+    assert "startup_warning" not in plain
+    live._SESSIONS.pop(live._key(project), None)
+
+
+def test_ready_launch_status_keeps_the_startup_warning(tmp_path: Path) -> None:
+    task = live._LaunchTask(tmp_path)
+    session = _LaunchedSession()
+    session.process = _RunningProcess()
+    session.startup_warning = "The first launch compiled changed scripts and stopped on an error, so the game was launched again: boom"
+    task.session = session
+    task.lifecycle = "ready"
+    task.done_event.set()
+
+    status = live._launch_task_status(task)
+
+    assert status["status"] == "ready"
+    assert status["startup_warning"] == session.startup_warning
+
+
 def test_warp_retries_incomplete_existing_session_teardown(
     tmp_path: Path,
     monkeypatch,

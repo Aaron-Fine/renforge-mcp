@@ -16,6 +16,22 @@ versioning.
 - A project can pin its engine with `{"renpy_version": "X.Y.Z"}` in
   `renforge.json` at the project root. Ren'Py never reads that file. The demo
   game pins 8.5.3 this way.
+- A game that stops on Ren'Py's error or parse-error screen during startup
+  fails within seconds with `GAME_STARTUP_ERROR` instead of waiting for the
+  startup deadline. `details.report` carries the short part of its
+  `traceback.txt` or `errors.txt`; a game that exits because it cannot show
+  that screen gets the same code with its output. A display or audio failure
+  (recognised from the exit output, or from `log.txt` when the display never
+  opened) keeps `DISPLAY_START_FAILED` or `AUDIO_INITIALIZATION_FAILED`, with
+  the report attached. An isolated launch (temporary saves and HOME) that
+  failed while Ren'Py compiled changed scripts is retried once; the ready
+  result then carries `startup_warning`, and a second failure keeps the first
+  in `details.first_attempt`. A launch on the player's own saves or HOME is
+  not retried. The report is read again when the error is built, and the
+  excerpts a launch result carries are bounded but not redacted.
+- Launch timeouts and early exits carry `details.log_tail`, the last lines of
+  the `log.txt` this launch wrote.
+- `RENFORGE_STARTUP_TIMEOUT` sets the server-wide startup deadline in seconds.
 
 ### Changed
 
@@ -32,6 +48,12 @@ versioning.
   engines older than 8.0 and malformed selectors or pins as a launch does. A
   download that turns out to be another minor is not cached under the
   recorded version.
+- The default startup deadline is 180 seconds, up from 90, for every launch
+  path (MCP tools, autopilot, the Python launcher); the first run of a large
+  game can spend over a minute building caches.
+- Launched games get an editor that opens nothing, so a crash no longer opens
+  `traceback.txt` in a window on the user's desktop; the error screen's "Open"
+  action does nothing. A `RENPY_EDIT_PY` that is already set is kept.
 
 ### Fixed
 

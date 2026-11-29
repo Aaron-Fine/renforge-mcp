@@ -353,6 +353,7 @@ def _launch_task_status(task: _LaunchTask) -> dict[str, Any]:
                 "editor": bool(getattr(session, "editor", task.requested_editor)),
                 "elapsed_ms": elapsed_ms,
                 **_isolation_result(session),
+                **_startup_warning(session),
             }
             # A reused session answers through launch_game; keep its verdict
             # instead of rebuilding a silent ready payload from live state.
@@ -1037,6 +1038,7 @@ def launch_game(
     if home_path is not None:
         result["home"] = str(home_path)
     result.update(_isolation_result(session_obj))
+    result.update(_startup_warning(session_obj))
     if session_obj.headless:
         # Running under xvfb-run: no visible window, but the bridge (state,
         # screenshots, input) works normally.
@@ -2290,6 +2292,12 @@ def set_var(project_path: str, name: str, value: Any) -> dict:
 
 def poll_events(project_path: str, since: int = 0) -> dict:
     return _with_client(project_path, lambda c: {"ok": True, **c.poll_events(since)})
+
+
+def _startup_warning(session: Any) -> dict[str, str]:
+    """A launch that only succeeded on retry says why (see launch_with_bridge)."""
+    warning = getattr(session, "startup_warning", None)
+    return {"startup_warning": warning} if isinstance(warning, str) and warning else {}
 
 
 def _tail_project_file(project_root: Path, filename: str, max_lines: int = 100) -> dict | None:
