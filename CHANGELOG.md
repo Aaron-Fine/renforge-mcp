@@ -46,6 +46,18 @@ versioning.
   inspection on 8.0-8.2 ran without the adapter. The dump is written inside
   the run's own temporary folder, which also removes the partial file a
   timeout leaves.
+- The injected bridge and Live Editor no longer read builtins or the bridge's
+  own imports from the game's store. `init python` code runs with the store as
+  its globals, so a game that defines `id` as a Character made the bridge's
+  `id(node)` say a line, a game's `default types = [...]` replaced the bridge's
+  `types` module, and the bridge's imports overwrote game variables with the
+  same names. The injected copy binds each builtin and top-level import to a
+  private `_rfb_` name at injection time (`renforge/bridge/guard.py`), keeping
+  line numbers. Names Ren'Py itself rebinds in the store (its revertable
+  containers, `eval`, `str`, `open`, `print`, `input`) keep their store
+  meaning, and the Live Editor's imports stay store names because its screens
+  use them. The aliases live on the `builtins` module, so they still resolve
+  while `renpy.reload_script()` has the store wiped.
 
 ## [0.7.6] - 2026-11-18
 
