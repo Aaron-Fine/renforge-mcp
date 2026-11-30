@@ -1694,6 +1694,26 @@ def test_receipt_path_names_a_link_loop_without_raising(tmp_path: Path, monkeypa
     assert receipt_path(project, str(loop)) == loop.absolute().as_posix()
 
 
+def test_receipt_path_names_a_file_when_the_project_root_loops(tmp_path: Path, monkeypatch) -> None:
+    # The receipt is built after the write: a project root that became a
+    # looping link meanwhile must not make it raise (RuntimeError on 3.11/3.12).
+    project = tmp_path / "proj"
+    project.mkdir()
+    target = tmp_path / "elsewhere" / "1-1-LT1.save"
+
+    class _LoopingPath(type(Path())):
+        def resolve(self, strict=False):
+            if self.name == project.name:
+                raise RuntimeError(f"Symlink loop from {str(self)!r}")
+            return super().resolve(strict)
+
+    from renforge.util import files as files_module
+
+    monkeypatch.setattr(files_module, "Path", _LoopingPath)
+
+    assert receipt_path(project, target) == target.absolute().as_posix()
+
+
 def test_import_receipt_reaches_the_activity_journal(
     tmp_path: Path, host_save_root: Path, monkeypatch
 ) -> None:
