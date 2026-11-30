@@ -174,7 +174,7 @@ Key environment variables for cloud environments:
 | `PYTHONPATH` | Python module search path | Should include `src/` |
 | `RENPY_SDK_CACHE_DIR` | Ren'Py SDK cache location | `~/.cache/renforge/sdks` |
 | `RENFORGE_SDK_TESTS` | Enable the broad real-SDK integration suite | Unset (opt-in locally) |
-| `RENFORGE_SDK_VERSION` | SDK version used by that integration suite | `8.5.3` (`DEFAULT_RENPY_VERSION`) |
+| `RENFORGE_SDK_VERSION` | SDK version for that suite's minimal fixture games (demo-based tests use the engine the demo pins in `renforge.json`) | `8.5.3` (`DEFAULT_RENPY_VERSION`) |
 | `RENFORGE_*_LIVE` | Enable specific live test suites | Unset (opt-in per suite) |
 
 ## Running Tests
@@ -204,8 +204,11 @@ RENFORGE_SDK_TESTS=1 RENFORGE_SDK_VERSION=8.5.3 \
 
 This covers SDK lint/dump behavior, bridge lifecycle, screenshots, reload,
 screen and scene inspection, semantic input, choices, save/load, autopilot, and
-the representative Live Editor demo route. Every test receives a temporary copy
-of `examples/demo_game`; the committed fixture remains read-only input.
+the representative Live Editor demo route. Demo tests receive a temporary copy
+of `examples/demo_game` and run on the engine it pins in `renforge.json`; the
+committed fixture remains read-only input. The minimal one-file fixture games
+are written to pytest's temporary folder and run on `RENFORGE_SDK_VERSION`, so
+setting it to an older 8.x covers that engine.
 
 Missing SDK/display prerequisites are failures in the dedicated CI job. A
 normal `pytest` invocation leaves `RENFORGE_SDK_TESTS` unset and skips these
@@ -363,8 +366,8 @@ The Ren'Py SDK is ~500MB. For efficient cloud environments:
   `scripts/smoke_renpy_launch.py` (demo path is the repo `examples/demo_game`,
   not a `/tmp` copy of the launcher)
 - The SDK installer uses inter-process locks for concurrent safety
-- All live tests use a temporary copy of `examples/demo_game` to avoid
-  cross-test contamination
+- All live tests use a temporary copy of `examples/demo_game`, or a minimal
+  game written to a temporary folder, to avoid cross-test contamination
 
 ## Related Documentation
 

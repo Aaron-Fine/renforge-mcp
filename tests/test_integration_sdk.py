@@ -7,7 +7,9 @@ Opt-in: these download/use a real Ren'Py SDK and invoke it. Enable with::
         tests/test_integration_sdk_live_demo_acceptance.py
 
 Optionally pin the version with ``RENFORGE_SDK_VERSION`` (default: the
-``DEFAULT_RENPY_VERSION`` RenForge ships with).
+``DEFAULT_RENPY_VERSION`` RenForge ships with). Tests built on the demo game
+use the engine it declares in ``renforge.json`` instead; the minimal fixture
+games run on ``RENFORGE_SDK_VERSION``, so they cover older 8.x engines too.
 Each test runs against a temp copy of the demo so the committed one is never
 polluted with compiled ``.rpyc``/cache artifacts.
 """
@@ -29,10 +31,15 @@ pytestmark = pytest.mark.skipif(
 _DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo_game"
 
 
-@pytest.fixture(scope="module")
-def sdk():
+@pytest.fixture
+def sdk(request):
     from renforge.sdk import DEFAULT_RENPY_VERSION, get_or_install_sdk
 
+    # The demo pins its engine in renforge.json, so demo-based tests use that
+    # SDK; RENFORGE_SDK_VERSION selects the engine for the minimal fixture
+    # games that exercise the bridge across Ren'Py versions.
+    if "demo_copy" in request.fixturenames:
+        return get_or_install_sdk("stable", project_root=_DEMO)
     return get_or_install_sdk(os.environ.get("RENFORGE_SDK_VERSION", DEFAULT_RENPY_VERSION))
 
 
@@ -1314,3 +1321,232 @@ translate french strings:
         assert (session.temporary_savedir / 'persistent').is_file()
     assert not root.exists()
     assert snapshot() == before
+
+
+# --- engine selection, startup failures, guard, and saves on any 8.x engine ---
+
+# Engine-independent screens, rather than a newer SDK's GUI template.
+_MINIMAL_SCREENS = """
+screen say(who, what):
+    vbox:
+        if who:
+            text who id "who"
+        text what id "what"
+
+label main_menu:
+    return
+"""
+
+
+def _installed_minor(sdk) -> tuple[int, int]:
+    """The (major, minor) of the engine actually installed at ``sdk.root``, read as the resolver reads it.
+
+    ``sdk.version`` is the version that was requested; a compatible SDK of a
+    newer patch, or one from RENPY_SDK_HOME, can be installed instead.
+    """
+    from renforge.sdk import _sdk_internal_version
+
+    installed = _sdk_internal_version(Path(sdk.root))
+    assert installed is not None, sdk
+    major, minor = installed.split(".")[:2]
+    return int(major), int(minor)
+
+
+def _minimal_game(root: Path, script: str) -> Path:
+    """A one-file game that runs on every Ren'Py 8 engine."""
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text(_MINIMAL_SCREENS + script, encoding="utf-8")
+    return root
+
+
+def test_the_demo_runs_on_the_engine_it_pins(sdk, demo_copy: Path) -> None:
+    from renforge.sdk import bundled_engine_version
+
+    pinned = bundled_engine_version(demo_copy)
+    assert pinned == "8.5.3"
+    override = os.environ.get("RENPY_SDK_HOME")
+    if override:
+        # The documented precedence: the user's RENPY_SDK_HOME wins over the pin.
+        assert Path(sdk.root).resolve().is_relative_to(Path(override).expanduser().resolve()), sdk
+    else:
+        assert _installed_minor(sdk) == tuple(int(part) for part in pinned.split(".")[:2])
+
+
+def test_lint_leaves_the_players_persistent_data_alone(sdk, tmp_path: Path, monkeypatch) -> None:
+    """Ren'Py writes persistent data whenever it starts, lint included."""
+    from renforge import lint
+
+    game = _minimal_game(tmp_path / "lint_game", """
+define config.save_directory = "renforge-lint-canary"
+label start:
+    "Hello."
+    return
+""")
+    home = tmp_path / "home"
+    home.mkdir()
+    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
+
+    result = lint.run_lint(game, timeout=180)
+
+    assert "lint report" in result["raw"].lower(), result
+    assert not (home / ".renpy").exists()
+    assert not (home / "Library" / "RenPy").exists()
+    assert not (home / "AppData" / "Roaming" / "RenPy").exists()
+    assert not (game / "game" / "saves").exists()
+
+
+def test_lint_keeps_its_private_savedir_when_the_game_sets_one_early(sdk, tmp_path: Path, monkeypatch) -> None:
+    """A game's python early may point config.savedir at the player's folder; lint still reads and writes none of it."""
+    from renforge import lint
+
+    player = tmp_path / "player-saves"
+    player.mkdir()
+    game = _minimal_game(tmp_path / "early_savedir_game", """
+python early:
+    import os
+    config.savedir = os.environ["RENFORGE_TEST_PLAYER_SAVEDIR"]
+
+init python:
+    # Persistent data was loaded from this folder just before init ran.
+    with open(os.environ["RENFORGE_TEST_SAVEDIR_MARKER"], "w") as _marker:
+        _marker.write(config.savedir)
+
+label start:
+    "Hello."
+    return
+""")
+    marker = tmp_path / "savedir-used.txt"
+    monkeypatch.setenv("RENFORGE_TEST_PLAYER_SAVEDIR", str(player))
+    monkeypatch.setenv("RENFORGE_TEST_SAVEDIR_MARKER", str(marker))
+    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+
+    result = lint.run_lint(game, timeout=180)
+
+    assert "lint report" in result["raw"].lower(), result
+    used = marker.read_text(encoding="utf-8")
+    assert Path(used) != player and "renforge-tool-" in used, used
+    assert sorted(path.name for path in player.iterdir()) == []
+
+
+def test_native_dump_loads_its_adapter_on_this_engine(sdk, tmp_path: Path, monkeypatch) -> None:
+    """The .rpe adapter form loads on every Ren'Py 8; the dump still lists the labels."""
+    from renforge import dump as dump_module
+    from renforge.dump import normalize_definitions, run_native_dump
+    from renforge.project import RenpyProject
+
+    # Before 8.4 the dump works without the adapter, so prove it ran.
+    marker = tmp_path / "adapter-ran.txt"
+    monkeypatch.setenv("RENFORGE_TEST_ADAPTER_MARKER", str(marker))
+    monkeypatch.setattr(dump_module, "JSON_DUMP_ADAPTER_SOURCE", dump_module.JSON_DUMP_ADAPTER_SOURCE + (
+        "\nimport os as _renforge_test_os\n"
+        "open(_renforge_test_os.environ['RENFORGE_TEST_ADAPTER_MARKER'], 'w').write('loaded')\n"))
+
+    game = _minimal_game(tmp_path / "dump_game", """
+label start:
+    "Hello."
+    jump second
+label second:
+    return
+""")
+    raw = run_native_dump(sdk, RenpyProject(game), timeout=180)
+    labels = {d["name"] for d in normalize_definitions(raw) if d["kind"] == "label"}
+    assert {"main_menu", "start", "second"} <= labels
+    assert marker.read_text(encoding="utf-8") == "loaded"
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_a_game_that_shadows_builtins_still_plays_saves_and_loads(sdk, tmp_path: Path) -> None:
+    """Store names over a builtin and the bridge's imports; saves pickle; loads restart on any 8.x.
+
+    Only names Ren'Py's own common code does not read are shadowed: a game's
+    ``define max = Character(...)`` breaks the engine itself.
+    """
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    game = _minimal_game(tmp_path / "shadow_game", """
+define id = Character("Id")
+default types = ["sword", "shield"]
+default json = {"save": 1}
+default rf_progress = 0
+default rf_who = "Ada"
+default rf_counted = 0
+
+init python:
+    class RfCounter(object):
+        # A field whose every read advances game state (8.0/8.1 interpolate
+        # fields; calls in [...] came in 8.2).
+        @property
+        def next(self):
+            store.rf_counted += 1
+            return store.rf_counted
+
+define rf_counter = RfCounter()
+
+label start:
+    $ rf_progress = 1
+    id "First line, [rf_who] [rf_counter.next]."
+    $ rf_progress = 2
+    id "Second line."
+    extend " And more."
+    $ rf_progress = 3
+    "Last line."
+    return
+""")
+    def wait_for_progress(client, value):
+        seen = None
+        for _ in range(60):
+            try:
+                seen = client.get_var("rf_progress")
+            except Exception:  # not defined yet, or the engine is restarting
+                seen = None
+            if seen == value:
+                break
+            time.sleep(0.25)
+        return seen
+
+    with launch_with_bridge(sdk, RenpyProject(game), startup_timeout=120, editor=False,
+                            savedir="temporary") as session:
+        client = session.client
+        assert wait_for_progress(client, 1) == 1
+        # rf_progress is set just before the line is said: wait for the line.
+        state = client.get_state()
+        for _ in range(40):
+            if state.get("dialogue"):
+                break
+            time.sleep(0.25)
+            state = client.get_state()
+        assert state["current_label"] == "start", state
+        # 8.0-8.2 call the say callbacks without the text; the bridge still records it.
+        # 8.3+ report the displayed line; 8.0-8.2 the line as written, so the
+        # bridge never runs the game's [expressions] again.
+        if _installed_minor(sdk) >= (8, 3):
+            assert state.get("dialogue") == "First line, Ada 1.", state
+        else:
+            assert state.get("dialogue") == "First line, [rf_who] [rf_counter.next].", state
+        assert client.get_var("rf_counted") == 1
+        assert client.get_var("types") == ["sword", "shield"]
+        assert client.get_var("json") == {"save": 1}
+
+        saved = client.save_slot("shadow-a")
+        assert saved["ok"] is True, saved
+
+        client.advance()
+        assert wait_for_progress(client, 2) == 2
+        # extend shows the previous line plus its own text, on every engine.
+        client.advance()
+        dialogue = None
+        for _ in range(40):
+            dialogue = client.get_state().get("dialogue")
+            if isinstance(dialogue, str) and dialogue.endswith(" And more."):
+                break
+            time.sleep(0.25)
+        assert isinstance(dialogue, str) and dialogue.startswith("Second line.") and dialogue.endswith(" And more."), dialogue
+
+        loaded = client.load_slot("shadow-a")
+        assert loaded["ok"] is True, loaded
+        assert wait_for_progress(client, 1) == 1
+        assert client.ping().get("pong") is True
+
