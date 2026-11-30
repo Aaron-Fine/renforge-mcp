@@ -43,9 +43,14 @@ def receipt_path(project_root: str | Path, path: str | Path) -> str:
     The path is resolved, so a receipt names where links lead (a receipt only
     reports). A path that cannot be resolved, such as a link loop
     (``RuntimeError`` on Python 3.11 and 3.12), is named as given, made
-    absolute.
+    absolute; so is the project root, since a receipt is built after the
+    write and must not fail it.
     """
-    root = Path(project_root).expanduser().resolve()
+    root = Path(project_root).expanduser()
+    try:
+        root = root.resolve()
+    except (OSError, RuntimeError):
+        root = root.absolute()
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
         candidate = root / candidate
