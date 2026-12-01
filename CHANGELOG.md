@@ -9,7 +9,17 @@ versioning.
 
 ### Changed
 
+- A failed `renforge_validate` that used zero-byte media placeholders carries
+  a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+
 ### Fixed
+
+- Shadow lint never deletes a shadow folder it did not create, keeps the lint
+  verdict when its cleanup fails, and treats a linked folder under `game/`
+  that holds compiled or `_ren.py` scripts as incomplete instead of skipping it.
+- Linked-directory scans share one time and entry budget per shadow, and a
+  lint whose child process keeps the pipes open keeps its output.
+- On Windows a `staged` key spelled `Game/...` names the project's `game/` file.
 
 ## [0.7.6] - 2026-11-18
 

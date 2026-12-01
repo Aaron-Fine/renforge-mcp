@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from ..editor.exceptions import EditorError
-from ..editor.shadow import ShadowLintResult, validate_shadow_project
+from ..editor.shadow import ShadowLintResult, resolve_shadow_media_mode, validate_shadow_project
 from ..project import RenpyProject
 from ..sdk import get_or_install_sdk
 
@@ -156,6 +156,16 @@ def _result_payload(
         "stdout": result.stdout,
         "stderr": result.stderr,
     }
+    if result.placeholders and not result.ok and resolve_shadow_media_mode() != "copy":
+        # Lint runs the project's init code first, and a placeholder is an
+        # empty file: a failure may come from that, not from the project.
+        # In copy mode only linked-directory placeholders remain, which the
+        # hint's remedy does not reach.
+        payload["hint"] = (
+            f"{result.placeholders} file(s) in the shadow were zero-byte placeholders. If the failure "
+            "comes from init code that reads media bytes, start the server with "
+            "RENFORGE_SHADOW_MEDIA=copy and validate again (files in linked directories stay placeholders)."
+        )
     if keep_shadow:
         payload["shadow_path"] = result.shadow_path
     return payload
