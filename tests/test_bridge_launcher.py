@@ -2407,6 +2407,14 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         'Exception: A translation for "Language" already exists.\n'
     )
     assert _game_error_line(traceback) == 'Exception: A translation for "Language" already exists.'
+    multiline = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 3, in script\n'
+        "Exception: startup failed\nadditional context\n"
+    )
+    assert _game_error_line(multiline) == "Exception: startup failed"
+    assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
+    assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
 
 
 def test_an_old_game_error_report_does_not_fail_a_launch(monkeypatch, tmp_path: Path) -> None:
@@ -2664,6 +2672,25 @@ def test_a_display_that_never_opened_is_not_reported_as_the_games_error(monkeypa
     assert excinfo.value.code == "DISPLAY_START_FAILED"
     assert excinfo.value.details["file"] == "traceback.txt"
     assert "xvfb" in excinfo.value.suggested_fix
+
+
+def test_an_unknown_renderer_alone_is_not_a_display_failure(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py logs "Unknown renderer" and tries the next one, so the game's own error stays the game's."""
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, project_root = _make_project(tmp_path)
+
+    def fake_popen(*_args, **_kwargs):
+        (project_root / "log.txt").write_text("Unknown renderer: gles2\nInterface start took 125 ms\n", encoding="utf-8")
+        (project_root / "traceback.txt").write_text("Exception: startup failed\n", encoding="utf-8")
+        return _FakeProcess()
+
+    _patch_launcher_popen(monkeypatch, fake_popen)
+    _patch_launcher_time(monkeypatch)
+    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
+    with pytest.raises(LaunchError) as excinfo:
+        launch_with_bridge(sdk, project, startup_timeout=30.0)
+    assert excinfo.value.code == "GAME_STARTUP_ERROR"
+    assert "startup failed" in excinfo.value.message
 
 
 def _backdate(path: Path, seconds: float = 0.004) -> None:

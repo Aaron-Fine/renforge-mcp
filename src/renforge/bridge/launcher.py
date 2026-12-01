@@ -974,7 +974,10 @@ def _game_error_line(summary: str) -> str:
         # errors.txt: the first error follows the two-line apology.
         rest = [line for line in lines[1:] if "errors listed below" not in line]
         return rest[0] if rest else lines[0]
-    exceptions = [line for line in lines if re.match(r"^[A-Za-z_][\w.]*(Error|Exception|Exit)\b", line)]
+    # A named exception (ValueError, renpy.game.FullRestartException) or a bare
+    # Exception/Error, whose message may continue on the lines after it.
+    exceptions = [line for line in lines
+                  if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
         return exceptions[-1]
     return lines[-1] if lines else ""
@@ -1034,10 +1037,10 @@ def _raise_game_error(report: dict[str, Any], *, extra: dict[str, Any] | None = 
 
 
 # What Ren'Py logs when SDL cannot open a window. The game then keeps running
-# and writes a traceback.txt that names no display at all.
+# and writes a traceback.txt that names no display at all. ("Unknown renderer"
+# is not one: Ren'Py logs it and goes on to the next renderer.)
 _DISPLAY_FAILURE_MARKERS: Final = (
     "no available video device",
-    "unknown renderer",
     "couldn't open display",
     "could not open display",
     "could not initialize display",
