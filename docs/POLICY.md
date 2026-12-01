@@ -9,7 +9,8 @@ while `renforge_control(action="quit")` is destructive, or that a
 RenForge therefore evaluates an **operation-level policy** after the MCP
 backend has validated the tool arguments and **before** the implementation
 runs. Denied calls return a structured `POLICY_DENIED` payload and never reach
-`live.eval_expr`, `live.control`, `live.saves`, or `live.run_scenario`.
+`live.eval_expr`, `live.control`, `live.saves`, `live.run_scenario`, or
+`validate_project`.
 
 ## Risk classes
 
@@ -28,6 +29,7 @@ Covered tools:
 - `renforge_saves` — classified by `action` (`list`/`list_user` observational, `save`/`import` mutating, `load` destructive)
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
+- `renforge_validate` — `open_world` with non-empty `staged` bytes (lint runs their `init` code with the server's privileges, like `renforge_eval`); without `staged` it is `observational`: it lints only the project's own code, as a launch runs it
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
 
 ## Authorization
