@@ -1023,7 +1023,7 @@ def _raise_game_error(report: dict[str, Any], *, extra: dict[str, Any] | None = 
     # Read the line from the whole short part: a bound could cut it off.
     last = _game_error_line(_report_short_part(report))
     suggested = (f"Read {report['file']} in the project root. Ren'Py shows this error to players too; "
-                 "an error raised while compiling changed scripts may not recur on the next launch.")
+                 "an error raised while compiling changed scripts may not recur, so one relaunch is worth trying.")
     raise LaunchError(
         "GAME_STARTUP_ERROR",
         f"The game stopped on an error during startup: {last}",
