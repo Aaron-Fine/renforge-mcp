@@ -7,7 +7,16 @@ versioning.
 
 ### Added
 
+- `RENFORGE_STARTUP_TIMEOUT` sets the server-wide startup deadline in seconds.
+
 ### Changed
+
+- The default startup deadline is 180 seconds, up from 90, for every launch
+  path (MCP tools, autopilot, the Python launcher); the first run of a large
+  game can spend over a minute building caches.
+- Launched games get an editor that opens nothing, so a crash no longer opens
+  `traceback.txt` in a window on the user's desktop. A `RENPY_EDIT_PY` that is
+  already set is kept.
 
 ### Fixed
 
