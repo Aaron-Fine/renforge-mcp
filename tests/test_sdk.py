@@ -191,6 +191,31 @@ def test_a_dual_build_with_only_python2_runtimes_is_its_python2_engine(tmp_path:
     assert sdk._sdk_internal_version(root).startswith("8.0.3")
 
 
+def test_a_7_4_build_with_an_8_0_line_and_no_python3_runtime_is_7_4(tmp_path: Path) -> None:
+    """7.4 builds carry an (8, 0, 0) line beside their own; lib/ holds no py2-* or py3-* folder."""
+    from renforge.launch_env import LaunchError
+
+    root = tmp_path / "game"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 21102801\n")
+    (root / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 4, 10, vc_version)\nelse:\n    version_tuple = (8, 0, 0, vc_version)\n",
+        encoding="utf-8",
+    )
+    (root / "game").mkdir()
+    for runtime in ("linux-x86_64", "python2.7"):
+        (root / "lib" / runtime).mkdir(parents=True)
+
+    assert sdk._sdk_internal_version(root).startswith("7.4.10")
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("stable", project_root=root)
+    assert excinfo.value.code == "UNSUPPORTED_RENPY_VERSION"
+    assert excinfo.value.details["detected_version"].startswith("7.4.10")
+
+    (root / "lib" / "python3.9").mkdir()
+    assert sdk._sdk_internal_version(root).startswith("8.0.0")
+
+
 def test_a_python2_build_records_its_version_as_a_unicode_literal(tmp_path: Path) -> None:
     """A Python 2 build records `version = u'7.7.3.24061702'`."""
     root = tmp_path / "game"
@@ -715,3 +740,4 @@ def test_renpy_sdk_home_wins_over_a_project_sdk_of_the_recorded_minor(
     assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
     monkeypatch.delenv(sdk.RENPY_SDK_ENV)
     assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
+

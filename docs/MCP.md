@@ -182,9 +182,10 @@ engine (it uses `RENPY_SDK_STABLE_VERSION`), and an SDK in `RENPY_SDK_HOME`.
 records another minor, and for such a game it comes before an SDK the project
 ships; unset it to let each game pick its engine.
 
-A build that ships both a 7.5 and an 8.0 engine counts as 8.0 only when it
-ships a Python 3 runtime (`lib/py3-*`); with only `lib/py2-*` its own launcher
-runs the Python 2 engine its scripts are written for, so it is refused. Read-only
+A build that ships both a 7.x and an 8.0 engine (7.4 and 7.5 builds do) counts
+as 8.0 only when it ships a Python 3 runtime (`lib/py3-*` or `lib/python3*`);
+otherwise its own launcher runs the Python 2 engine its scripts are written
+for, so it is refused. Read-only
 tools that run the SDK (the dashboard's story map, translation statistics,
 dialogue export) may download the SDK a game records the first time they run
 on it.
