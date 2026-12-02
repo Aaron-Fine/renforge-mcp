@@ -68,6 +68,10 @@ environment; otherwise it launches directly (`display=auto` starts Xvfb and a
 dummy SDL audio driver when no display is available). Fully headless CI can
 wrap direct launches with `xvfb-run`.
 
+A launch fails fast with `GAME_STARTUP_ERROR` when the game writes a
+`traceback.txt` or `errors.txt` before its bridge is usable (see the
+[startup failures](MCP.md#startup-failures) section of MCP.md).
+
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the
 `starting`, `ready`, or `failed` result, and `renforge_stop` signals the launch

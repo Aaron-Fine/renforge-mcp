@@ -7,7 +7,18 @@ versioning.
 
 ### Added
 
+- A game that stops on Ren'Py's error or parse-error screen during startup
+  fails within seconds with `GAME_STARTUP_ERROR`, its `traceback.txt` or
+  `errors.txt` in `details.report`, instead of waiting out the deadline.
+- Launch timeouts and early exits carry `details.log_tail`, the last lines of
+  the `log.txt` this launch wrote.
+
 ### Changed
+
+- A display or audio failure that also wrote a report keeps
+  `DISPLAY_START_FAILED` or `AUDIO_INITIALIZATION_FAILED`, with the report
+  attached; a display that never opened is recognised from `log.txt`, and a
+  crash whose traceback runs through Ren'Py's display code is no longer one.
 
 ### Fixed
 
