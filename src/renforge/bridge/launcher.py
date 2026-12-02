@@ -1059,10 +1059,13 @@ _DISPLAY_EXIT_MARKERS: Final = _DISPLAY_FAILURE_MARKERS + (
     "connect to the wayland display",
     "connect to wayland display",
 )
-_AUDIO_EXIT_MARKERS: Final = (
-    "audio device",  # SDL: no available / couldn't open audio device
-    "audio target",  # SDL: audio target '...' not available
-    "audio subsystem",
+# Failure phrases only: a game also prints "Selected audio device: ..." when
+# audio works, then may exit for an unrelated reason.
+_AUDIO_EXIT_PATTERNS: Final = (
+    re.compile(r"(?:no available|couldn't open|could not open|unable to open) audio device"),
+    re.compile(r"audio device failed to open"),
+    re.compile(r"audio target \S+ not available"),
+    re.compile(r"(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio"),
 )
 
 
@@ -1076,7 +1079,7 @@ def _exit_failure_code(output: str) -> tuple[str, str]:
     text = output.lower()
     if any(marker in text for marker in _DISPLAY_EXIT_MARKERS):
         return "DISPLAY_START_FAILED", "Install xvfb or provide a working DISPLAY."
-    if any(marker in text for marker in _AUDIO_EXIT_MARKERS):
+    if any(pattern.search(text) for pattern in _AUDIO_EXIT_PATTERNS):
         return "AUDIO_INITIALIZATION_FAILED", "Relaunch with audio='dummy'."
     return "RENPY_PROCESS_EXITED", ("Read details.log_tail (a game can quit on its own checks and say why only "
                                     "there), then traceback.txt / errors.txt in the project root.")

@@ -2605,6 +2605,8 @@ class _StreamOnce:
     (b"Error: x11 not available\n", "DISPLAY_START_FAILED"),
     (b"Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED"),
     (b"audio device failed to open: error\n", "AUDIO_INITIALIZATION_FAILED"),
+    (b"pygame_sdl2.error: No available audio device\n", "AUDIO_INITIALIZATION_FAILED"),
+    (b"Audio target 'pulseaudio' not available\n", "AUDIO_INITIALIZATION_FAILED"),
 ])
 def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
     monkeypatch, tmp_path: Path, stderr: bytes, code: str
@@ -2636,6 +2638,7 @@ def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
 # audio modules (and an install path naming x11 and wayland), but the error is
 # the game's own.
 _CRASH_THROUGH_ENGINE_MODULES = (
+    b"Selected audio device: default\n"  # audio works; the exit is the NameError
     b"Full traceback:\n"
     b'  File "/opt/x11-wayland/renpy/display/core.py", line 2140, in run\n'
     b"    self.display.update()\n"

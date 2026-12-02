@@ -156,8 +156,8 @@ at once, the deadline only bounds a game that hangs.
   its error screen), or whose exit output carries SDL's, Xlib's or Ren'Py's
   own message that the display or audio could not open (a traceback through
   Ren'Py's display code is not one), keeps `DISPLAY_START_FAILED` or
-  `AUDIO_INITIALIZATION_FAILED` and its fix, with the report attached as
-  `details.file`/`details.report`. A report left
+  `AUDIO_INITIALIZATION_FAILED` and its fix. The report is attached as
+  `details.file`/`details.report` when one is found. A report left
   by an earlier run does not count, and a report file that is a link is not
   read.
 - The error quotes the report as it ends: it is read again when the error is
