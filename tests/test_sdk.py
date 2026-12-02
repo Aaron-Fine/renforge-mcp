@@ -792,3 +792,25 @@ def test_the_story_map_of_a_pre_8_game_skips_the_native_dump(monkeypatch, tmp_pa
 
     assert story_map["ok"] is True
     assert [node["label"] for node in story_map["nodes"]] == ["start"]
+
+
+def test_a_corrected_pin_rebuilds_a_story_map_cached_without_the_dump(monkeypatch, tmp_path: Path) -> None:
+    """A refused engine caches the scan-only map; fixing renforge.json must retry the dump, not reuse it."""
+    from renforge.ui import graph
+
+    project = _pre_8_project(tmp_path / "pinned")
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+    resolved: list[Path] = []
+
+    def resolve(*_args, **kwargs):
+        resolved.append(kwargs["project_root"])
+        raise RuntimeError("no SDK in this test")
+
+    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert resolved == []  # refused, then served from the cache
+
+    (project / "renforge.json").write_text('{"renpy_version": "8.5.3"}', encoding="utf-8")
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert len(resolved) == 1
