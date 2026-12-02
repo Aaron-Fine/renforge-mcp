@@ -150,9 +150,10 @@ that game. A `version` that is neither `stable` nor a version such as `8.3.7`,
 or a `renforge.json` pin that is not one, returns
 `code="INVALID_RENPY_VERSION"` in the same phase. Selecting a newer SDK does
 not bypass a legacy game's engine requirement. The same refusal applies to
-autopilot, the low-level Python launcher, and `renforge_validate` (whose
-shadow lint needs Ren'Py 8). Other one-shot SDK commands (dashboard lint,
-dumps, translations) select the SDK the same way but are not refused.
+autopilot, the low-level Python launcher, `renforge_validate` (whose shadow
+lint needs Ren'Py 8), and the one-shot SDK commands (dashboard lint,
+translations, dialogue export, web build, distribution); the dashboard's story
+map of such a game is built from the scan alone, without the native dump.
 
 ### Which SDK is used
 
