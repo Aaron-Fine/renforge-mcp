@@ -9,7 +9,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk
+from ..sdk import get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
@@ -131,6 +131,11 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
 
 
 def build_story_map(project_root: str) -> dict:
+    """The dashboard's label graph: the static scan, with label locations from Ren'Py's JSON dump when it runs.
+
+    The dump is skipped (and nothing downloaded) for a game or SDK older than
+    Ren'Py 8.0, or when it fails; the map then rests on the scan alone.
+    """
     root = Path(project_root).expanduser().resolve()
     if not root.is_dir():
         return {"ok": False, "error": f"Project root does not exist: {root}", "nodes": [], "edges": []}
@@ -152,6 +157,9 @@ def build_story_map(project_root: str) -> dict:
     native_locations: dict[str, dict] = {}
     try:
         project = RenpyProject(root)
+        # A game older than Ren'Py 8.0 is refused (and the map built from the
+        # scan alone) before any SDK download.
+        require_supported_runtime(project_root=project.abs_root)
         sdk = get_or_install_sdk(project_root=project.abs_root)
         raw_dump = run_native_dump(sdk, project)
         for definition in normalize_definitions(raw_dump):

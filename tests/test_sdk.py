@@ -741,3 +741,54 @@ def test_renpy_sdk_home_wins_over_a_project_sdk_of_the_recorded_minor(
     monkeypatch.delenv(sdk.RENPY_SDK_ENV)
     assert sdk.get_or_install_sdk("stable", project_root=project).root == local.resolve()
 
+
+def _pre_8_project(root: Path) -> Path:
+    """A shipped Ren'Py 7 game: its engine records 7.4.11."""
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text('label start:\n    "Hello."\n    return\n', encoding="utf-8")
+    (root / "renpy").mkdir()
+    (root / "renpy" / "vc_version.py").write_text("version = '7.4.11.2266'\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("command", ["lint", "translation_stats", "generate_translations", "export_dialogue",
+                                     "web_build", "distribute"])
+def test_one_shot_commands_refuse_a_pre_8_game_before_resolving_an_sdk(
+    monkeypatch, tmp_path: Path, command: str
+) -> None:
+    """As for a launch: nothing is downloaded and Ren'Py never runs on a game older than 8.0."""
+    from renforge import lint
+    from renforge.tools import project_ops
+
+    project = _pre_8_project(tmp_path / "game7")
+    for module in (lint, project_ops):
+        monkeypatch.setattr(module, "get_or_install_sdk",
+                            lambda *_a, **_k: pytest.fail("must not resolve an SDK below 8.0"))
+    calls = {
+        "lint": lambda: lint.run_lint(project),
+        "translation_stats": lambda: project_ops.translation_stats(str(project), "french"),
+        "generate_translations": lambda: project_ops.generate_translations(str(project), "french"),
+        "export_dialogue": lambda: project_ops.export_dialogue(str(project)),
+        "web_build": lambda: project_ops.web_build(str(project)),
+        "distribute": lambda: project_ops.distribute(str(project)),
+    }
+
+    result = calls[command]()
+
+    assert result["ok"] is False
+    assert result["code"] == "UNSUPPORTED_RENPY_VERSION"
+    assert result["details"]["detected_version"].startswith("7.4.11")
+
+
+def test_the_story_map_of_a_pre_8_game_skips_the_native_dump(monkeypatch, tmp_path: Path) -> None:
+    """The map is built from the scan alone; no SDK is resolved or run for a game older than 8.0."""
+    from renforge.ui import graph
+
+    project = _pre_8_project(tmp_path / "game7")
+    monkeypatch.setattr(graph, "get_or_install_sdk", lambda *_a, **_k: pytest.fail("must not resolve an SDK"))
+    monkeypatch.setattr(graph, "run_native_dump", lambda *_a, **_k: pytest.fail("must not run Ren'Py"))
+
+    story_map = graph.build_story_map(str(project))
+
+    assert story_map["ok"] is True
+    assert [node["label"] for node in story_map["nodes"]] == ["start"]

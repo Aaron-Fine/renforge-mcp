@@ -17,9 +17,10 @@ versioning.
 - `version="stable"` now runs each game on the Ren'Py minor it records (the
   `renforge.json` pin, the shipped engine, or `game/script_version.txt`), so
   RenForge may download more SDKs. `renforge_validate` follows it too.
-- Launches, autopilot, and `renforge_validate` refuse games and SDKs older than
-  Ren'Py 8.0 with `UNSUPPORTED_RENPY_VERSION`, and a malformed version selector
-  or pin with `INVALID_RENPY_VERSION`.
+- Launches, autopilot, `renforge_validate`, and one-shot SDK commands (lint,
+  translations, builds) refuse games and SDKs older than Ren'Py 8.0 with
+  `UNSUPPORTED_RENPY_VERSION`, and a malformed version selector or pin with
+  `INVALID_RENPY_VERSION`.
 
 ### Fixed
 
