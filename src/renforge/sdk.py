@@ -197,8 +197,9 @@ def _sdk_internal_version(root: Path) -> str | None:
     Releases from 8.1 onward write ``version = '8.1.2.23090503'`` in
     ``renpy/vc_version.py``. Ren'Py 8.0 writes only a numeric ``vc_version``
     there and keeps the triple in ``renpy/__init__.py``, once for the Python 2
-    line and once for Python 3. The Python 3 triple is the one this bridge
-    runs, unless the build ships only Python 2 runtimes.
+    line and once for Python 3 (7.4 builds carry an 8.0.0 line too). The
+    Python 3 triple counts only when ``lib/`` holds a Python 3 runtime, or
+    when there is no ``lib/`` to read.
     """
     text = _read_version_file(root / "renpy" / "vc_version.py")
     match = re.search(
@@ -217,16 +218,16 @@ def _sdk_internal_version(root: Path) -> str | None:
         tuples.append((triple, found.group(4)))
     if not tuples:
         return None
-    # A dual 7.5/8.0 build runs on Python 3 only when it ships a py3 runtime.
-    # With only lib/py2-* its launcher starts the Python 2 engine, the one
-    # its scripts are written for.
+    # A dual build runs on Python 3 only when it ships a Python 3 runtime
+    # (lib/py3-* or lib/python3*). 7.5's lib/py2-*, or 7.4's
+    # lib/linux-x86_64 beside lib/python2.7, start the Python 2 engine, the
+    # one its scripts are written for.
     pick = max
     try:
         runtimes = [entry.name for entry in (root / "lib").iterdir()]
     except OSError:
-        runtimes = []
-    if (any(name.startswith("py2-") for name in runtimes)
-            and not any(name.startswith("py3-") for name in runtimes)):
+        runtimes = None
+    if runtimes is not None and not any(name.startswith(("py3-", "python3")) for name in runtimes):
         pick = min
     triple, build = pick(tuples, key=lambda item: item[0])
     version = ".".join(str(part) for part in triple)
