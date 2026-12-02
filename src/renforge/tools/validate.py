@@ -11,7 +11,8 @@ from typing import Any
 from ..editor.exceptions import EditorError
 from ..editor.shadow import ShadowLintResult, validate_shadow_project
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk
+from ..launch_env import LaunchError
+from ..sdk import get_or_install_sdk, require_supported_runtime
 
 _SUPPORTED_CHECKS = ("lint",)
 _ARTIFACT_PREFIXES = ("zzrenforge_", "00renforge_session_")
@@ -188,9 +189,23 @@ def validate_project(
                 "code": "PROJECT_INVALID",
                 "details": {"project_path": str(project_path)},
             }
+        # The same floor and selector checks as a launch: the shadow lint
+        # needs Ren'Py 8, and a malformed renforge.json pin is an error, not a
+        # fall-back.
+        try:
+            require_supported_runtime(version or "stable", project_root=project.abs_root)
+        except LaunchError as exc:
+            return {
+                "ok": False,
+                "checks": normalized_checks,
+                "error": exc.message,
+                "code": exc.code,
+                "details": {**(exc.details or {}), "project_path": str(project_path)},
+            }
         # Never discover a launcher inside the project being validated: a
         # project-local "SDK" would be project-controlled executable code.
-        sdk = get_or_install_sdk(version or "stable")
+        # The game's recorded engine still picks the SDK's minor version.
+        sdk = get_or_install_sdk(version or "stable", project_root=project.abs_root, project_sdks=False)
         sdk_version = str(getattr(sdk, "version", version or "stable"))
         excluded_names, excluded_prefixes = _clean_tree_exclusions(project.root)
         temp_parent = Path(tempfile.mkdtemp(prefix="renforge-validate-"))
