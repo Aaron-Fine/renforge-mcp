@@ -153,9 +153,11 @@ at once, the deadline only bounds a game that hangs.
   the same code, with its `stdout`, `stderr` and `returncode`. Ren'Py also
   writes `traceback.txt` when the display or audio cannot start. A launch
   whose `log.txt` says the display never opened (the game may keep running on
-  its error screen), or whose exit output names the display or audio, keeps
-  `DISPLAY_START_FAILED` or `AUDIO_INITIALIZATION_FAILED` and its fix, with
-  the report attached as `details.file`/`details.report`. A report left
+  its error screen), or whose exit output carries SDL's, Xlib's or Ren'Py's
+  own message that the display or audio could not open (a traceback through
+  Ren'Py's display code is not one), keeps `DISPLAY_START_FAILED` or
+  `AUDIO_INITIALIZATION_FAILED` and its fix, with the report attached as
+  `details.file`/`details.report`. A report left
   by an earlier run does not count, and a report file that is a link is not
   read.
 - The error quotes the report as it ends: it is read again when the error is

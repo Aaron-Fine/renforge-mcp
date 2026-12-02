@@ -2601,6 +2601,9 @@ class _StreamOnce:
 
 @pytest.mark.parametrize("stderr,code", [
     (b"pygame.error: Could not initialize display\n", "DISPLAY_START_FAILED"),
+    (b"pygame_sdl2.error.error: No available video device\n", "DISPLAY_START_FAILED"),
+    (b"Error: x11 not available\n", "DISPLAY_START_FAILED"),
+    (b"Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED"),
     (b"audio device failed to open: error\n", "AUDIO_INITIALIZATION_FAILED"),
 ])
 def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
@@ -2627,6 +2630,50 @@ def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
     assert excinfo.value.code == code
     assert details["file"] == "traceback.txt" and "NoneType" in details["report"]
     assert details["stderr"] and details["returncode"] == 1
+
+
+# A game crash printed to stdout: its frames run through Ren'Py's display and
+# audio modules (and an install path naming x11 and wayland), but the error is
+# the game's own.
+_CRASH_THROUGH_ENGINE_MODULES = (
+    b"Full traceback:\n"
+    b'  File "/opt/x11-wayland/renpy/display/core.py", line 2140, in run\n'
+    b"    self.display.update()\n"
+    b'  File "renpy/audio/audio.py", line 1126, in periodic\n'
+    b"    audio_error = fail_on_audio()\n"
+    b"NameError: name 'frame_rate' is not defined\n"
+)
+
+
+@pytest.mark.parametrize("report", [True, False])
+def test_a_crash_through_renpys_display_modules_is_the_games_error(
+    monkeypatch, tmp_path: Path, report: bool
+) -> None:
+    """File paths and source lines in a traceback are not a display or audio failure."""
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, project_root = _make_project(tmp_path)
+
+    def fake_popen(*_args, **_kwargs):
+        if report:
+            (project_root / "traceback.txt").write_text("NameError: name 'frame_rate' is not defined\n",
+                                                        encoding="utf-8")
+        process = _FakeProcess()
+        process.returncode = 1
+        process.stdout = _StreamOnce(_CRASH_THROUGH_ENGINE_MODULES)
+        process.stderr = _StreamOnce(b"")
+        return process
+
+    _patch_launcher_popen(monkeypatch, fake_popen)
+    _patch_launcher_time(monkeypatch)
+    with pytest.raises(LaunchError) as excinfo:
+        launch_with_bridge(sdk, project, startup_timeout=30.0)
+    if report:
+        assert excinfo.value.code == "GAME_STARTUP_ERROR", excinfo.value.to_dict()
+        assert "NameError" in excinfo.value.message
+    else:
+        assert excinfo.value.code == "RENPY_PROCESS_EXITED", excinfo.value.to_dict()
+        assert "NameError" in excinfo.value.details["stdout"]
+    assert excinfo.value.details["returncode"] == 1
 
 
 def test_a_parse_error_is_found_after_the_ping_even_beside_a_fresh_traceback(monkeypatch, tmp_path: Path) -> None:

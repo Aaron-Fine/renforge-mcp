@@ -1047,6 +1047,41 @@ _DISPLAY_FAILURE_MARKERS: Final = (
 )
 
 
+# What SDL, Xlib and Ren'Py print when a game exits because no window or no
+# audio device could be opened. Matched as phrases: a traceback through
+# renpy/display/ or renpy/audio/ names those words in its frames whatever the
+# game's own error was.
+_DISPLAY_EXIT_MARKERS: Final = _DISPLAY_FAILURE_MARKERS + (
+    "open display",  # Xlib and SDL: cannot / can't / unable to open display
+    "could not set video mode",  # Ren'Py, once every renderer has failed
+    "x11 not available",
+    "wayland not available",
+    "connect to the wayland display",
+    "connect to wayland display",
+)
+_AUDIO_EXIT_MARKERS: Final = (
+    "audio device",  # SDL: no available / couldn't open audio device
+    "audio target",  # SDL: audio target '...' not available
+    "audio subsystem",
+)
+
+
+def _exit_failure_code(output: str) -> tuple[str, str]:
+    """The code and suggested fix for a game that exited before the bridge came up, from its stdout and stderr.
+
+    Only a display or audio failure the output states keeps its own code; any
+    other exit, including a crash whose traceback runs through Ren'Py's display
+    or audio modules, is ``RENPY_PROCESS_EXITED``.
+    """
+    text = output.lower()
+    if any(marker in text for marker in _DISPLAY_EXIT_MARKERS):
+        return "DISPLAY_START_FAILED", "Install xvfb or provide a working DISPLAY."
+    if any(marker in text for marker in _AUDIO_EXIT_MARKERS):
+        return "AUDIO_INITIALIZATION_FAILED", "Relaunch with audio='dummy'."
+    return "RENPY_PROCESS_EXITED", ("Read details.log_tail (a game can quit on its own checks and say why only "
+                                    "there), then traceback.txt / errors.txt in the project root.")
+
+
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:
     """Whether the log.txt this launch wrote (not ``before``'s) says the display could not be opened.
 
@@ -1379,16 +1414,7 @@ def _launch_after_project_lock(
                     _raise_bridge_startup_error(startup_code[0])
                 out = stdout_reader.tail().decode("utf-8", "replace")
                 err = stderr_reader.tail().decode("utf-8", "replace")
-                combined = (out + "\n" + err).lower()
-                code = "RENPY_PROCESS_EXITED"
-                suggested = ("Read details.log_tail (a game can quit on its own checks and say why only "
-                             "there), then traceback.txt / errors.txt in the project root.")
-                if "audio" in combined and ("fail" in combined or "error" in combined):
-                    code = "AUDIO_INITIALIZATION_FAILED"
-                    suggested = "Relaunch with audio='dummy'."
-                if "display" in combined or "x11" in combined or "wayland" in combined:
-                    code = "DISPLAY_START_FAILED"
-                    suggested = "Install xvfb or provide a working DISPLAY."
+                code, suggested = _exit_failure_code(out + "\n" + err)
                 exit_details = {"stdout": out[-4000:], "stderr": err[-4000:], "returncode": process.returncode,
                                 "log_tail": _log_tail(project.root, log_before)}
                 report = game_error or _new_game_error(project.root, error_stamps)
