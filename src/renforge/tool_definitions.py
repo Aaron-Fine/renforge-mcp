@@ -743,8 +743,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "screen is settled, else the refusal `unstable` carries the current `observation`. Any other control is "
             "clicked through the pointer, which falls back safely through fresh frame guards and returns focus hints when "
             "another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit "
-            "a widget the control list does not hold). Refused with `UI element has no pointer target` for a control with "
-            "neither. Use `renforge_click_at` only as coordinate fallback."
+            "a widget the control list does not hold). A control listed as covered or not clickable is refused with "
+            "`UI element has no eligible click`, and one with neither an action nor a point with `UI element has no "
+            "pointer target`. Use `renforge_click_at` only as coordinate fallback."
         ),
         annotations=_ann(
             readOnlyHint=False,

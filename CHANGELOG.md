@@ -65,8 +65,10 @@ versioning.
   (`stale`, `unstable`, `ambiguous choice; provide its listed index` with the
   `matches`, `disabled`, `covered`, `no pointer target`) rather than failing;
   `stale` and `unstable` carry the current `observation`.
-- `renforge_click_element` returns `unlisted_receiver: true` when the engine
-  hit a widget the control list does not hold.
+- `renforge_click_element` refuses a control listed as `covered` or with
+  `clickable: false` with `UI element has no eligible click` instead of
+  clicking through to whatever is on top, and returns `unlisted_receiver:
+  true` when the engine hit a widget the control list does not hold.
 - Live tools called without a running game return `code: "NO_RUNNING_GAME"`
   (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
 - Say events carry the speaker's display name as `who`, and a line shown
