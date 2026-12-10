@@ -1359,6 +1359,25 @@ def inspect_screen(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: c.inspect_screen(name.strip()))
 
 
+def explain(
+    project_path: str,
+    label: str | None = None,
+    screen: str | None = None,
+    id: str | None = None,
+    limit: int = 200,
+    source: str | None = None,
+    query: str | None = None,
+    search: str | None = None,
+    variables: list[str] | None = None,
+) -> dict:
+    """Explain where game content is defined and what it does."""
+    return _with_client(
+        project_path,
+        lambda c: c.explain(label=label, screen=screen, id=id, source=source,
+                            query=query, search=search, limit=limit, variables=variables),
+    )
+
+
 def advance(project_path: str) -> dict:
     return _with_client(project_path, lambda c: c.advance())
 
@@ -3249,6 +3268,7 @@ __all__ = [
     "stop_all",
     "game_state",
     "inspect_screen",
+    "explain",
     "advance",
     "observe",
     "control",

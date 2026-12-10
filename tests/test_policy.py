@@ -306,3 +306,9 @@ def test_observe_only_observes() -> None:
         RISK_OBSERVATIONAL,
     )
 
+
+def test_explain_only_observes() -> None:
+    assert classify("renforge_explain", {"project_path": "/tmp/game", "variables": ["day"]}) == (
+        "renforge_explain",
+        RISK_OBSERVATIONAL,
+    )

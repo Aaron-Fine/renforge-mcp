@@ -472,6 +472,56 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "name": "Screen name to inspect in the live bridge state.",
         },
     ),
+    "renforge_explain": ToolDefinition(
+        description=(
+            "Explain where game content is defined and what it does, read from the running game's loaded syntax "
+            "trees without evaluating anything. Works for games that ship only .rpa/.rpyc files. With no selector "
+            "it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, "
+            "plus file counts showing how many sources exist on disk. `label` returns the statements of a label, "
+            "flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. "
+            "`id` (a control id from renforge_observe) or `source` (a file:line from a control or input candidate) "
+            "returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it. "
+            "`search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, "
+            "jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. "
+            "Results for a label, screen, id, or source also carry `values`: the current values of the plain "
+            "variables their conditions read. `variables` reads named store variables or dotted fields "
+            "(`player.day`, `persistent.seen_intro`) as data, so what is on screen can be checked "
+            "against the state of the playthrough; game objects come back as their simple public fields, and a "
+            "long list or dict lists its first entries with `size` and `truncated` (read a key by path: `flags.scene_a`). "
+            "Nothing is called or evaluated. Output is bounded by `limit`."
+        ),
+        annotations=_ann(
+            readOnlyHint=True,
+            idempotentHint=True,
+            destructiveHint=False,
+            openWorldHint=False,
+        ),
+        parameters={
+            "project_path": "Project root with active game session.",
+            "label": "Label name to explain. Pass at most one of label, screen, id, or source.",
+            "screen": "Screen name to explain. Pass at most one of label, screen, id, or source.",
+            "id": "Control id from renforge_observe to trace back to its screen-language statement.",
+            "source": "A `file:line` reported as `source` by renforge_observe controls or input candidates.",
+            "query": "Index only: case-insensitive substring to filter label and screen names.",
+            "search": "Case-insensitive text to find in all loaded statements, including Python source.",
+            "variables": (
+                "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. "
+                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read; "
+                "with more, the reply has `truncated: true`."
+            ),
+            "limit": "Maximum statements, nodes, or index entries to return (1-2000, default 200).",
+        },
+        parameter_schemas={
+            "label": {"type": "string"},
+            "screen": {"type": "string"},
+            "id": {"type": "string"},
+            "source": {"type": "string"},
+            "query": {"type": "string"},
+            "search": {"type": "string"},
+            "variables": {"type": "array", "items": {"type": "string"}},
+            "limit": _limits(1, 2000),
+        },
+    ),
     "renforge_advance": ToolDefinition(
         description=(
             "Advance one dialogue event from the currently active queue. Prefer `renforge_control(action=\"advance\")` "

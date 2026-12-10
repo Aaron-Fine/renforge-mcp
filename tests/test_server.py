@@ -68,6 +68,7 @@ EXPECTED_TOOLS = {
     "renforge_stop",
     "renforge_game_state",
     "renforge_inspect_screen",
+    "renforge_explain",
     "renforge_game_state_compact",
     "renforge_advance",
     "renforge_observe",
@@ -249,7 +250,7 @@ def test_create_app_registers_expected_tools() -> None:
 
     tools = asyncio.run(app.list_tools())
     names = {tool.name for tool in tools if tool.name.startswith("renforge_")}
-    assert len(EXPECTED_TOOLS) == 57
+    assert len(EXPECTED_TOOLS) == 58
     assert EXPECTED_TOOLS == set(TOOL_DEFINITIONS) == names
     instructions = getattr(app, "instructions", "") or ""
     assert "renforge_info" in instructions or not hasattr(app, "instructions")
@@ -269,6 +270,34 @@ def test_live_tools_error_cleanly_without_a_running_game(tmp_path) -> None:
     # An invalid project path is reported, not raised.
     launched = live.launch_game(str(tmp_path / "does-not-exist"))
     assert launched["ok"] is False
+
+
+def test_explain_passes_only_the_selectors_given_to_the_live_tool(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    from fastmcp import Client
+
+    from renforge.tools import live
+
+    calls = []
+    monkeypatch.setattr(live, "explain", lambda *args, **kwargs: calls.append((args, kwargs)) or {"ok": True})
+
+    async def _call():
+        async with Client(create_app()) as client:
+            return await client.call_tool("renforge_explain", {"project_path": str(tmp_path), "label": "start"})
+
+    asyncio.run(_call())
+    assert calls == [((str(tmp_path),), {
+        "label": "start", "screen": None, "id": None, "source": None, "query": None,
+        "search": None, "limit": 200, "variables": None,
+    })]
+
+
+def test_explain_without_a_running_game_names_the_launch_tool(tmp_path) -> None:
+    from renforge.tools import live
+
+    (tmp_path / "game").mkdir()
+    reply = live.explain(str(tmp_path), label="start")
+    assert reply["ok"] is False and reply["code"] == "NO_RUNNING_GAME"
 
 
 def test_info_reports_the_project_selected_in_the_dashboard(tmp_path, monkeypatch) -> None:
