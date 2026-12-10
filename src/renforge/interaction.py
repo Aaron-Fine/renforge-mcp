@@ -602,7 +602,7 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         "readout": _without_dialogue(_readout(raw), dialogue),
         "input_candidates": list(raw.get("input_candidates") or []),
         # Key bindings of the screens shown: a screen may continue only on a
-        # key ("Press SPACE to continue").
+        # key ("Press SPACE to go on").
         "keys": [dict(item) for item in raw.get("keys") or () if isinstance(item, Mapping)],
         "frame_hash": frame_hash or None,
         "frame_id": raw.get("frame_id"),

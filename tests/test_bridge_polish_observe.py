@@ -54,23 +54,23 @@ def test_character_namespace_wins_over_a_store_variable_of_the_same_name(running
 
 
 def test_quoted_string_speaker_is_its_own_name(running_bridge):
-    """`"Mysterious voice" "Hello"` stores the quoted source as the who expression."""
+    """`"Distant voice" "Hello"` stores the quoted source as the who expression."""
     lookup = running_bridge.globs["_renforge_character_display_name"]
 
-    assert lookup('"Mysterious voice"') == "Mysterious voice"
+    assert lookup('"Distant voice"') == "Distant voice"
     assert lookup("'Guard'") == "Guard"
 
 
 def test_dynamic_character_name_is_read_from_the_store(running_bridge):
     renpy = running_bridge.renpy
     renpy.store.player_name = "Rin"
-    renpy.store.mc = types.SimpleNamespace(nickname="Ri")
+    renpy.store.pc = types.SimpleNamespace(alias="Ri")
     renpy.store.hero = _Character("player_name", dynamic=True)
-    renpy.store.buddy = _Character("mc.nickname", dynamic=True)
+    renpy.store.pal = _Character("pc.alias", dynamic=True)
     lookup = running_bridge.globs["_renforge_character_display_name"]
 
     assert lookup("hero") == "Rin"
-    assert lookup("buddy") == "Ri"
+    assert lookup("pal") == "Ri"
 
 
 def test_dynamic_character_name_ignores_the_character_namespace(running_bridge):
