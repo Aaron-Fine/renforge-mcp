@@ -1,0 +1,779 @@
+"""Classifier and host observe tests. No Ren'Py process."""
+
+from __future__ import annotations
+
+import base64
+import hashlib
+
+import pytest
+
+from renforge.interaction import classify, guard_identity
+from renforge.observe import apply_screenshot
+
+
+def _element(**overrides):
+    element = {
+        "screen": "say",
+        "role": "button",
+        "text": None,
+        "enabled": True,
+        "clickable": True,
+        "covered": False,
+        "widget_id": None,
+        "image_name": None,
+        "menu_index": None,
+        "ordinal": 0,
+        "action": "Return",
+        "bounds": {"x": 10, "y": 20, "width": 40, "height": 16},
+    }
+    element.update(overrides)
+    return element
+
+
+def _raw(**overrides):
+    raw = {
+        "interaction": 4,
+        "stable": True,
+        "unstable_reason": None,
+        "statement": {"file": "game/script.rpy", "line": 22},
+        "label": "start",
+        "dialogue": {"who": None, "what": "Hello"},
+        "screens": [{"name": "say", "layer": "screens", "modal": False}],
+        "say_dismiss": "dismiss",
+        "overlay_screens": ["quick_menu"],
+        "elements": [],
+        "omitted": {"focus_truncated": False, "unclassified": False},
+        "frame_hash": None,
+    }
+    raw.update(overrides)
+    return raw
+
+
+def _ids(snapshot, bucket="controls"):
+    return [item["id"] for item in snapshot[bucket]]
+
+
+def test_dialogue_what_drops_text_tags():
+    shown = classify(
+        _raw(dialogue={"who": "GUIDE", "what": "{alpha=0.5}{i}Hello{/i}{w=2.0}{nw}"})
+    )
+    assert shown["dialogue"] == {"who": "GUIDE", "what": "Hello"}
+
+    paragraph = classify(_raw(dialogue={"who": None, "what": "One{p}Two"}))
+    assert paragraph["dialogue"]["what"] == "One\nTwo"
+
+
+def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
+    from renforge.interaction import strip_text_tags
+    assert strip_text_tags("Hello.{p=1.0}World") == "Hello.\nWorld"
+    assert strip_text_tags("a{space=10}b") == "a b"
+    assert strip_text_tags("a{vspace=10}b") == "a\nb"
+    assert strip_text_tags("{i}a{/i}{w=0.5}b") == "ab"
+
+    tags_only = classify(_raw(dialogue={"who": None, "what": "{w}{nw}"}))
+    assert tags_only["dialogue"] is None
+
+    literal = classify(_raw(dialogue={"who": None, "what": "Use {{b}} here"}))
+    assert literal["dialogue"]["what"] == "Use {b} here"
+
+    # The say window's own texts are dialogue, not readout as well.
+    repeated = classify(_raw(dialogue={"who": "Adeline", "what": "A fine name."},
+                             readout=[{"screen": "say", "text": "Adeline"},
+                                      {"screen": "say", "text": "A fine name."},
+                                      {"screen": "day_overlay", "text": "13"}]))
+    assert [r["text"] for r in repeated["readout"]] == ["13"]
+
+    # A nameless narrator voice is a name made only of tags.
+    nameless = classify(_raw(dialogue={"who": "{noalt}{/noalt}", "what": "She smiles."}))
+    assert nameless["dialogue"] == {"who": None, "what": "She smiles."}
+    assert classify(_raw(dialogue={"who": "{b}Adeline{/b}", "what": "Hi."}))["dialogue"]["who"] == "Adeline"
+
+
+def test_readout_does_not_change_forward_or_become_a_control():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss",
+            readout=[
+                {
+                    "screen": "sandbox",
+                    "text": "Day 1",
+                    "bounds": {"x": 1, "y": 2, "width": 80, "height": 20},
+                },
+                {"screen": "sandbox", "text": "{b}Evening{/b}"},
+                {"screen": "sandbox", "text": "   "},
+                {"screen": "quick_menu", "text": "Skip"},
+            ],
+            elements=[
+                _element(screen="quick_menu", text="Skip", action="Skip", ordinal=1),
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "dismiss"
+    assert snapshot["controls"] == []
+    assert snapshot["readout"] == [
+        {
+            "screen": "sandbox",
+            "text": "Day 1",
+            "bounds": {"x": 1, "y": 2, "width": 80, "height": 20},
+        },
+        {"screen": "sandbox", "text": "Evening"},
+        {"screen": "quick_menu", "text": "Skip"},
+    ]
+
+    capped = classify(_raw(readout=[{"screen": "notes", "text": "line %s" % index} for index in range(80)]))
+    assert len(capped["readout"]) == 64
+    assert capped["forward"] == "dismiss"
+
+
+def test_say_with_quick_menu_is_dismiss_and_chrome():
+    snapshot = classify(
+        _raw(
+            elements=[
+                _element(screen="quick_menu", text="Skip", action="Skip", ordinal=1),
+                _element(screen="quick_menu", text="Save", action="ShowMenu", ordinal=2),
+            ]
+        )
+    )
+
+    assert snapshot["forward"] == "dismiss"
+    assert snapshot["controls"] == []
+    assert [item["text"] for item in snapshot["chrome"]] == ["Skip", "Save"]
+
+
+def test_menu_items_choose_with_caption_ids():
+    snapshot = classify(
+        _raw(
+            say_dismiss=None,
+            dialogue=None,
+            screens=[{"name": "choice", "layer": "screens", "modal": True}],
+            elements=[
+                _element(screen="choice", role="textbutton", text="Left", menu_index=0, ordinal=0),
+                _element(screen="choice", role="button", text="Right", menu_index=1, ordinal=1),
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert _ids(snapshot) == ["choice/item/0", "choice/item/1"]
+    assert [item["text"] for item in snapshot["controls"]] == ["Left", "Right"]
+
+
+def test_hard_pause_imagebuttons_choose_by_idle_image_name():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            label="hub",
+            screens=[{"name": "hub", "layer": "master", "modal": False}],
+            elements=[
+                _element(
+                    screen="hub",
+                    role="imagebutton",
+                    text=None,
+                    widget_id=None,
+                    image_name="images/button_door_1.png",
+                    action="Function",
+                    ordinal=3,
+                )
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert snapshot["screens"][0]["modal"] is False
+    assert _ids(snapshot) == ["hub/Function"]
+    assert snapshot["controls"][0]["image"] == "button_door_1.png"
+    assert snapshot["controls"][0]["synthetic"] is False
+    assert snapshot["controls"][0]["action"] == "Function"
+
+
+def test_text_field_stops_dismiss_even_when_say_is_listening():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss",
+            elements=[
+                _element(
+                    screen="input",
+                    role="input",
+                    text="First name...",
+                    widget_id="input",
+                    action=None,
+                )
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert snapshot["controls"][0]["id"] == "input/input"
+    assert snapshot["controls"][0]["operations"] == ["text"]
+
+
+def test_hard_pause_without_decisions_is_wait_and_not_dismissed():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            elements=[_element(screen="quick_menu", text="Skip", action="Skip")],
+        )
+    )
+
+    assert snapshot["forward"] == "wait"
+    assert snapshot["controls"] == []
+    assert snapshot["chrome"][0]["text"] == "Skip"
+
+
+def test_modal_call_screen_chooses_without_say_behavior():
+    snapshot = classify(
+        _raw(
+            say_dismiss=None,
+            dialogue=None,
+            screens=[{"name": "codex", "layer": "screens", "modal": True}],
+            elements=[
+                _element(
+                    screen="codex",
+                    role="imagebutton",
+                    widget_id="codex_close",
+                    image_name="gui/close.png",
+                )
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert _ids(snapshot) == ["codex/codex_close"]
+    assert snapshot["controls"][0]["image"] == "close.png"
+
+
+def test_imagebutton_and_hotspot_are_clickable_buttons():
+    snapshot = classify(
+        _raw(
+            say_dismiss=None,
+            screens=[{"name": "map", "layer": "master", "modal": True}],
+            elements=[
+                _element(screen="map", role="imagebutton", widget_id="door"),
+                _element(screen="map", role="hotspot", widget_id="path", ordinal=1),
+            ],
+        )
+    )
+
+    assert [(item["role"], item["operations"]) for item in snapshot["controls"]] == [
+        ("button", ["click"]),
+        ("button", ["click"]),
+    ]
+
+
+def test_bar_viewport_and_drag_use_their_renpy_operations():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            screens=[{"name": "puzzle", "layer": "master", "modal": False}],
+            elements=[
+                _element(
+                    screen="puzzle",
+                    role="bar",
+                    widget_id="volume",
+                    action="Preference",
+                    adjustment={"value": 2, "range": 10, "step": 1, "page": 2},
+                    selected=True,
+                ),
+                _element(
+                    screen="puzzle",
+                    role="viewport",
+                    widget_id="log",
+                    action=None,
+                    adjustment={"x": {"value": 0, "range": 80, "step": 8, "page": 40}, "y": {"value": 12, "range": 90, "step": 9, "page": 45}},
+                    ordinal=1,
+                ),
+                _element(
+                    screen="puzzle",
+                    role="drag",
+                    widget_id="token",
+                    action="Drag",
+                    alternate='ShowMenu("load")',
+                    hovered="Function(ShowHint)",
+                    tooltip="Drag the token onto the board.",
+                    ordinal=2,
+                ),
+            ],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert [item["operations"] for item in snapshot["controls"]] == [["value"], ["value"], ["drop"]]
+    assert snapshot["controls"][0]["adjustment"]["value"] == 2
+    assert snapshot["controls"][0]["selected"] is True
+    assert snapshot["controls"][1]["adjustment"]["y"]["value"] == 12
+    assert snapshot["controls"][2]["alternate"] == 'ShowMenu("load")'
+    assert snapshot["controls"][2]["hovered"] == "Function(ShowHint)"
+    assert snapshot["controls"][2]["tooltip"] == "Drag the token onto the board."
+
+
+def test_unstable_snapshot_is_not_a_choice_token():
+    """A guarded select_choice refuses a frame that is still changing, whatever its ids."""
+    snapshot = classify(
+        _raw(
+            stable=False,
+            unstable_reason="transition",
+            elements=[_element(screen="choice", widget_id="go", menu_index=0)],
+            screens=[{"name": "choice", "layer": "screens", "modal": True}],
+        )
+    )
+
+    assert snapshot["stable"] is False
+    assert snapshot["unstable_reason"] == "transition"
+    assert guard_identity(snapshot, snapshot["interaction"]) == "unstable"
+
+
+def test_say_with_non_modal_hotspot_stops_before_actionable_ui():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss",
+            screens=[
+                {"name": "say", "layer": "screens", "modal": False},
+                {"name": "shrine", "layer": "master", "modal": False},
+            ],
+            elements=[_element(screen="shrine", role="hotspot", widget_id="touch")],
+        )
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert _ids(snapshot) == ["shrine/touch"]
+
+
+def test_disabled_hard_pause_control_does_not_force_choose():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            screens=[{"name": "map", "layer": "master", "modal": False}],
+            elements=[_element(screen="map", widget_id="door", enabled=False, clickable=False)],
+        )
+    )
+
+    assert snapshot["forward"] == "wait"
+    assert snapshot["controls"][0]["id"] == "map/door"
+
+
+def test_action_names_the_control_and_image_only_splits_siblings():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            screens=[{"name": "sandbox", "layer": "screens", "modal": False}],
+            elements=[
+                _element(
+                    screen="sandbox",
+                    role="imagebutton",
+                    text=None,
+                    image_name="images/button_clock.png",
+                    action="Function(NextHour)",
+                    ordinal=0,
+                ),
+                _element(
+                    screen="sandbox",
+                    role="imagebutton",
+                    text=None,
+                    image_name="images/button_map.png",
+                    action="Function(ShowMap)",
+                    ordinal=1,
+                ),
+                _element(
+                    screen="map",
+                    role="imagebutton",
+                    text=None,
+                    image_name="ok.png",
+                    action="Return",
+                    ordinal=0,
+                ),
+                _element(
+                    screen="map",
+                    role="imagebutton",
+                    text=None,
+                    image_name="cancel.png",
+                    action="Return",
+                    ordinal=1,
+                ),
+                _element(
+                    screen="map",
+                    role="imagebutton",
+                    text=None,
+                    image_name="door.png",
+                    action="Return",
+                    ordinal=2,
+                ),
+                _element(
+                    screen="map",
+                    role="imagebutton",
+                    text=None,
+                    image_name="images/door.png",
+                    action="Return",
+                    ordinal=3,
+                ),
+            ],
+        )
+    )
+
+    assert _ids(snapshot) == [
+        "sandbox/Function(NextHour)",
+        "sandbox/Function(ShowMap)",
+        "map/Return/ok.png",
+        "map/Return/cancel.png",
+        "map/Return/door.png",
+        "map/Return/door.png#2",
+    ]
+    assert [item["image"] for item in snapshot["controls"]] == [
+        "button_clock.png",
+        "button_map.png",
+        "ok.png",
+        "cancel.png",
+        "door.png",
+        "door.png",
+    ]
+
+
+def test_drag_name_is_the_id_and_image_only_splits_siblings():
+    snapshot = classify(
+        _raw(
+            say_dismiss="dismiss_hard_pause",
+            screens=[{"name": "minigame", "layer": "screens", "modal": False}],
+            elements=[
+                _element(
+                    screen="minigame",
+                    role="drag",
+                    text=None,
+                    action="Function(Place)",
+                    drag_name="towel",
+                    image_name="images/towel.png",
+                    ordinal=0,
+                ),
+                _element(
+                    screen="minigame",
+                    role="drag",
+                    text=None,
+                    action="Function(Place)",
+                    drag_name="cup",
+                    image_name="images/cup.png",
+                    ordinal=1,
+                ),
+                _element(
+                    screen="minigame",
+                    role="drag",
+                    text=None,
+                    action="Function(Place)",
+                    drag_name="cup",
+                    image_name="images/cup_b.png",
+                    ordinal=2,
+                ),
+            ],
+        )
+    )
+
+    assert _ids(snapshot) == ["minigame/towel", "minigame/cup/cup.png", "minigame/cup/cup_b.png"]
+    assert [item["image"] for item in snapshot["controls"]] == ["towel.png", "cup.png", "cup_b.png"]
+
+
+def test_modal_say_stops_kinetic_advance():
+    snapshot = classify(
+        _raw(screens=[{"name": "say", "layer": "screens", "modal": True}])
+    )
+
+    assert snapshot["forward"] == "choose"
+    assert snapshot["say_dismiss"] == "dismiss"
+
+
+def test_dismiss_wins_when_both_say_events_are_present():
+    snapshot = classify(_raw(say_dismiss=["dismiss_hard_pause", "dismiss"]))
+
+    assert snapshot["say_dismiss"] == "dismiss"
+    assert snapshot["forward"] == "dismiss"
+
+
+def test_screenshot_hash_matches_the_attached_bytes():
+    png = b"\x89PNG\r\n\x1a\n" + b"frame"
+    raw, attached = apply_screenshot(
+        _raw(screenshot_base64=base64.b64encode(png).decode("ascii"), sha256="stale")
+    )
+
+    assert attached == png
+    assert raw["frame_hash"] == hashlib.sha256(png).hexdigest()
+    assert "screenshot_base64" not in raw
+    assert classify(raw)["frame_hash"] == hashlib.sha256(png).hexdigest()
+
+
+def test_screen_or_label_names_do_not_establish_ending():
+    raw = _raw(interaction=1, say_dismiss="dismiss",
+               screens=[{"name": "main_menu", "layer": "screens", "modal": False}])
+    raw["label"] = "ending"
+    assert classify(raw)["lifecycle"] == {"phase": "unknown", "ending": None}
+
+
+def test_a_hard_pause_hub_is_a_choice_not_a_line():
+    hub = _raw(
+        interaction=7,
+        say_dismiss="dismiss_hard_pause",
+        screens=[{"name": "map", "layer": "master", "modal": False}],
+        elements=[_element(screen="map", role="imagebutton", image_name="door.png")],
+    )
+
+    snapshot = classify(hub)
+
+    assert snapshot["forward"] == "choose"
+    assert snapshot["controls"][0]["id"] == "map/Return"
+    assert snapshot["controls"][0]["image"] == "door.png"
+
+
+def test_apply_screenshot_rejects_invalid_payload():
+    with pytest.raises(ValueError):
+        apply_screenshot(_raw(screenshot_base64="not-base64"))
+
+
+def test_custom_overlay_hub_and_input_remain_decisions():
+    for role in ("button", "input"):
+        snapshot = classify(_raw(
+            overlay_screens=["world_map"], say_dismiss="dismiss_hard_pause",
+            elements=[_element(screen="world_map", role=role)],
+        ))
+        assert snapshot["forward"] == "choose"
+        assert len(snapshot["controls"]) == 1
+        assert snapshot["chrome"] == []
+
+
+def test_gameplay_png_is_bounded_and_hashes_returned_bytes():
+    import io
+    import random
+    from PIL import Image
+    from renforge.util.images import MCP_PNG_MAX_BYTES
+
+    source = Image.frombytes("RGB", (1600, 900), random.Random(1).randbytes(1600 * 900 * 3))
+    output = io.BytesIO()
+    source.save(output, format="PNG")
+    original = output.getvalue()
+    raw, png = apply_screenshot(_raw(screenshot_base64=base64.b64encode(original).decode()))
+    assert len(original) > 1024 * 1024
+    assert len(png) <= MCP_PNG_MAX_BYTES
+    assert raw["frame_hash"] == hashlib.sha256(png).hexdigest()
+    assert raw["screenshot"]["original_width"] == 1600
+    assert raw["screenshot"]["scaled"]
+    assert raw["screenshot"]["width"] < 1600
+    assert raw["frame_id"] == hashlib.sha256(original).hexdigest()
+    assert raw["frame"]["width"] == raw["screenshot"]["width"]
+    assert classify(raw)["frame"] == raw["frame"]
+
+
+def test_hud_buttons_kept_up_from_earlier_lines_do_not_hold_a_clickable_line():
+    hud = [_element(screen="phone_button", action="Show('Phone')", text="Phone")]
+    screens = [{"name": "say", "layer": "screens", "modal": False},
+               {"name": "phone_button", "layer": "screens", "modal": False, "kept_up": True}]
+    line = classify(_raw(elements=hud, screens=screens))
+    assert line["forward"] == "dismiss"
+    assert [c["id"] for c in line["controls"]] == ["phone_button/Show('Phone')"]  # still usable
+
+    # Screens of this moment, a hard pause, or no line: a choice.
+    called = [dict(s, kept_up=False) for s in screens]
+    assert classify(_raw(elements=hud, screens=called))["forward"] == "choose"
+    assert classify(_raw(elements=hud, screens=screens, say_dismiss="dismiss_hard_pause"))["forward"] == "choose"
+    assert classify(_raw(elements=hud, screens=screens, dialogue=None))["forward"] == "choose"
+
+
+def test_a_first_pause_with_only_hud_buttons_is_clicked_past():
+    # `show text "Title Card"` then `pause`, under a kept-up HUD button.
+    hud = [_element(screen="character_menu_button", action="ShowMenu('character_info_menu')")]
+    screens = [{"name": "character_menu_button", "layer": "screens", "modal": False, "kept_up": True}]
+    card = classify(_raw(elements=hud, screens=screens, dialogue=None, seen=False))
+    assert card["forward"] == "dismiss"
+    assert [c["screen"] for c in card["controls"]] == ["character_menu_button"]  # still usable
+    # A pause the game already came back to is a hub waiting on those buttons.
+    assert classify(_raw(elements=hud, screens=screens, dialogue=None, seen=True))["forward"] == "choose"
+    assert classify(_raw(elements=hud, screens=screens, dialogue=None))["forward"] == "choose"
+
+
+def test_interface_buttons_are_the_choice_when_nothing_else_moves_the_game():
+    """A `call screen` disclaimer whose buttons are MainMenu() and Quit()."""
+    buttons = [_element(screen="disclaimer", action="MainMenu", chrome=True),
+               _element(screen="disclaimer", action="Quit", chrome=True)]
+    screens = [{"name": "disclaimer", "layer": "screens", "modal": False}]
+    snapshot = classify(_raw(elements=buttons, screens=screens, dialogue=None, say_dismiss=None))
+    assert snapshot["forward"] == "choose"
+    assert [c["action"] for c in snapshot["controls"]] == ["MainMenu", "Quit"]
+    assert snapshot["chrome"] == []
+    # Beside a line, or on a kept-up HUD or the game menu, they stay chrome.
+    line = classify(_raw(elements=buttons, screens=screens))
+    assert line["controls"] == [] and len(line["chrome"]) == 2
+    hud = [dict(screens[0], kept_up=True)]
+    assert classify(_raw(elements=buttons, screens=hud, dialogue=None, say_dismiss=None))["controls"] == []
+    menu = [_element(screen="save", action="Quit", chrome=True)]
+    saved = classify(_raw(elements=menu, screens=[{"name": "save", "layer": "screens", "modal": False}],
+                          dialogue=None, say_dismiss=None))
+    assert saved["controls"] == [] and saved["forward"] == "none"
+
+
+def test_an_exception_screen_is_reported_as_a_game_error():
+    """A game exception showed as an ordinary screen to choose from."""
+    error = {"message": "NameError: name 'visitedGhost' is not defined", "traceback_file": "traceback.txt"}
+    buttons = [_element(screen="_exception", action="Partial", text="Ignore"),
+               _element(screen="_exception", action="ErrorQuit", text="Quit")]
+    screens = [{"name": "_exception", "layer": "screens", "modal": False}]
+    snapshot = classify(_raw(elements=buttons, screens=screens, dialogue=None, say_dismiss=None, game_error=error))
+    assert snapshot["game_error"] == error
+    assert classify(_raw())["game_error"] is None
+
+
+def test_a_scrolling_panel_beside_a_line_does_not_hold_it():
+    # A livestream chat: a viewport and its scrollbar, re-shown with the line.
+    chat = [_element(screen="stream", role="viewport", scroll=True),
+            _element(screen="stream", role="bar", text="viewport vertical scroll", scroll=True)]
+    screens = [{"name": "say", "layer": "screens", "modal": False},
+               {"name": "stream", "layer": "screens", "modal": False}]
+    line = classify(_raw(elements=chat, screens=screens))
+    assert line["forward"] == "dismiss"
+    assert all(c["scroll"] for c in line["controls"])  # still there to scroll
+    # A slider bound to a value is input, so it still stops the line.
+    slider = [_element(screen="stream", role="bar", text="volume")]
+    assert classify(_raw(elements=slider, screens=screens))["forward"] == "choose"
+
+
+def test_a_bar_that_only_shows_a_value_does_not_hold_a_line():
+    """Health bars: ``bar value hp range max_hp`` is not adjustable."""
+    snapshot = classify(
+        _raw(
+            screens=[{"name": "hp_bars", "layer": "screens", "modal": False}],
+            elements=[_element(screen="hp_bars", role="bar", action=None, operations=[],
+                               adjustment={"value": 80, "range": 100, "step": 1, "page": 10})],
+        )
+    )
+    assert snapshot["forward"] == "dismiss"
+    assert snapshot["controls"][0]["operations"] == []
+
+
+def test_image_names_keep_their_tag():
+    from renforge.interaction import image_basename
+    assert image_basename(("lorbook", "naughtydn")) == "lorbook naughtydn"
+    assert image_basename("lorbook naughtydn") == "lorbook naughtydn"
+    assert image_basename("images/ui/hearticon.webp") == "hearticon.webp"
+
+
+def test_a_pause_beside_buttons_that_do_nothing_is_dismissed():
+    elements = [_element(screen="tutorial", role="imagebutton", text=None, inert=True,
+                         image_name="book_locked.png", operations=["click"])]
+    screens = [{"name": "tutorial", "layer": "screens", "modal": False}]
+    snapshot = classify(_raw(dialogue=None, screens=screens, elements=elements))
+    assert snapshot["forward"] == "dismiss"
+    assert snapshot["controls"][0]["inert"] is True
+
+
+def test_a_screens_key_bindings_are_reported_with_the_key_to_send():
+    """A settings screen continues only on `key "K_SPACE" action Return()`."""
+    from renforge.compact import compact_observation
+
+    keys = [{"screen": "intro_prefs", "binding": "K_SPACE", "action": "Return()"}]
+    snapshot = classify(_raw(dialogue=None, say_dismiss=None, keys=keys,
+                             screens=[{"name": "intro_prefs", "layer": "screens", "modal": True}]))
+    assert snapshot["keys"] == keys
+    assert compact_observation(snapshot)["keys"] == keys
+    assert "keys" not in compact_observation(classify(_raw()))
+
+
+# --- host tools: live.observe, select_choice, click_element ------------------
+
+
+def test_observe_passes_its_deadline_to_the_bridge(monkeypatch) -> None:
+    from renforge.tools import live
+
+    seen = []
+
+    class _Client:
+        def observe(self, *, screenshot=False, deadline=None):
+            seen.append(deadline)
+            return {"ok": True, "interaction": 1, "stable": True}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    live.observe("/tmp/renforge-observe-deadline", screenshot=False, deadline=1234.5)
+    live.observe("/tmp/renforge-observe-deadline", screenshot=False)
+    assert seen == [1234.5, None]
+
+
+def test_observe_returns_the_classified_snapshot_and_its_png(monkeypatch) -> None:
+    from renforge.tools import live
+
+    png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (64).to_bytes(4, "big") + (32).to_bytes(4, "big") + b"rest"
+    digest = hashlib.sha256(png).hexdigest()
+    reply = _raw(session_id="s1", screenshot_base64=base64.b64encode(png).decode("ascii"), sha256=digest,
+                 frame={"frame_id": digest, "session_id": "s1", "width": 64, "height": 32,
+                        "original_width": 64, "original_height": 32,
+                        "logical_width": 1280, "logical_height": 640})
+
+    class _Client:
+        def observe(self, **_kwargs):
+            return dict(reply)
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    snapshot = live.observe("/tmp/renforge-observe-png")
+    assert snapshot["ok"] is True and snapshot["forward"] in {"choose", "dismiss", "wait", "none"}
+    assert snapshot["_png"] == png
+    assert snapshot["frame_hash"] == digest
+    # The frame is a complete click_at descriptor: session, source and delivered sizes.
+    assert snapshot["frame"]["session_id"] == "s1" and snapshot["frame"]["frame_id"] == digest
+    assert (snapshot["frame"]["width"], snapshot["frame"]["original_width"]) == (64, 64)
+
+
+def test_observe_without_a_running_game_names_the_launch_tool(tmp_path) -> None:
+    from renforge.tools import live
+
+    (tmp_path / "game").mkdir()
+    reply = live.observe(str(tmp_path))
+    assert reply["ok"] is False and reply["code"] == "NO_RUNNING_GAME"
+    assert "renforge_launch" in reply["error"]
+
+
+def test_observe_while_the_game_starts_says_so(tmp_path) -> None:
+    from renforge.bridge.control import write_starting_bridge_info
+    from renforge.tools import live
+
+    (tmp_path / "game").mkdir()
+    write_starting_bridge_info(tmp_path, session_id="a" * 32, token="b" * 64)
+    reply = live.observe(str(tmp_path))
+    assert reply["ok"] is False and reply["code"] == "GAME_STARTING"
+    assert "renforge_launch_status" in reply["error"]
+
+
+def test_observe_reports_a_screenshot_that_does_not_decode(monkeypatch) -> None:
+    from renforge.tools import live
+
+    class _Client:
+        def observe(self, **_kwargs):
+            return _raw(screenshot_base64="not base64!")
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    reply = live.observe("/tmp/renforge-observe-bad-png")
+    assert reply["ok"] is False and reply["error"].startswith("invalid screenshot")
+
+
+def test_select_choice_sends_only_the_guards_given_and_classifies_a_refusal(monkeypatch) -> None:
+    from renforge.tools import live
+
+    sent = []
+
+    class _Client:
+        def select_choice(self, **kwargs):
+            sent.append(kwargs)
+            return {"ok": False, "error": "stale", "observation": _raw(interaction=5)}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    reply = live.select_choice("/tmp/renforge-choice", text="Go", observation_id="o1")
+    assert sent == [{"text": "Go", "index": None, "observation_id": "o1"}]
+    assert reply["error"] == "stale"
+    observation = reply["observation"]
+    assert observation["interaction"] == 5 and "elements" not in observation and "controls" in observation
+    live.select_choice("/tmp/renforge-choice", index=1, interaction=4, session_id="s")
+    assert sent[1] == {"text": None, "index": 1, "interaction": 4, "session_id": "s"}
+
+
+def test_click_element_classifies_the_observation_a_refusal_carries(monkeypatch) -> None:
+    from renforge.tools import live
+
+    class _Client:
+        def click_element(self, **_kwargs):
+            return {"ok": False, "error": "unstable", "observation": _raw(stable=False, unstable_reason="pause")}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    reply = live.click_element("/tmp/renforge-click", id="say/go")
+    assert reply["error"] == "unstable"
+    assert reply["observation"]["unstable_reason"] == "pause"
+    assert "elements" not in reply["observation"]

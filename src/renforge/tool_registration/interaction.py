@@ -4,8 +4,11 @@ from __future__ import annotations
 
 from typing import Any
 
+from ..compact import compact_observation
+
 TOOL_NAMES = (
     "renforge_advance",
+    "renforge_observe",
     "renforge_control",
     "renforge_send_input",
     "renforge_saves",
@@ -24,8 +27,36 @@ TOOL_NAMES = (
 
 
 def build_wrappers(context):
+    """Build the MCP wrappers for control, input, saves, choices, clicks and observe."""
     live = context.live
     _log_tool_call = context.log_tool_call
+    _png_content = context.png_content
+
+    def _image_result(result):
+        """Move an observation's ``_png`` out of the reply into an MCP image."""
+        if not isinstance(result, dict):
+            return result
+        png = result.pop("_png", None)
+        return [result, _png_content(png)] if isinstance(png, bytes) and png else result
+
+    def _compact(result):
+        """Observations are always compact, a nested one included."""
+        if not isinstance(result, dict):
+            return result
+        if "observation" not in result:
+            return compact_observation(result)  # observe returns the snapshot itself
+        if not isinstance(result["observation"], dict):
+            return result
+        return dict(result, observation=compact_observation(result["observation"]))
+
+    def _with_compact_observation(fn):
+        """``fn`` with an observation its reply carries made compact."""
+        def call(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            if isinstance(result, dict) and isinstance(result.get("observation"), dict):
+                return _compact(result)
+            return result
+        return call
 
     def renforge_advance(project_path: str) -> dict:
         """Advance the current dialogue."""
@@ -35,6 +66,21 @@ def build_wrappers(context):
             project_root=project_path,
             fn=live.advance,
             args=(project_path,),
+            kwargs={},
+        )
+
+    def renforge_observe(project_path: str, screenshot: bool = True):
+        """Read the current interaction snapshot, optionally with its PNG."""
+
+        def _tool() -> Any:
+            return _image_result(_compact(live.observe(project_path, screenshot=screenshot)))
+
+        return _log_tool_call(
+            name="renforge_observe",
+            params={"project_path": project_path, "screenshot": screenshot},
+            project_root=project_path,
+            fn=_tool,
+            args=(),
             kwargs={},
         )
 
@@ -193,17 +239,24 @@ def build_wrappers(context):
         project_path: str,
         text: str | None = None,
         index: int | None = None,
+        interaction: int | None = None,
+        session_id: str | None = None,
+        observation_id: str | None = None,
     ) -> dict:
-        """Select a menu choice by visible text (preferred) or by index."""
+        """Select a menu choice by visible text (preferred) or by index, optionally guarded by an observation."""
         return _log_tool_call(
             name="renforge_select_choice",
-            params={"project_path": project_path, "text": text, "index": index},
+            params={"project_path": project_path, "text": text, "index": index, "interaction": interaction,
+                    "session_id": session_id, "observation_id": observation_id},
             project_root=project_path,
-            fn=live.select_choice,
+            fn=_with_compact_observation(live.select_choice),
             args=(project_path,),
             kwargs={
                 "text": text or None,
                 "index": index if isinstance(index, int) and index >= 0 else None,
+                "interaction": interaction,
+                "session_id": session_id,
+                "observation_id": observation_id,
             },
         )
 
@@ -265,7 +318,7 @@ def build_wrappers(context):
                 "effect_timeout": effect_timeout,
             },
             project_root=project_path,
-            fn=live.click_element,
+            fn=_with_compact_observation(live.click_element),
             args=(project_path,),
             kwargs={
                 "text": text or None,
@@ -382,11 +435,14 @@ def build_wrappers(context):
         project_path: str,
         x: float,
         y: float,
-        expected_frame_id: str = "",
+        expected_frame_id: str | dict[str, Any] = "",
         expected_state: dict[str, Any] | None = None,
         coordinate_space: str = "logical",
     ) -> dict:
-        """Click screen coordinates with optional frame/state safety guards."""
+        """Click screen coordinates with optional frame/state safety guards.
+
+        ``expected_frame_id`` is a frame id or an observation's ``frame`` descriptor.
+        """
         return _log_tool_call(
             name="renforge_click_at",
             params={

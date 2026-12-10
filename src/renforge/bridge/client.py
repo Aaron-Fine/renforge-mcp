@@ -39,6 +39,10 @@ class BridgeProtocolError(BridgeError):
         self.code = code
 
 
+class BridgeNotRunningError(BridgeProtocolError):
+    """No game is running for the project, or its bridge is still starting."""
+
+
 # reload_script() keeps the listener alive but aborts the in-flight one-shot
 # socket. Those reads look like a timeout or a truncated frame. A refused
 # reconnect is a plain BridgeError / OSError. Oversized frames are not retries.
@@ -290,6 +294,15 @@ class BridgeClient:
         """Advance the current dialogue (posts a 'dismiss' event)."""
         return self._checked("advance")
 
+    def observe(self, *, screenshot: bool = False, deadline: float | None = None) -> dict:
+        """Return raw interaction records. The host classifies them."""
+        reply = self.request(
+            "observe",
+            {"screenshot": bool(screenshot)},
+            deadline=deadline,
+        )
+        return self._normalize_error_reply(reply)
+
     def control(
         self,
         action: str,
@@ -363,9 +376,19 @@ class BridgeClient:
         """Return visible controls backed by the active Ren'Py menu's ``items``."""
         return self._checked("list_menu_choices")["choices"]
 
-    def select_choice(self, text: str | None = None, index: int | None = None) -> dict:
-        """Select a menu option by visible text (preferred) or by index."""
-        return self._checked("select_choice", {"text": text, "index": index})
+    def select_choice(self, text: str | None = None, index: int | None = None,
+                      *, interaction: int | None = None, session_id: str | None = None,
+                      observation_id: str | None = None) -> dict:
+        """Select a current choice, optionally guarded by an observation identity.
+
+        A refusal (no match, an ambiguous caption, a disabled or covered
+        choice, a stale guard) is returned as ``{"ok": False, "error": ...}``
+        rather than raised, so callers must check ``ok``.
+        """
+        payload = {"text": text, "index": index}
+        payload.update({key: value for key, value in dict(interaction=interaction,
+            session_id=session_id, observation_id=observation_id).items() if value is not None})
+        return self._normalize_error_reply(self.request("select_choice", payload))
 
     def list_ui_elements(
         self,
@@ -623,14 +646,16 @@ class BridgeClient:
         expected_screenshot: str | dict[str, Any] | None = None,
         expected_state: dict[str, Any] | None = None,
         expected_screenshot_hash: str | None = None,
-        expected_frame_id: str | None = None,
+        expected_frame_id: str | dict[str, Any] | None = None,
         coordinate_space: str = "logical",
     ) -> dict:
         """Click screen coordinates, optionally guarded by frame/state.
 
         ``expected_screenshot`` may be a SHA-256 digest (or a bridge screenshot
-        guard object containing ``sha256``/``base64``), while
-        ``expected_state`` is a subset of ``get_state()`` that must still
+        guard object containing ``sha256``/``base64``). ``expected_frame_id``
+        may also be an observation's ``frame`` descriptor, which the bridge
+        checks against the session and capture size; screenshot coordinates
+        then refer to the image observe delivered. ``expected_state`` is a subset of ``get_state()`` that must still
         match. A failed guard returns ``{"ok": False, "error": ...}`` and no
         click is sent to Ren'Py.
         """

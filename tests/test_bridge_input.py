@@ -10,7 +10,7 @@ import struct
 import types
 
 import pytest
-from bridge_harness import _arm_stable_interaction, _completed_render, _FakeFocus, _FakeWidget
+from bridge_harness import _arm_stable_interaction, _completed_render, _count_inventories, _FakeFocus, _FakeWidget
 
 
 # --- custom click attributes ----------------------------------------------
@@ -656,3 +656,34 @@ def test_empty_text_clears_the_focused_input(running_bridge):
     assert reply.get("ok") is True, reply
     assert reply["replaced"] is True and reply["characters"] == 0
     assert widget.content == ""
+
+
+def test_click_element_builds_the_scene_inventory_once(running_bridge, monkeypatch):
+    element = running_bridge.client.list_ui_elements()[1]
+    calls = _count_inventories(running_bridge, monkeypatch)
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is True, clicked
+    assert clicked["received_by"]["id"] == element["id"]
+    assert len(calls) == 1
+
+
+def test_click_element_names_no_receiver_for_an_unlisted_engine_hit(running_bridge, monkeypatch):
+    """After the click the engine names a widget the list omits: received_by is unknown."""
+    globs = running_bridge.globs
+    element = running_bridge.client.list_ui_elements()[1]
+    unlisted = object()
+    hit_stack = globs["_renforge_hit_stack"]
+
+    def after_the_click(x, y, elements=None):
+        # Only the receiver lookup sees the unlisted widget; the click's own
+        # coverage probes ran before it.
+        monkeypatch.setitem(globs, "_renforge_render_hit", lambda _x, _y: ("displayable", unlisted))
+        return hit_stack(x, y, elements)
+
+    monkeypatch.setitem(globs, "_renforge_hit_stack", after_the_click)
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is True, clicked
+    assert clicked["received_by"] is None
+    assert clicked["unlisted_receiver"] is True
+    assert "does not describe" in clicked["warning"]
+
