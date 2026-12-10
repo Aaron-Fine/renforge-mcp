@@ -63,7 +63,7 @@ jobs:
         include:
           - os: windows-latest
             python-version: "3.12"
-          - os: macos-latest
+          - os: macos-15-intel
             python-version: "3.12"
       fail-fast: false
 
