@@ -5741,9 +5741,9 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
             self.child = None
             self.children = []
 
-    renpy.store.hel = Character("Helen")
+    renpy.store.hel = Character("Tess")
     renpy.store._last_say_who = "hel"
-    _showing(renpy, ScreenDisplayable({"who": "Helen", "what": "Don't slip."}))
+    _showing(renpy, ScreenDisplayable({"who": "Tess", "what": "Don't slip."}))
     bridge = sys.modules["_renforge_runtime"].bridge
     bridge.current_label = "name"
     bridge.last_say = "an older line"
@@ -5751,7 +5751,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
     renpy.config.start_interact_callbacks[0]()
 
     shown = classify(running_bridge.client.observe(screenshot=False))
-    assert shown["dialogue"] == {"who": "Helen", "what": "Don't slip."}
+    assert shown["dialogue"] == {"who": "Tess", "what": "Don't slip."}
 
     _showing(renpy, ScreenDisplayable({"who": None, "what": "The kettle clicks off."}))
     narrated = classify(running_bridge.client.observe(screenshot=False))
@@ -5773,7 +5773,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
     bridge.last_say = "Don't slip."
     paused = classify(running_bridge.client.observe(screenshot=False))
     assert paused["forward"] == "dismiss"
-    assert paused["dialogue"] == {"who": "Helen", "what": "Don't slip."}
+    assert paused["dialogue"] == {"who": "Tess", "what": "Don't slip."}
 
     class MainMenu:
         def __init__(self):
@@ -5788,7 +5788,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
     MainMenu.__name__ = "ScreenDisplayable"
     _showing(renpy, MainMenu())
     bridge.last_say = "Save before this point!"
-    bridge.last_who = "Helen"
+    bridge.last_who = "Tess"
     menu = classify(running_bridge.client.observe(screenshot=False))
     assert menu["dialogue"] is None
     assert menu["forward"] == "none"
@@ -5951,7 +5951,7 @@ def test_viewport_content_is_readout_not_its_label(running_bridge):
         def visit(self):
             return self.children
 
-    day = Text("Get the book", 12, 8, 40, 16)
+    day = Text("Find the lantern", 12, 8, 40, 16)
     button = Button("Done")
     page = Viewport([day, button])
     say = SayBehavior()
@@ -5978,7 +5978,7 @@ def test_viewport_content_is_readout_not_its_label(running_bridge):
         width=800, height=600, render_of=[], children=[(text_render, 12, 8, True, True)], reverse=None))
     renpy.config.screen_width, renpy.config.screen_height = 800, 600
     snapshot = classify(running_bridge.client.observe(screenshot=False))
-    assert [item["text"] for item in snapshot["readout"]] == ["Get the book"]
+    assert [item["text"] for item in snapshot["readout"]] == ["Find the lantern"]
     viewport = next(c for c in snapshot["controls"] if c["role"] == "viewport")
     assert viewport["text"] is None
     assert viewport["scroll"] is True  # scrolling is never a story decision
@@ -6084,9 +6084,9 @@ def test_an_interaction_is_not_ready_before_its_first_frame(running_bridge):
 def test_dialogue_prefers_rendered_text_over_source_interpolation(running_bridge):
     screen = types.SimpleNamespace(screen_name=("say",), hiding=False,
                                    scope={"who": None, "what": "Hello [name]."},
-                                   widgets={"what": _FakeWidget("Hello Alex.")})
+                                   widgets={"what": _FakeWidget("Hello Jun.")})
     dialogue = running_bridge.globs["_renforge_observe_dialogue"]([screen], "dismiss")
-    assert dialogue == {"who": None, "what": "Hello Alex."}
+    assert dialogue == {"who": None, "what": "Hello Jun."}
 
 
 @pytest.mark.parametrize("nested,stack,menu,replay", [
@@ -6358,7 +6358,7 @@ def test_custom_displayables_keeping_actions_under_a_click_attribute_are_control
         widgets = {}
         scope = {}
 
-    hotspot = Interactable([Trigger("talk_red"), Trigger("campus_talk_red")])
+    hotspot = Interactable([Trigger("wave_blue"), Trigger("plaza_wave_blue")])
     unsure = Ambiguous()
     screen = ScreenDisplayable()
     screen.children = [hotspot, unsure]
@@ -6379,7 +6379,7 @@ def test_custom_displayables_keeping_actions_under_a_click_attribute_are_control
         # Two click attributes are ambiguous: still reported as unknown input.
         assert len(snapshot['input_candidates']) == 1
         assert running_bridge.client.click_element(id=snapshot['controls'][0]['id'])['ok']
-        assert calls == ["talk_red", "campus_talk_red"]
+        assert calls == ["wave_blue", "plaza_wave_blue"]
     finally:
         del renpy.ui
 
@@ -6586,16 +6586,16 @@ def test_a_shown_screen_counts_as_kept_up_from_the_next_interaction(running_brid
 
     bridge = sys.modules["_renforge_runtime"].bridge
     collect = running_bridge.globs["_renforge_collect_interaction"]
-    hud, say = ScreenDisplayable("phone_button", False), ScreenDisplayable("say", True)
+    hud, say = ScreenDisplayable("notebook_button", False), ScreenDisplayable("say", True)
 
     def kept_up(*nodes):
         inventory = {"nodes": [(node, "screens", None, None, ()) for node in nodes], "truncated": False}
         return {screen["name"]: screen["kept_up"] for screen in collect(inventory)[0]}
 
     bridge.observe_generation = 5
-    assert kept_up(hud, say) == {"phone_button": False, "say": False}  # shown with this line
+    assert kept_up(hud, say) == {"notebook_button": False, "say": False}  # shown with this line
     bridge.observe_generation = 6
-    assert kept_up(hud, ScreenDisplayable("say", True)) == {"phone_button": True, "say": False}
+    assert kept_up(hud, ScreenDisplayable("say", True)) == {"notebook_button": True, "say": False}
 
 
 def test_screens_a_save_restores_count_as_kept_up(running_bridge, monkeypatch):
@@ -6609,7 +6609,7 @@ def test_screens_a_save_restores_count_as_kept_up(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     bridge = sys.modules["_renforge_runtime"].bridge
     globs = running_bridge.globs
-    hud, say = ScreenDisplayable("character_menu_button", False), ScreenDisplayable("say", True)
+    hud, say = ScreenDisplayable("profile_button", False), ScreenDisplayable("say", True)
     entries = [types.SimpleNamespace(displayable=hud), types.SimpleNamespace(displayable=object())]
     context = types.SimpleNamespace(scene_lists=types.SimpleNamespace(layers={"screens": entries}))
     monkeypatch.setattr(renpy, "game", types.SimpleNamespace(context=lambda: context), raising=False)
@@ -6617,13 +6617,13 @@ def test_screens_a_save_restores_count_as_kept_up(running_bridge, monkeypatch):
     globs["_renforge_mark_restored_screens"]()
     inventory = {"nodes": [(node, "screens", None, None, ()) for node in (hud, say)], "truncated": False}
     screens = globs["_renforge_collect_interaction"](inventory)[0]
-    assert {s["name"]: s["kept_up"] for s in screens} == {"character_menu_button": True, "say": False}
+    assert {s["name"]: s["kept_up"] for s in screens} == {"profile_button": True, "say": False}
 
     # A restored screen Ren'Py rebuilds before the first interaction (a game's
     # quick menu, after changing language on load) still counts by name.
     bridge.screen_first_seen = {}
-    bridge.restored_screens = (40, {("character_menu_button", "screens")})
-    rebuilt = ScreenDisplayable("character_menu_button", False)
+    bridge.restored_screens = (40, {("profile_button", "screens")})
+    rebuilt = ScreenDisplayable("profile_button", False)
     inventory = {"nodes": [(rebuilt, "screens", None, None, ())], "truncated": False}
     assert globs["_renforge_collect_interaction"](inventory)[0][0]["kept_up"] is True
 
@@ -6653,7 +6653,7 @@ def test_a_button_that_does_nothing_on_click_is_inert(running_bridge):
 
 
 def test_a_screens_key_binding_names_its_action(running_bridge):
-    """`key "K_SPACE" action Return()` is how a screen says "Press SPACE to continue"."""
+    """`key "K_SPACE" action Return()` is how a screen says "Press SPACE to go on"."""
     globs = running_bridge.globs
     Keymap = getattr(running_bridge.renpy.display.behavior, "Keymap", None)
     if Keymap is None:

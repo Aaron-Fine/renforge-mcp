@@ -4617,7 +4617,7 @@ init python:
         """Resolve a say ``who`` or dynamic-name expression without running game code.
 
         The engine evaluates these with eval_who and py_eval. The bridge only
-        reads: a string literal (``"Mysterious voice"``) is its own value; a
+        reads: a string literal (``"Distant voice"``) is its own value; a
         name is looked up in the ``character`` namespace, then in the store,
         the order eval_who uses for a speaker; with ``characters=False`` (a
         dynamic name, which py_eval reads) only in the store. A dotted path
@@ -4673,7 +4673,7 @@ init python:
     def _renforge_character_display_name(who_expr):
         """The display name for a say statement's who expression, or None.
 
-        ast.Say stores the expression (``e``, ``"Mysterious voice"``), not the
+        ast.Say stores the expression (``e``, ``"Distant voice"``), not the
         speaker, so it is resolved with _renforge_store_expression.
         """
         if who_expr is None:
@@ -5396,7 +5396,7 @@ init python:
         """A screen's own key bindings (`key "K_SPACE" action Return()`).
 
         Such a screen often continues only on that key, and the only hint
-        is text such as "Press SPACE to continue". Each binding names its
+        is text such as "Press SPACE to go on". Each binding names its
         screen, keysym and action. Interface actions (menus, rollback) and
         actions that do nothing are left out, and bindings never count as
         decisions.

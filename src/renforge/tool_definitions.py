@@ -497,7 +497,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             'buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes '
             'controls only when nothing else moves the game on (a disclaimer\'s Continue). Buttons on screens kept '
             'up across lines (kept_up, such as a phone or codex HUD) stay controls, but never stop a line from being '
-            'continued. keys lists the screens\' own key bindings ("Press SPACE to continue") with the binding and '
+            'continued. keys lists the screens\' own key bindings ("Press SPACE to go on") with the binding and '
             'its action. readout is other text on screen. stable=false (with unstable_reason transition, pause, or '
             'not_ready) means the screen is still changing: observe again before acting on a control. label is the '
             'label holding the running statement. seen=true means this line, menu, or hub already finished once '

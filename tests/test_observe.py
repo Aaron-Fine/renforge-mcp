@@ -77,8 +77,8 @@ def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     assert literal["dialogue"]["what"] == "Use {b} here"
 
     # The say window's own texts are dialogue, not readout as well.
-    repeated = classify(_raw(dialogue={"who": "Adeline", "what": "A fine name."},
-                             readout=[{"screen": "say", "text": "Adeline"},
+    repeated = classify(_raw(dialogue={"who": "Mira", "what": "A fine name."},
+                             readout=[{"screen": "say", "text": "Mira"},
                                       {"screen": "say", "text": "A fine name."},
                                       {"screen": "day_overlay", "text": "13"}]))
     assert [r["text"] for r in repeated["readout"]] == ["13"]
@@ -86,7 +86,7 @@ def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     # A nameless narrator voice is a name made only of tags.
     nameless = classify(_raw(dialogue={"who": "{noalt}{/noalt}", "what": "She smiles."}))
     assert nameless["dialogue"] == {"who": None, "what": "She smiles."}
-    assert classify(_raw(dialogue={"who": "{b}Adeline{/b}", "what": "Hi."}))["dialogue"]["who"] == "Adeline"
+    assert classify(_raw(dialogue={"who": "{b}Mira{/b}", "what": "Hi."}))["dialogue"]["who"] == "Mira"
 
 
 def test_readout_does_not_change_forward_or_become_a_control():
@@ -171,7 +171,7 @@ def test_hard_pause_imagebuttons_choose_by_idle_image_name():
                     role="imagebutton",
                     text=None,
                     widget_id=None,
-                    image_name="images/button_door_1.png",
+                    image_name="images/gate_tile_1.png",
                     action="Function",
                     ordinal=3,
                 )
@@ -182,7 +182,7 @@ def test_hard_pause_imagebuttons_choose_by_idle_image_name():
     assert snapshot["forward"] == "choose"
     assert snapshot["screens"][0]["modal"] is False
     assert _ids(snapshot) == ["hub/Function"]
-    assert snapshot["controls"][0]["image"] == "button_door_1.png"
+    assert snapshot["controls"][0]["image"] == "gate_tile_1.png"
     assert snapshot["controls"][0]["synthetic"] is False
     assert snapshot["controls"][0]["action"] == "Function"
 
@@ -195,7 +195,7 @@ def test_text_field_stops_dismiss_even_when_say_is_listening():
                 _element(
                     screen="input",
                     role="input",
-                    text="First name...",
+                    text="Your name...",
                     widget_id="input",
                     action=None,
                 )
@@ -362,7 +362,7 @@ def test_action_names_the_control_and_image_only_splits_siblings():
                     screen="sandbox",
                     role="imagebutton",
                     text=None,
-                    image_name="images/button_clock.png",
+                    image_name="images/dial_tile.png",
                     action="Function(NextHour)",
                     ordinal=0,
                 ),
@@ -370,7 +370,7 @@ def test_action_names_the_control_and_image_only_splits_siblings():
                     screen="sandbox",
                     role="imagebutton",
                     text=None,
-                    image_name="images/button_map.png",
+                    image_name="images/chart_tile.png",
                     action="Function(ShowMap)",
                     ordinal=1,
                 ),
@@ -419,8 +419,8 @@ def test_action_names_the_control_and_image_only_splits_siblings():
         "map/Return/door.png#2",
     ]
     assert [item["image"] for item in snapshot["controls"]] == [
-        "button_clock.png",
-        "button_map.png",
+        "dial_tile.png",
+        "chart_tile.png",
         "ok.png",
         "cancel.png",
         "door.png",
@@ -439,8 +439,8 @@ def test_drag_name_is_the_id_and_image_only_splits_siblings():
                     role="drag",
                     text=None,
                     action="Function(Place)",
-                    drag_name="towel",
-                    image_name="images/towel.png",
+                    drag_name="ribbon",
+                    image_name="images/ribbon.png",
                     ordinal=0,
                 ),
                 _element(
@@ -448,8 +448,8 @@ def test_drag_name_is_the_id_and_image_only_splits_siblings():
                     role="drag",
                     text=None,
                     action="Function(Place)",
-                    drag_name="cup",
-                    image_name="images/cup.png",
+                    drag_name="vase",
+                    image_name="images/vase.png",
                     ordinal=1,
                 ),
                 _element(
@@ -457,16 +457,16 @@ def test_drag_name_is_the_id_and_image_only_splits_siblings():
                     role="drag",
                     text=None,
                     action="Function(Place)",
-                    drag_name="cup",
-                    image_name="images/cup_b.png",
+                    drag_name="vase",
+                    image_name="images/vase_b.png",
                     ordinal=2,
                 ),
             ],
         )
     )
 
-    assert _ids(snapshot) == ["minigame/towel", "minigame/cup/cup.png", "minigame/cup/cup_b.png"]
-    assert [item["image"] for item in snapshot["controls"]] == ["towel.png", "cup.png", "cup_b.png"]
+    assert _ids(snapshot) == ["minigame/ribbon", "minigame/vase/vase.png", "minigame/vase/vase_b.png"]
+    assert [item["image"] for item in snapshot["controls"]] == ["ribbon.png", "vase.png", "vase_b.png"]
 
 
 def test_modal_say_stops_kinetic_advance():
@@ -527,8 +527,8 @@ def test_apply_screenshot_rejects_invalid_payload():
 def test_custom_overlay_hub_and_input_remain_decisions():
     for role in ("button", "input"):
         snapshot = classify(_raw(
-            overlay_screens=["world_map"], say_dismiss="dismiss_hard_pause",
-            elements=[_element(screen="world_map", role=role)],
+            overlay_screens=["region_chart"], say_dismiss="dismiss_hard_pause",
+            elements=[_element(screen="region_chart", role=role)],
         ))
         assert snapshot["forward"] == "choose"
         assert len(snapshot["controls"]) == 1
@@ -558,12 +558,12 @@ def test_gameplay_png_is_bounded_and_hashes_returned_bytes():
 
 
 def test_hud_buttons_kept_up_from_earlier_lines_do_not_hold_a_clickable_line():
-    hud = [_element(screen="phone_button", action="Show('Phone')", text="Phone")]
+    hud = [_element(screen="notebook_button", action="Show('Notebook')", text="Notebook")]
     screens = [{"name": "say", "layer": "screens", "modal": False},
-               {"name": "phone_button", "layer": "screens", "modal": False, "kept_up": True}]
+               {"name": "notebook_button", "layer": "screens", "modal": False, "kept_up": True}]
     line = classify(_raw(elements=hud, screens=screens))
     assert line["forward"] == "dismiss"
-    assert [c["id"] for c in line["controls"]] == ["phone_button/Show('Phone')"]  # still usable
+    assert [c["id"] for c in line["controls"]] == ["notebook_button/Show('Notebook')"]  # still usable
 
     # Screens of this moment, a hard pause, or no line: a choice.
     called = [dict(s, kept_up=False) for s in screens]
@@ -574,11 +574,11 @@ def test_hud_buttons_kept_up_from_earlier_lines_do_not_hold_a_clickable_line():
 
 def test_a_first_pause_with_only_hud_buttons_is_clicked_past():
     # `show text "Title Card"` then `pause`, under a kept-up HUD button.
-    hud = [_element(screen="character_menu_button", action="ShowMenu('character_info_menu')")]
-    screens = [{"name": "character_menu_button", "layer": "screens", "modal": False, "kept_up": True}]
+    hud = [_element(screen="profile_button", action="ShowMenu('profile_card_menu')")]
+    screens = [{"name": "profile_button", "layer": "screens", "modal": False, "kept_up": True}]
     card = classify(_raw(elements=hud, screens=screens, dialogue=None, seen=False))
     assert card["forward"] == "dismiss"
-    assert [c["screen"] for c in card["controls"]] == ["character_menu_button"]  # still usable
+    assert [c["screen"] for c in card["controls"]] == ["profile_button"]  # still usable
     # A pause the game already came back to is a hub waiting on those buttons.
     assert classify(_raw(elements=hud, screens=screens, dialogue=None, seen=True))["forward"] == "choose"
     assert classify(_raw(elements=hud, screens=screens, dialogue=None))["forward"] == "choose"
@@ -606,7 +606,7 @@ def test_interface_buttons_are_the_choice_when_nothing_else_moves_the_game():
 
 def test_an_exception_screen_is_reported_as_a_game_error():
     """A game exception showed as an ordinary screen to choose from."""
-    error = {"message": "NameError: name 'visitedGhost' is not defined", "traceback_file": "traceback.txt"}
+    error = {"message": "NameError: name 'visitedTower' is not defined", "traceback_file": "traceback.txt"}
     buttons = [_element(screen="_exception", action="Partial", text="Ignore"),
                _element(screen="_exception", action="ErrorQuit", text="Quit")]
     screens = [{"name": "_exception", "layer": "screens", "modal": False}]
@@ -633,8 +633,8 @@ def test_a_bar_that_only_shows_a_value_does_not_hold_a_line():
     """Health bars: ``bar value hp range max_hp`` is not adjustable."""
     snapshot = classify(
         _raw(
-            screens=[{"name": "hp_bars", "layer": "screens", "modal": False}],
-            elements=[_element(screen="hp_bars", role="bar", action=None, operations=[],
+            screens=[{"name": "stamina_bars", "layer": "screens", "modal": False}],
+            elements=[_element(screen="stamina_bars", role="bar", action=None, operations=[],
                                adjustment={"value": 80, "range": 100, "step": 1, "page": 10})],
         )
     )
@@ -644,14 +644,14 @@ def test_a_bar_that_only_shows_a_value_does_not_hold_a_line():
 
 def test_image_names_keep_their_tag():
     from renforge.interaction import image_basename
-    assert image_basename(("lorbook", "naughtydn")) == "lorbook naughtydn"
-    assert image_basename("lorbook naughtydn") == "lorbook naughtydn"
-    assert image_basename("images/ui/hearticon.webp") == "hearticon.webp"
+    assert image_basename(("signpost", "dusk")) == "signpost dusk"
+    assert image_basename("signpost dusk") == "signpost dusk"
+    assert image_basename("images/ui/staricon.webp") == "staricon.webp"
 
 
 def test_a_pause_beside_buttons_that_do_nothing_is_dismissed():
     elements = [_element(screen="tutorial", role="imagebutton", text=None, inert=True,
-                         image_name="book_locked.png", operations=["click"])]
+                         image_name="chest_locked.png", operations=["click"])]
     screens = [{"name": "tutorial", "layer": "screens", "modal": False}]
     snapshot = classify(_raw(dialogue=None, screens=screens, elements=elements))
     assert snapshot["forward"] == "dismiss"
