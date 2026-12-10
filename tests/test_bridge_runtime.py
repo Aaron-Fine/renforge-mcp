@@ -18,34 +18,17 @@ import types
 from pathlib import Path
 
 import pytest
+from bridge_harness import (
+    _FakeFocus,
+    _FakeInput,
+    _FakeWidget,
+    _exec_bridge_with_env,
+    _fake_renpy,
+    _load_bridge_body,
+    _seed_starting_bridge,
+)
 
 from renforge.bridge.client import BridgeClient, BridgeConfig, BridgeProtocolError
-
-
-def _load_bridge_body():
-    """The Python body of the injected (guarded) bridge's ``init python:`` block, dedented."""
-    from renforge.bridge.launcher import bridge_payload
-
-    lines = bridge_payload().decode("utf-8").splitlines()
-    assert lines[0].strip() == "init python:"
-    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:])
-
-
-class _GameCharacter:
-    """A game's ``define id = Character("Id")``; calling it would say a line."""
-
-    def __init__(self, name):
-        self.name = name
-
-    def __call__(self, what, *args, **kwargs):
-        raise AssertionError("the bridge called the game's %r Character" % self.name)
-
-
-def _game_store_names():
-    """Store variables games define over builtins and the bridge's imports."""
-    names = {name: _GameCharacter(name) for name in ("id", "max", "min", "len", "type", "map", "next", "all")}
-    names.update(types=["sword", "shield"], json={"save": 1})
-    return names
 
 
 def _load_editor_body():
@@ -61,46 +44,6 @@ def _load_editor_body():
             break
         body.append(line[4:] if line.startswith("    ") else line)
     return "\n".join(body)
-
-
-class _FakeWidget:
-    def __init__(self, text):
-        self._text = text
-
-    def _tts_all(self, raw=False):
-        return self._text
-
-
-class _FakeRect:
-    def __init__(self, left, top, width, height):
-        self.left = left
-        self.top = top
-        self.width = width
-        self.height = height
-
-
-class _FakeSurface:
-    def __init__(self, rect):
-        self._rect = rect
-
-    def get_bounding_rect(self, min_alpha=1):
-        return self._rect
-
-
-class _FakeImageButtonWidget:
-    state_children = True
-
-    def __init__(self, text, alpha_rect=(4, 6, 80, 14)):
-        self._text = text
-        self._alpha_rect = _FakeRect(*alpha_rect)
-        self._child = object()
-        self.style = types.SimpleNamespace(prefix="idle_")
-
-    def _tts_all(self, raw=False):
-        return self._text
-
-    def get_child(self):
-        return self._child
 
 
 class _FakeTextDisplayable:
@@ -148,289 +91,6 @@ class _FakeChildrenButtonDisplayable:
         self.style = types.SimpleNamespace(**style)
 
 
-class _FakeFocus:
-    def __init__(self, text, x, y, w, h, widget=None):
-        if widget is not None:
-            self.widget = widget
-        else:
-            self.widget = _FakeWidget(text) if text is not None else None
-        self.x, self.y, self.w, self.h = x, y, w, h
-
-
-class _FakeInput:
-    pass
-
-
-def _fake_renpy(store):
-    config = types.SimpleNamespace(
-        basedir="",
-        label_callbacks=[],
-        periodic_callbacks=[],
-        all_character_callbacks=[],
-        exception_handler=None,
-    )
-    renpy = types.ModuleType("renpy")
-    renpy.store = store
-    renpy.config = config
-    renpy.screenshot_to_bytes = lambda size: b"\x89PNG\r\n_fake_frame_"
-    renpy.get_showing_tags = lambda: ["bg", "eileen"]
-    renpy._queued_events = []
-    renpy._pygame_events = []
-    renpy._ran_actions = []
-    renpy._invoked = []
-    renpy.exports = types.SimpleNamespace(
-        queue_event=lambda name, **kw: renpy._queued_events.append(name)
-    )
-    renpy.run = lambda action, *a, **k: renpy._ran_actions.append(action) or action
-    renpy.invoke_in_main_thread = lambda fn, *a, **k: renpy._invoked.append((fn, a, k)) or fn(*a, **k)
-    renpy.reload_script = lambda: renpy._invoked.append(("reload_script",))
-    renpy.restart_interaction = lambda: renpy._invoked.append(("restart_interaction",))
-    renpy.quit = lambda: renpy._invoked.append(("quit",))
-
-    # Minimal focus + input system mirroring Ren'Py's runtime shape.
-    load_button = _FakeImageButtonWidget("Load icon")
-    focus_list = [
-        _FakeFocus(None, None, None, None, None),  # the "default" whole-screen focus
-        _FakeFocus("Alpha choice", 10, 10, 100, 20),
-        _FakeFocus("Beta choice", 10, 40, 100, 20),
-        _FakeFocus("Load icon", 200, 100, 100, 30, widget=load_button),
-    ]
-    renpy._focused_widget = None
-    renpy.display = types.SimpleNamespace(
-        focus=types.SimpleNamespace(
-            focus_list=focus_list,
-            get_focused=lambda: renpy._focused_widget,
-        ),
-        behavior=types.SimpleNamespace(Input=_FakeInput),
-        interface=types.SimpleNamespace(mouse_focused=False, ignore_touch=False),
-    )
-    renpy._clicks = []
-    renpy._moves = []
-
-    def _move_mouse(x, y):
-        renpy._moves.append((x, y))
-        renpy.test.testmouse.mouse_pos = (x, y)
-
-    def _click_mouse(button, x, y):
-        renpy._clicks.append((button, x, y))
-
-    def _find_focus(pattern, raw=False):
-        for focus in focus_list:
-            if focus.widget is None:
-                continue
-            if pattern.lower() in focus.widget._tts_all(raw).lower():
-                return focus
-        return None
-
-    def _find_position(focus, _position):
-        return (focus.x + focus.w // 2, focus.y + focus.h // 2)
-
-    renpy.test = types.SimpleNamespace(
-        testfocus=types.SimpleNamespace(find_focus=_find_focus, find_position=_find_position),
-        testmouse=types.SimpleNamespace(
-            click_mouse=_click_mouse,
-            move_mouse=_move_mouse,
-            mouse_pos=None,
-            mouse_buttons=[False, False, False],
-        ),
-    )
-
-    # Displayable bounds + live repositioning. `_shown` maps a tag to its
-    # rendered [x, y, w, h]; show() mutates it from the Transform's placement so
-    # a reposition round-trips through get_image_bounds like the real engine.
-    renpy._shown = {"eileen": [400, 300, 200, 400]}
-    renpy.config.screen_width = 1920
-    renpy.config.screen_height = 1080
-
-    def _get_image_bounds(tag, layer=None):
-        box = renpy._shown.get(tag)
-        return tuple(box) if box else None
-
-    renpy.get_image_bounds = _get_image_bounds
-
-    class _FakeTransform:
-        def __init__(self, **kwargs):
-            self.kwargs = kwargs
-
-    renpy.store.Transform = _FakeTransform
-
-    def _show(name, at_list=None, layer=None, **kwargs):
-        tag = str(name).split()[0]
-        box = renpy._shown.setdefault(tag, [0, 0, 100, 100])
-        for transform in at_list or []:
-            placement = getattr(transform, "kwargs", {})
-            if "xpos" in placement:
-                box[0] = int(placement["xpos"])
-            if "ypos" in placement:
-                box[1] = int(placement["ypos"])
-
-    renpy.show = _show
-
-    def _render_to_surface(child, width, height, resize=True):
-        for focus in focus_list:
-            widget = getattr(focus, "widget", None)
-            if widget is None or not callable(getattr(widget, "get_child", None)):
-                continue
-            if widget.get_child() is child and hasattr(widget, "_alpha_rect"):
-                return _FakeSurface(widget._alpha_rect)
-        return _FakeSurface(_FakeRect(0, 0, 0, 0))
-
-    renpy.render_to_surface = _render_to_surface
-    return renpy
-
-
-@pytest.fixture
-def running_bridge(tmp_path, monkeypatch):
-    """The guarded bridge body run against a stand-in ``renpy`` and a store that shadows builtins."""
-    import stat
-
-    from renforge.bridge.control import read_bridge_info, write_starting_bridge_info
-
-    project_root = tmp_path.resolve(strict=True)
-    session_id = "a" * 32
-    token = "b" * 64
-
-    write_starting_bridge_info(project_root, session_id=session_id, token=token)
-
-    monkeypatch.setenv("RENFORGE_BRIDGE_TOKEN", token)
-    monkeypatch.setenv("RENFORGE_BRIDGE_SESSION_ID", session_id)
-    monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
-    monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
-
-    store = types.SimpleNamespace(score=7, player_name="Rin", _hidden="x")
-
-    class _QuickSave:
-        def __call__(self):
-            return ("QuickSave",)
-
-    class _QuickLoad:
-        def __call__(self, confirm=True):
-            return ("QuickLoad", confirm)
-
-    store.QuickSave = _QuickSave()
-    store.QuickLoad = _QuickLoad()
-
-    renpy = _fake_renpy(store)
-    renpy.config.basedir = str(project_root)
-
-    class _FakeEvent:
-        def __init__(self, event_type, attributes=None):
-            self.type = event_type
-            for name, value in (attributes or {}).items():
-                setattr(self, name, value)
-
-    pygame = types.ModuleType("pygame_sdl2")
-    pygame.TEXTINPUT = 1
-    pygame.KEYDOWN = 2
-    pygame.KEYUP = 3
-    pygame.MOUSEMOTION = 6
-    pygame.MOUSEBUTTONDOWN = 4
-    pygame.MOUSEBUTTONUP = 5
-    pygame.K_F1 = 101
-    pygame.K_F2 = 102
-    pygame.K_F3 = 103
-    pygame.K_F4 = 104
-    pygame.K_F5 = 105
-    pygame.K_F6 = 106
-    pygame.K_F7 = 107
-    pygame.K_F8 = 108
-    pygame.K_F9 = 109
-    pygame.K_F10 = 110
-    pygame.K_F11 = 111
-    pygame.K_F12 = 112
-    pygame.KMOD_NONE = 0
-    pygame.event = types.SimpleNamespace(
-        Event=_FakeEvent,
-        post=lambda event: renpy._pygame_events.append(event),
-    )
-    monkeypatch.setitem(__import__("sys").modules, "pygame_sdl2", pygame)
-
-    # Bridge keeps runtime state on a sys.modules entry so saves stay picklable.
-    import sys
-
-    sys.modules.pop("_renforge_runtime", None)
-
-    class RevertableObject(object):
-        """Ren'Py's store `object`: its changes are logged for rollback and saved."""
-
-    globs = {"__name__": "bridge_rpy", "renpy": renpy, "object": RevertableObject, **_game_store_names()}
-    exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
-    # Runtime state is never a revertable object, so saves never pickle it.
-    assert not isinstance(sys.modules["_renforge_runtime"].bridge, RevertableObject)
-    # The bridge never replaces a game's own store variables.
-    assert globs["types"] == ["sword", "shield"] and globs["json"] == {"save": 1}
-
-    runtime = sys.modules.get("_renforge_runtime")
-    bridge = getattr(runtime, "bridge", None)
-    assert bridge is not None, "bridge did not start"
-
-    # Stand in for Ren'Py's main thread: keep draining the request queue.
-    stop = threading.Event()
-
-    def pump():
-        while not stop.is_set():
-            globs["renforge_drain_bridge"]()
-            time.sleep(0.005)
-
-    pump_thread = threading.Thread(target=pump, daemon=True)
-    pump_thread.start()
-
-    # Wait for the listener to publish ready metadata under the private control path.
-    info_path = project_root / ".renforge" / "control" / "bridge.json"
-    ready_info = None
-    for _ in range(300):
-        try:
-            ready_info = read_bridge_info(
-                project_root,
-                require_ready=True,
-                expected_session_id=session_id,
-            )
-            break
-        except Exception:
-            pass
-        time.sleep(0.01)
-    assert ready_info is not None, "bridge did not publish valid ready metadata"
-    assert ready_info.session_id == session_id
-    assert ready_info.token == token
-    assert ready_info.project_root == str(project_root)
-    assert ready_info.host == "127.0.0.1"
-    assert 1 <= ready_info.port <= 65535
-    # POSIX private mode is 0600. Windows st_mode is not a real Unix mode
-    # (often 0o666); ownership is enforced via the protected DACL instead.
-    import os
-
-    if os.name != "nt":
-        mode = stat.S_IMODE(info_path.lstat().st_mode)
-        assert mode == 0o600
-    else:
-        from renforge.util.files import _win_validate_protected_dacl
-
-        _win_validate_protected_dacl(info_path)
-    assert not info_path.is_symlink()
-    assert not (project_root / ".renforge" / "bridge.json").exists()
-
-    client = BridgeClient(
-        BridgeConfig(
-            host=ready_info.host,
-            port=ready_info.port,
-            token=ready_info.token,
-        )
-    )
-    env = types.SimpleNamespace(
-        client=client,
-        store=store,
-        renpy=renpy,
-        globs=globs,
-        project_root=project_root,
-        session_id=session_id,
-        token=token,
-    )
-    yield env
-
-    stop.set()
-    bridge.stop.set()
-
-
 def test_listener_listens_before_publishing_ready_metadata() -> None:
     """Clients must never observe a ready record before accept() can succeed."""
     body = _load_bridge_body()
@@ -441,48 +101,6 @@ def test_listener_listens_before_publishing_ready_metadata() -> None:
     assert listener.index("server.listen(5)") < listener.index(
         "if not _renforge_publish_ready"
     )
-
-
-def _seed_starting_bridge(project_root: Path, *, session_id: str, token: str) -> None:
-    from renforge.bridge.control import write_starting_bridge_info
-
-    write_starting_bridge_info(project_root, session_id=session_id, token=token)
-
-
-def _exec_bridge_with_env(tmp_path, monkeypatch, *, env: dict[str, str], seed_starting=True):
-    import io
-    import sys
-
-    project_root = tmp_path.resolve(strict=True)
-    session_id = env.get("RENFORGE_BRIDGE_SESSION_ID", "a" * 32)
-    token = env.get("RENFORGE_BRIDGE_TOKEN", "b" * 64)
-    if seed_starting:
-        _seed_starting_bridge(project_root, session_id=session_id if len(session_id) == 32 else "a" * 32, token=token if len(token) == 64 else "b" * 64)
-
-    for key, value in env.items():
-        monkeypatch.setenv(key, value)
-    if "RENFORGE_BRIDGE_PROJECT_ROOT" not in env:
-        monkeypatch.setenv("RENFORGE_BRIDGE_PROJECT_ROOT", str(project_root))
-    if "RENFORGE_BRIDGE_PORT" not in env:
-        monkeypatch.setenv("RENFORGE_BRIDGE_PORT", "0")
-
-    store = types.SimpleNamespace()
-    renpy = _fake_renpy(store)
-    renpy.config.basedir = str(project_root)
-
-    pygame = types.ModuleType("pygame_sdl2")
-    pygame.event = types.SimpleNamespace(Event=object, post=lambda *_a, **_k: None)
-    monkeypatch.setitem(sys.modules, "pygame_sdl2", pygame)
-    sys.modules.pop("_renforge_runtime", None)
-
-    stderr = io.StringIO()
-    monkeypatch.setattr(sys, "stderr", stderr)
-
-    globs = {"__name__": "bridge_rpy", "renpy": renpy}
-    exec(compile(_load_bridge_body(), "bridge.rpy", "exec"), globs)
-    runtime = sys.modules.get("_renforge_runtime")
-    bridge = getattr(runtime, "bridge", None)
-    return project_root, bridge, stderr
 
 
 def test_bridge_publishes_ready_under_private_control_path(running_bridge):
@@ -666,6 +284,7 @@ def test_bridge_startup_emits_info_conflict_when_renforge_ancestor_is_symlink(tm
         time.sleep(0.01)
     assert bridge.stop.is_set()
     assert stderr.getvalue() == "RENFORGE_BRIDGE_STARTUP_ERROR=BRIDGE_INFO_CONFLICT\n"
+
 
 def test_ping_roundtrips_through_main_thread(running_bridge):
     assert running_bridge.client.ping().get("pong") is True
@@ -1043,7 +662,6 @@ def test_poll_events_captures_labels_and_say_lines(running_bridge):
 
     # `since=cursor` returns only newer events.
     assert running_bridge.client.poll_events(since=reply["cursor"])["events"] == []
-
 
 
 def test_list_choices_reads_renpy_85_tts_raw_signature(running_bridge):
@@ -2216,7 +1834,6 @@ def test_editor_coordinator_collect_returns_result_already_applied_by_periodic(
         assert applied["applied_thread_id"] == queued["main_thread_id"]
     finally:
         globs["_renforge_editor_stop_coordinator"]()
-
 
 
 def test_dispatch_mouse_click_delivers_up_after_down_is_ignored(running_bridge):
@@ -4912,9 +4529,6 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
     assert reply["rescan_error"] == "OSError: savedir unreadable"
 
 
-# --- load_slot and engine control flow -----------------------------------------
-
-
 def _record_business(running_bridge, monkeypatch):
     """Record business events as emitted (an inline restart stops the drain)."""
     globs = running_bridge.globs
@@ -5103,15 +4717,11 @@ def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge,
     assert [name for name, _data in emitted if name == "load.completed"] == []
 
 
-# --- Ren'Py 8.0-8.2 callback shapes ---------------------------------------------
-
-
 def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path, monkeypatch):
     """8.0 has the single config.label_callback; the bridge chains the game's own."""
-    import sys
+    import bridge_harness
 
-    module = sys.modules[__name__]
-    original = module._fake_renpy
+    original = bridge_harness._fake_renpy
     made = {}
     game_labels = []
 
@@ -5122,7 +4732,7 @@ def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path,
         made["renpy"] = renpy
         return renpy
 
-    monkeypatch.setattr(module, "_fake_renpy", renpy_8_0)
+    monkeypatch.setattr(bridge_harness, "_fake_renpy", renpy_8_0)
     _project_root, bridge, stderr = _exec_bridge_with_env(
         tmp_path, monkeypatch, env={"RENFORGE_BRIDGE_TOKEN": "b" * 64, "RENFORGE_BRIDGE_SESSION_ID": "a" * 32})
     try:
@@ -5147,7 +4757,6 @@ def test_dialogue_is_recorded_when_the_say_callback_carries_no_text(running_brid
     # 8.3+ pass the text itself, which wins.
     on_say("begin", interact=True, type="say", what="A newer engine's line.")
     assert bridge.last_say == "A newer engine's line."
-
 
 
 def _say_statement(running_bridge, monkeypatch, *, who, raw, recorded):
