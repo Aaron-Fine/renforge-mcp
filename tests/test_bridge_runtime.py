@@ -4980,25 +4980,6 @@ def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_brid
     assert len(caught) == 1
 
 
-def test_an_action_list_that_takes_a_save_screenshot_is_menu_chrome(running_bridge):
-    globs = running_bridge.globs
-
-    class Action:
-        pass
-
-    namespace = {"Action": Action}
-    exec(compile("class FileTakeScreenshot(Action):\n    def __call__(self):\n        return None\n",
-                 "renpy/common/00action_file.rpy", "exec"), namespace)
-
-    class Show(Action):
-        def __call__(self):
-            return None
-
-    chrome = globs["_renforge_engine_chrome_action"]
-    assert chrome([namespace["FileTakeScreenshot"](), Show()]) is True
-    assert chrome([Show()]) is False
-
-
 def test_a_dynamic_image_reads_as_the_image_it_resolved_to(running_bridge):
     """An imagebutton idle of "[player_skin]_avatar_idle"."""
     filename = running_bridge.globs["_renforge_displayable_filename"]
@@ -5014,29 +4995,6 @@ def test_a_dynamic_image_reads_as_the_image_it_resolved_to(running_bridge):
     assert filename(DynamicImage("[player_skin]_avatar_idle", ImageReference(("mc_dark", "avatar_idle")))) == "mc_dark avatar_idle"
     # Not resolved yet: the template is all there is.
     assert filename(DynamicImage("[player_skin]_avatar_idle")) == "[player_skin]_avatar_idle"
-
-
-def test_a_click_sound_does_not_make_a_menu_button_a_decision(running_bridge):
-    """Menu buttons that each run Play("sound", ...) before their real action."""
-    chrome = running_bridge.globs["_renforge_engine_chrome_action"]
-    namespace = {}
-    source = "".join("class %s(object):\n    screen = 'load'\n    def __call__(self):\n        return None\n" % name
-                     for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
-    exec(compile(source, "renpy/common/00action_audio.rpy", "exec"), namespace)
-    play, show_menu, open_url, jump = (namespace[name]() for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
-    assert chrome([play, show_menu]) is True
-    assert chrome([play, open_url]) is True
-    assert chrome([play, jump]) is False
-    assert chrome([play]) is False  # a sound button on its own is the game's
-    # A skip button that also shows its indicator screen.
-    source = "".join("class %s(object):\n    screen = 'x'\n    def __call__(self):\n        return None\n" % name
-                     for name in ("Skip", "Show"))
-    exec(compile(source, "renpy/common/00action_other.rpy", "exec"), namespace)
-    assert chrome([namespace["Show"](), namespace["Skip"]()]) is True
-    assert chrome([namespace["Show"]()]) is False  # showing a screen alone is gameplay
-    # Ren'Py runs nested action lists: action [Play(...)], OpenURL(...)
-    action_list = running_bridge.globs["_renforge_action_list"]
-    assert chrome(action_list(([play], open_url))) is True
 
 
 def test_roles_come_from_the_engine_classes_before_names(running_bridge):
@@ -5214,24 +5172,6 @@ def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypat
     monkeypatch.setitem(globs, "_renforge_observe_text_string", lambda node: node.text[0])
     button = Fixed(Transform(Text("Start")), Transform(Fixed(Text("New Content!"), Text("Start")), alpha=0.0))
     assert globs["_renforge_child_text"](button) == "Start"
-
-
-def test_a_button_that_does_nothing_on_click_is_inert(running_bridge):
-    """A tutorial shows decorative image buttons with action NullAction()."""
-    inert = running_bridge.globs["_renforge_inert_action"]
-    namespace = {}
-    source = "".join("class %s(object):\n    def __call__(self):\n        return None\n" % name
-                     for name in ("NullAction", "Play", "SelectedIf", "Jump"))
-    exec(compile(source, "renpy/common/00action_other.rpy", "exec"), namespace)
-    null, play, selected, jump = (namespace[name]() for name in ("NullAction", "Play", "SelectedIf", "Jump"))
-    assert inert([null]) is True
-    assert inert([null, play, selected]) is True
-    assert inert([null, jump]) is False
-    assert inert([]) is False  # no action at all is reported as disabled instead
-    # A game class that merely shares the name is the game's own action.
-    game = {}
-    exec(compile("class NullAction(object):\n    def __call__(self):\n        return 1\n", "game/x.rpy", "exec"), game)
-    assert inert([game["NullAction"]()]) is False
 
 
 def test_a_deferred_load_reports_load_completed_once(running_bridge, monkeypatch):

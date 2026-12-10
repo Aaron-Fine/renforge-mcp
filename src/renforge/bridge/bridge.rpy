@@ -4531,32 +4531,6 @@ init python:
         return entries
 
 
-    # Ren'Py interface actions: menus, skipping, rollback, saves, preferences.
-    # They never advance the story, so a say screen holding them is still
-    # dismissable dialogue.
-    _RENFORGE_CHROME_ACTIONS = frozenset((
-        "ShowMenu", "Skip", "Rollback", "RollForward", "HideInterface",
-        "QuickSave", "QuickLoad", "FileSave", "FileLoad", "FileDelete",
-        "Help", "Quit", "MainMenu", "Screenshot", "OpenURL",
-        "SetMute", "ToggleMute", "SetMixer",
-    ))
-
-
-    # Engine actions that change no game state a story choice could depend on.
-    _RENFORGE_NEUTRAL_ACTIONS = frozenset((
-        "SensitiveIf", "SelectedIf", "Play", "Queue", "Stop", "PauseAudio",
-    ))
-
-
-    # The screens ShowMenu opens as Ren'Py's game menu (None is its default
-    # screen). interaction._GAME_MENU_SCREENS is a different list: screens a
-    # player is on whose buttons stay chrome, so it adds main_menu,
-    # navigation, confirm and yesno_prompt, which are not ShowMenu targets.
-    _RENFORGE_GAME_MENU_SCREENS = frozenset((
-        None, "game_menu", "save", "load", "preferences", "history", "help", "about",
-    ))
-
-
     def _renforge_action_list(action):
         """The actions a button runs, flattened as Ren'Py's run() nests lists."""
         if action is None:
@@ -4567,68 +4541,6 @@ init python:
         for item in action:
             flat.extend(_renforge_action_list(item))
         return flat
-
-
-    def _renforge_engine_chrome_action(actions):
-        """True when every action is one of Ren'Py's own interface actions.
-
-        The class must come from Ren'Py's common library, so a game class that
-        merely shares a name does not count.
-        """
-        if not actions:
-            return False
-        # FileTakeScreenshot captures the save thumbnail just before a game
-        # opens its menu, even a custom one such as Show("pause_menu").
-        if any(type(action).__name__ == "FileTakeScreenshot" and _renforge_engine_class(type(action))
-               for action in actions):
-            return True
-        # SensitiveIf/SelectedIf only set a button's state, and a click sound
-        # (Play("sound", ...)) only plays; neither makes a menu button a story
-        # decision.
-        actions = [action for action in actions
-                   if not (type(action).__name__ in _RENFORGE_NEUTRAL_ACTIONS
-                           and _renforge_engine_class(type(action)))]
-        if not actions:
-            return False
-        # Showing or hiding a screen beside an interface action is that
-        # button's own indicator: a fast-forward button that runs
-        # Show("skip_indicator") with Skip(). Skip only turns sensitive while
-        # skipping is allowed, so it is interface chrome, not a decision.
-        if any(type(action).__name__ in _RENFORGE_CHROME_ACTIONS and _renforge_engine_class(type(action))
-               for action in actions):
-            actions = [action for action in actions
-                       if not (type(action).__name__ in ("Show", "Hide", "ToggleScreen")
-                               and _renforge_engine_class(type(action)))]
-        for action in actions:
-            cls = type(action)
-            if cls.__name__ not in _RENFORGE_CHROME_ACTIONS:
-                return False
-            # ShowMenu("map") is gameplay; only Ren'Py's standard game-menu
-            # screens are interface chrome.
-            if cls.__name__ == "ShowMenu" and getattr(action, "screen", None) not in _RENFORGE_GAME_MENU_SCREENS:
-                return False
-            if not _renforge_engine_class(cls):
-                return False
-        return True
-
-
-    def _renforge_inert_action(actions):
-        """True when every action is NullAction or a neutral engine action.
-
-        NullAction exists to give a button hover effects and does nothing on
-        a click (a tutorial's decorative icons), so it never ends a pause.
-        """
-        return bool(actions) and all(
-            type(action).__name__ in _RENFORGE_NEUTRAL_ACTIONS | {"NullAction"}
-            and _renforge_engine_class(type(action))
-            for action in actions)
-
-
-    def _renforge_engine_class(cls):
-        """True when the class is defined in Ren'Py's common library."""
-        code = next((getattr(value, "__code__", None) for value in vars(cls).values()
-                     if getattr(value, "__code__", None) is not None), None)
-        return "renpy/common/" in str(getattr(code, "co_filename", "")).replace("\\", "/")
 
 
     def _renforge_source_tuple(displayable):
@@ -4925,11 +4837,6 @@ init python:
                     break
             record["widget_id"] = _renforge_observe_widget_id(focus, widget, inventory["named"])
             record["source"] = _renforge_source_location(widget)
-            actions = _renforge_action_list(_renforge_focus_action_value(focus))
-            if _renforge_engine_chrome_action(actions):
-                record["chrome"] = True
-            elif _renforge_inert_action(actions):
-                record["inert"] = True
             record["type"] = _renforge_focus_type(focus, widget)
             record["coordinate_space"] = "logical"
             record["zorder"] = _renforge_focus_zorder(focus, widget, len(pairs))
