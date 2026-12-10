@@ -32,6 +32,38 @@ def sha256_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def receipt_path(project_root: str | Path, path: str | Path) -> str:
+    """Name ``path`` for a write receipt (``files_touched``).
+
+    A file inside the project is named by its project-relative POSIX path; a
+    file outside it, such as one in a session's savedir, by its absolute
+    POSIX path. A relative ``path`` is relative to the project root, never to
+    the server's working directory.
+
+    The path is resolved, so a receipt names where links lead (a receipt only
+    reports). A path that cannot be resolved, such as a link loop
+    (``RuntimeError`` on Python 3.11 and 3.12), is named as given, made
+    absolute; so is the project root, since a receipt is built after the
+    write and must not fail it.
+    """
+    root = Path(project_root).expanduser()
+    try:
+        root = root.resolve()
+    except (OSError, RuntimeError):
+        root = root.absolute()
+    candidate = Path(path).expanduser()
+    if not candidate.is_absolute():
+        candidate = root / candidate
+    try:
+        resolved = candidate.resolve()
+    except (OSError, RuntimeError):
+        resolved = candidate.absolute()
+    try:
+        return resolved.relative_to(root).as_posix()
+    except ValueError:
+        return resolved.as_posix()
+
+
 def _open_regular_nofollow(path: Path) -> tuple[int, os.stat_result]:
     target = Path(path)
     before = target.lstat()

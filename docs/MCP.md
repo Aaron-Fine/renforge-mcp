@@ -64,7 +64,8 @@ The command is the same for every client. Example JSON configuration:
 }
 ```
 
-High-risk live tools are classified at invocation time. The default is
+High-risk live tools, and `renforge_validate` with `staged` bytes, are
+classified at invocation time. The default is
 `RENFORGE_POLICY=off` (record only). To enforce denials, set
 `RENFORGE_POLICY=enforce` in the MCP server environment and pass
 `authorize=true` on destructive or open-world calls, or see
@@ -590,7 +591,10 @@ describes this clean tree, not a live session.
 `staged` overlays UTF-8 text into the shadow without touching the project. Keys
 may be project-relative (`game/script.rpy`) or game-relative (`script.rpy`);
 absolute paths, `..`, and duplicate normalized paths are rejected. Staged bytes
-count against the shadow quotas.
+count against the shadow quotas. Lint runs their `init` code with the server's
+privileges, so under `RENFORGE_POLICY=enforce` a non-empty `staged` needs
+`authorize=true` or an allowlist entry for `renforge_validate.staged`, as
+`renforge_eval` does.
 
 Shadow quotas default to **10,000 files**, **500 MiB**, and **50,000
 directories**. Media files
@@ -726,15 +730,15 @@ return `files_deleted`. A cleanup that fails part-way still lists the paths that
 are actually gone, and `failed` names the resource it could not finish. Paths inside the project are project-relative POSIX
 (for example `game/screens.rpy`, `game/tl/french`, or `dialogue.txt`); paths
 outside the project (an external build destination or Ren'Py's savedir) stay
-absolute. A tool that cannot enumerate its outputs — `renforge_launch`, lint
+absolute, also with `/` on every OS. A tool that cannot enumerate its outputs — `renforge_launch`, lint
 analysis, a failed build or translation, or a build that used Ren'Py's default
 destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
 journal's `files_touched_recorded` flag tells those two cases apart without
 having to remember which tools are which.
-`renforge_saves` additionally labels the external savedir with `savedir`.
-`renforge_saves(action="import")` lists each slot file it copied into the
-session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
+`renforge_saves` additionally labels the external savedir with `savedir`, in
+the form the bridge reported. `renforge_saves(action="import")` lists each slot
+file it copied into the session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.
 Because that directory is outside the project, its receipt path is absolute and

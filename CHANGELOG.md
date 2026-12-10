@@ -9,6 +9,11 @@ versioning.
 
 ### Changed
 
+- Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` text needs
+  the new `authorize=true`, because lint runs that text's init code.
+- Write receipts always use `/`, and a savedir receipt inside the project is
+  project-relative, like every other receipt.
+
 ### Fixed
 
 - A running game is never treated as isolated when it reports a relative save
