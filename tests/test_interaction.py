@@ -1,0 +1,80 @@
+"""The shared control contract (``renforge.interaction``) the bridge also runs."""
+
+from __future__ import annotations
+
+from renforge.interaction import (
+    assign_control_ids,
+    image_basename,
+    normalize_role,
+    operations_for,
+    strip_text_tags,
+)
+
+
+def test_roles_normalize_to_what_a_control_does():
+    assert normalize_role("imagebutton") == "button"
+    assert normalize_role(" Hotspot ") == "button"
+    assert normalize_role("slider") == "bar"
+    assert normalize_role("input") == "input"
+    assert normalize_role("drag_group") == "drag"
+    assert normalize_role("viewport") == "viewport"
+    assert normalize_role(None) == "unknown"
+
+
+def test_operations_follow_the_role():
+    assert operations_for("button") == ["click"]
+    assert operations_for("input") == ["text"]
+    assert operations_for("bar") == operations_for("viewport") == ["value"]
+    assert operations_for("drag") == ["drop"]
+    assert operations_for("text") == []
+
+
+def test_image_names_keep_their_tag():
+    assert image_basename(("portrait", "smile")) == "portrait smile"
+    assert image_basename("portrait smile") == "portrait smile"
+    assert image_basename("images/ui/icon.webp") == "icon.webp"
+    assert image_basename("C:\\game\\images\\icon.webp") == "icon.webp"
+    assert image_basename("..") is None
+    assert image_basename(3) is None
+
+
+def test_ids_prefer_widget_then_menu_item_then_drag_then_action_then_image():
+    controls = assign_control_ids([
+        {"screen": "hud", "role": "textbutton", "widget_id": "map"},
+        {"screen": "choice", "role": "button", "menu_index": 2},
+        {"screen": "board", "role": "drag", "drag_name": "piece"},
+        {"screen": "hud", "role": "button", "action": "Jump(\"town\")"},
+        {"screen": "hud", "role": "imagebutton", "image_name": "images/bell.png"},
+        {"screen": "hud", "role": "bar", "ordinal": 7},
+    ])
+    assert [control["id"] for control in controls] == [
+        "hud/map", "choice/item/2", "board/piece", "hud/Jump(\"town\")", "hud/bell.png", "hud/bar/7"]
+    assert [control["synthetic"] for control in controls] == [False] * 5 + [True]
+    assert controls[0]["role"] == "button" and controls[0]["operations"] == ["click"]
+    assert controls[5]["operations"] == ["value"]
+
+
+def test_shared_actions_split_by_image_then_number_repeats():
+    controls = assign_control_ids([
+        {"screen": "map", "role": "imagebutton", "action": "Call(\"visit\")", "image_name": "inn.png"},
+        {"screen": "map", "role": "imagebutton", "action": "Call(\"visit\")", "image_name": "mill.png"},
+        {"screen": "map", "role": "button", "widget_id": "close"},
+        {"screen": "map", "role": "button", "widget_id": "close"},
+    ])
+    assert [control["id"] for control in controls] == [
+        "map/Call(\"visit\")/inn.png", "map/Call(\"visit\")/mill.png", "map/close", "map/close#2"]
+
+
+def test_listed_operations_are_kept():
+    [control] = assign_control_ids([{"role": "button", "operations": ("click", "value")}])
+    assert control["operations"] == ["click", "value"]
+    assert control["id"] == "screen/button/0"
+
+
+def test_text_tags_are_removed_and_words_kept_apart():
+    assert strip_text_tags("Hello.{p=1.0}World") == "Hello.\nWorld"
+    assert strip_text_tags("a{space=10}b") == "a b"
+    assert strip_text_tags("a{vspace=10}b") == "a\nb"
+    assert strip_text_tags("{i}a{/i}{w=0.5}b") == "ab"
+    assert strip_text_tags("Use {{b}} here") == "Use {b} here"
+    assert strip_text_tags(None) == ""
