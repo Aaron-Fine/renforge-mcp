@@ -6675,3 +6675,62 @@ def test_a_screens_key_binding_names_its_action(running_bridge):
         "K_SPACE", "shift_K_c", "d", "keydown_K_e", "keyup_K_f", "K_F5"]
     assert all(isinstance(item["action"], str) and "act" not in item for item in found)
     assert all(item["screen"] == "intro_prefs" for item in found)
+
+
+def test_overlay_input_is_chrome_and_the_line_is_still_dismissed(running_bridge):
+    """A text field on an overlay screen is chrome; the line is still one to click past."""
+    import sys
+
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Input:
+        def __init__(self):
+            self.editable = True
+
+    class SayBehavior:
+        def __init__(self):
+            self.dismiss = ["dismiss"]
+
+    class ScreenDisplayable:
+        def __init__(self, name, child=None, widgets=None):
+            self.screen_name = (name, None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = {}
+            self.widgets = widgets or {}
+            self.child = child
+            self.children = [child] if child is not None else []
+
+    widget = Input()
+    say = ScreenDisplayable("say", child=SayBehavior())
+    menu = ScreenDisplayable("quick_menu", widgets={"search": widget}, child=widget)
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={
+                    "screens": [
+                        types.SimpleNamespace(displayable=say),
+                        types.SimpleNamespace(displayable=menu),
+                    ]
+                }
+            ),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.interface.text_rect = (10, 10, 80, 24)
+    renpy.config.overlay_screens = ["quick_menu"]
+    bridge = sys.modules["_renforge_runtime"].bridge
+    bridge.last_say = "The gate is quiet."
+    bridge.last_who = "Elder"
+    renpy.config.start_interact_callbacks[0]()
+
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert snapshot["forward"] == "dismiss", snapshot
+    assert snapshot["controls"] == []
+    assert len(snapshot["chrome"]) == 1
+    assert snapshot["chrome"][0]["role"] == "input"
