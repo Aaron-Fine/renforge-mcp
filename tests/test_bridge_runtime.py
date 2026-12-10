@@ -19,6 +19,7 @@ from pathlib import Path
 
 import pytest
 from bridge_harness import (
+    _arm_stable_interaction,
     _FakeFocus,
     _FakeInput,
     _FakeWidget,
@@ -868,35 +869,84 @@ def test_a_menu_button_whose_action_is_nested_in_a_list_is_its_entry(running_bri
     ]
 
 
-def test_a_menu_entry_with_no_focus_rectangle_is_listed_but_never_clicked(running_bridge):
-    """A clipped entry: list_ui_elements names it; the pointer tools refuse it by name."""
-    focus_list = running_bridge.renpy.display.focus.focus_list
+def test_a_menu_entry_with_no_focus_rectangle_runs_its_action_and_is_never_pointed_at(running_bridge):
+    """A clipped entry: every tool lists it, the choice tools run its action, hover refuses it."""
+    import sys
+
+    renpy = running_bridge.renpy
+    focus_list = renpy.display.focus.focus_list
     focus_list[1].screen_name = "story_menu"
     focus_list[2].screen_name = "story_menu"
+    ran = []
+
+    class Choose:
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self):
+            ran.append(self.name)
+
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=object()),
-        types.SimpleNamespace(caption="Beta choice", action=object()),
+        types.SimpleNamespace(caption="Alpha choice", action=Choose("alpha")),
+        types.SimpleNamespace(caption="Beta choice", action=Choose("beta")),
         # Clipped by its viewport: Ren'Py has no focus rectangle for it.
-        types.SimpleNamespace(caption="Gamma choice", action=object()),
+        types.SimpleNamespace(caption="Gamma choice", action=Choose("gamma")),
     ]
     menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
-    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    renpy.get_screen = {"story_menu": menu}.get
     focus_list[1].screen = menu
     focus_list[2].screen = menu
     focus_list[1].widget.clicked = menu_items[0].action
     focus_list[2].widget.clicked = menu_items[1].action
+    renpy.display.behavior.run = lambda action: action()
     client = running_bridge.client
 
     clipped = [item for item in client.list_ui_elements() if item.get("text") == "Gamma choice"]
     assert len(clipped) == 1 and clipped[0]["semantic"] is True and clipped[0]["bounds"] is None
-    assert [choice["text"] for choice in client.list_menu_choices()] == ["Alpha choice", "Beta choice"]
-    assert "Gamma choice" not in [choice["text"] for choice in client.list_choices()]
-    assert client.request("select_choice", {"text": "Gamma choice", "index": None}) == {
-        "ok": False, "error": "no choice matching 'Gamma choice'/None"}
-    for command in ("click_element", "hover_element"):
-        reply = client.request(command, {"id": clipped[0]["control_id"]})
-        assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
-    assert running_bridge.renpy._clicks == []
+    assert [choice["text"] for choice in client.list_menu_choices()] == [
+        "Alpha choice", "Beta choice", "Gamma choice"]
+    assert "Gamma choice" in [choice["text"] for choice in client.list_choices()]
+    reply = client.request("hover_element", {"id": clipped[0]["control_id"]})
+    assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+
+    # Running an action needs a settled frame; the refusal shows the frame.
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(interacting=False))
+    refused = client.select_choice(text="Gamma choice")
+    assert refused["ok"] is False and refused["error"] == "unstable"
+    assert refused["observation"]["stable"] is False
+    refused = client.click_element(id=clipped[0]["control_id"])
+    assert refused["ok"] is False and refused["error"] == "unstable"
+    assert ran == []
+
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True, scene_lists=types.SimpleNamespace(layers={})))
+    renpy.display.interface.ongoing_transition = {}
+    sys.modules["_renforge_runtime"].bridge.observe_generation = 3
+    chosen = client.select_choice(text="Gamma choice")
+    assert chosen["ok"] is True and chosen["via"] == "action", chosen
+    clicked = client.click_element(id=clipped[0]["control_id"])
+    assert clicked["ok"] is True and clicked["via"] == "action", clicked
+    assert ran == ["gamma", "gamma"]
+    assert renpy._clicks == []
+
+
+def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
+    """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
+    renpy = running_bridge.renpy
+    record = {"id": "story/hidden", "control_id": "story/hidden", "text": "Hidden", "role": "button",
+              "enabled": True, "semantic": False, "operations": ["click"], "bounds": None,
+              "click_point": None}
+    pairs = [(types.SimpleNamespace(widget=_FakeWidget("Hidden")), record)]
+    monkeypatch.setitem(running_bridge.globs, "_renforge_focusable_elements", lambda *a, **k: list(pairs))
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
+    client = running_bridge.client
+
+    reply = client.request("click_element", {"id": "story/hidden"})
+    assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+    assert client.select_choice(text="Hidden") == {"ok": False, "error": "no pointer target"}
+    assert renpy._clicks == []
 
 
 def test_select_choice_by_text_clicks_focus_center(running_bridge):
@@ -5523,3 +5573,1105 @@ def test_an_older_engine_line_is_reported_as_written_without_running_game_code(r
     on_say("begin", interact=True, type="say")
     assert counter["value"] == 1
     assert bridge.last_say == "Line [next_line_number()].{fast} More [next_line_number()]."
+
+
+def test_finished_layer_transition_does_not_lock_the_interaction(running_bridge):
+    """A dict ``with`` leaves the layer transition registered until the say ends."""
+    renpy = running_bridge.renpy
+
+    class _Dissolve:
+        delay = 0.5
+
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(layers={}),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {"master": lambda **_kwargs: None}
+    renpy.display.interface.instantiated_transition = {"master": _Dissolve()}
+    renpy.display.interface.transition_time = {"master": 10.0}
+    renpy.display.interface.frame_time = 10.6
+    renpy.get_filename_line = lambda: ("game/script.rpy", 1)
+    renpy.config.overlay_screens = []
+    renpy.get_screen = lambda name: None
+
+    finished = running_bridge.client.observe(screenshot=False)
+    assert finished.get("stable") is True
+    assert finished.get("unstable_reason") is None
+
+    renpy.display.interface.frame_time = 10.2
+    playing = running_bridge.client.observe(screenshot=False)
+    assert playing.get("stable") is False
+    assert playing.get("unstable_reason") == "transition"
+
+
+def test_short_timed_pause_is_not_settled_until_it_ends(running_bridge):
+    """`show black` + `pause 0.5` + `jump` leaves the old hub clickable."""
+    renpy = running_bridge.renpy
+
+    class PauseBehavior:
+        def __init__(self, delay):
+            self.delay = delay
+
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(layers={}),
+        )
+    )
+    renpy.display.interface.ongoing_transition = None
+    renpy.get_filename_line = lambda: ("game/script.rpy", 1)
+    renpy.config.overlay_screens = []
+    renpy.get_screen = lambda name: None
+    renpy.display.behavior.PauseBehavior = PauseBehavior
+    clock = {"now": 10.2}
+    renpy.display.core = types.SimpleNamespace(get_time=lambda: clock["now"])
+    renpy.display.interface.interact_time = 10.0
+
+    def frame(delay):
+        pause = _completed_render(0, 0, [PauseBehavior(delay)])
+        root = _completed_render(800, 600, children=[(_completed_render(800, 600), 0, 0, True, True),
+                                                     (pause, 0, 0, True, True)])
+        renpy.display.render = types.SimpleNamespace(screen_render=root)
+
+    frame(0.5)
+    waiting = running_bridge.client.observe(screenshot=False)
+    assert waiting.get("stable") is False
+    assert waiting.get("unstable_reason") == "pause"
+
+    # It returns on the first frame drawn after its delay, so allow a grace.
+    clock["now"] = 10.6
+    assert running_bridge.client.observe(screenshot=False).get("unstable_reason") == "pause"
+    clock["now"] = 11.6
+    assert running_bridge.client.observe(screenshot=False).get("stable") is True
+
+    # A long pause is somewhere the player waits; it stays actionable.
+    clock["now"] = 10.2
+    frame(30)
+    assert running_bridge.client.observe(screenshot=False).get("stable") is True
+
+
+def test_soft_pause_dismiss_unfocused_is_dismissable(running_bridge):
+    """A pause SayBehavior keeps ``dismiss`` on dismiss_unfocused."""
+    import sys
+
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+    renpy.display.focus.focus_list[:] = []
+
+    class SayBehavior:
+        def __init__(self):
+            self.dismiss = []
+            self.dismiss_unfocused = ["dismiss"]
+
+    class ScreenDisplayable:
+        def __init__(self, child):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.child = child
+            self.children = [child]
+
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={
+                    "transient": [
+                        types.SimpleNamespace(displayable=SayBehavior()),
+                    ],
+                    "screens": [
+                        types.SimpleNamespace(displayable=ScreenDisplayable(None)),
+                    ],
+                }
+            ),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    renpy.get_filename_line = lambda: ("game/script.rpy", 154)
+    renpy.config.overlay_screens = ["quick_menu"]
+    renpy.get_screen = lambda name: None
+    bridge = sys.modules["_renforge_runtime"].bridge
+    bridge.current_label = "prologue"
+    bridge.last_say = None
+    bridge.last_who = None
+    renpy.config.start_interact_callbacks[0]()
+
+    raw = running_bridge.client.observe(screenshot=False)
+    snapshot = classify(raw)
+    assert snapshot["say_dismiss"] == "dismiss", raw
+    assert snapshot["forward"] == "dismiss", snapshot
+
+
+def _showing(renpy, displayable):
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={"screens": [types.SimpleNamespace(displayable=displayable)]}
+            ),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    renpy.display.focus.focus_list[:] = []
+
+
+def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(running_bridge):
+    import sys
+
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Character:
+        def __init__(self, name):
+            self.name = name
+
+    class ScreenDisplayable:
+        def __init__(self, scope):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = scope
+            self.widgets = {}
+            self.child = None
+            self.children = []
+
+    renpy.store.hel = Character("Helen")
+    renpy.store._last_say_who = "hel"
+    _showing(renpy, ScreenDisplayable({"who": "Helen", "what": "Don't slip."}))
+    bridge = sys.modules["_renforge_runtime"].bridge
+    bridge.current_label = "name"
+    bridge.last_say = "an older line"
+    bridge.last_who = None
+    renpy.config.start_interact_callbacks[0]()
+
+    shown = classify(running_bridge.client.observe(screenshot=False))
+    assert shown["dialogue"] == {"who": "Helen", "what": "Don't slip."}
+
+    _showing(renpy, ScreenDisplayable({"who": None, "what": "The kettle clicks off."}))
+    narrated = classify(running_bridge.client.observe(screenshot=False))
+    assert narrated["dialogue"] == {"who": None, "what": "The kettle clicks off."}
+
+    class SayBehavior:
+        def __init__(self):
+            self.dismiss = []
+            self.dismiss_unfocused = ["dismiss"]
+
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={"transient": [types.SimpleNamespace(displayable=SayBehavior())]}
+            ),
+        )
+    )
+    bridge.last_say = "Don't slip."
+    paused = classify(running_bridge.client.observe(screenshot=False))
+    assert paused["forward"] == "dismiss"
+    assert paused["dialogue"] == {"who": "Helen", "what": "Don't slip."}
+
+    class MainMenu:
+        def __init__(self):
+            self.screen_name = ("main_menu", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = {}
+            self.child = None
+            self.children = []
+
+    MainMenu.__name__ = "ScreenDisplayable"
+    _showing(renpy, MainMenu())
+    bridge.last_say = "Save before this point!"
+    bridge.last_who = "Helen"
+    menu = classify(running_bridge.client.observe(screenshot=False))
+    assert menu["dialogue"] is None
+    assert menu["forward"] == "none"
+
+    # Free roam waiting on a hard pause shows no say window either.
+    hard_pause = SayBehavior()
+    hard_pause.dismiss, hard_pause.dismiss_unfocused = ["dismiss_hard_pause"], []
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(layers={
+                "screens": [types.SimpleNamespace(displayable=MainMenu())],
+                "transient": [types.SimpleNamespace(displayable=hard_pause)],
+            }),
+        )
+    )
+    hub = running_bridge.client.observe(screenshot=False)
+    assert hub["say_dismiss"] == "dismiss_hard_pause"
+    assert hub["dialogue"] is None
+
+
+def test_unlabeled_button_action_includes_its_target(running_bridge):
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class ShowMenu:
+        def __init__(self, screen):
+            self.screen = screen
+
+    class Start:
+        def __init__(self, label="start"):
+            self.label = label
+
+    load = _FakeFocus("", 10, 10, 80, 24, widget=_FakeWidget(""))
+    load.screen_name = "main_menu"
+    load.widget.clicked = ShowMenu("load")
+    start = _FakeFocus("START", 10, 40, 80, 24)
+    start.screen_name = "main_menu"
+    start.widget.clicked = Start()
+    renpy.display.focus.focus_list[:] = [load, start]
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(layers={}),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    by_action = {item["action"]: item for item in snapshot["controls"]}
+    assert by_action['ShowMenu("load")']["text"] is None
+    assert by_action['Start("start")']["text"] == "START"
+
+
+def test_readout_skips_focus_control_text(running_bridge):
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Text:
+        def __init__(self, text, x=None, y=None, w=None, h=None):
+            self.text = text
+            if x is not None:
+                self.x, self.y, self.w, self.h = x, y, w, h
+
+    class Button:
+        def __init__(self, label):
+            self.child = Text(label)
+            self.children = [self.child]
+            self.action = None
+
+    class SayBehavior:
+        def __init__(self):
+            self.dismiss = ["dismiss"]
+
+    class ScreenDisplayable:
+        def __init__(self, name, children):
+            self.screen_name = (name, None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = {}
+            self.widgets = {}
+            self.children = children
+            self.child = children[0] if children else None
+
+    day = Text("Day 1", 12, 8, 40, 16)
+    button = Button("Skip")
+    say = SayBehavior()
+    screen = ScreenDisplayable("sandbox", [day, button, say])
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={"screens": [types.SimpleNamespace(displayable=screen)]}
+            ),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    focus = _FakeFocus("Skip", 10, 40, 80, 24, widget=button)
+    focus.screen_name = "sandbox"
+    renpy.display.focus.focus_list[:] = [focus]
+    renpy.get_filename_line = lambda: ("game/script.rpy", 4)
+    renpy.config.overlay_screens = []
+
+    text_render = types.SimpleNamespace(width=40, height=16, render_of=[day], children=[], reverse=None, mesh=True)
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        width=800, height=600, render_of=[], children=[(text_render, 12, 8, True, True)], reverse=None))
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert snapshot["forward"] == "choose", snapshot
+    assert [item["text"] for item in snapshot["readout"]] == ["Day 1"]
+    assert snapshot["readout"][0]["bounds"] == {"x": 12, "y": 8, "width": 40, "height": 16}
+    assert snapshot["readout"][0]["screen"] == "sandbox"
+    assert snapshot["controls"]
+    assert all(item["text"] != "Skip" for item in snapshot["readout"])
+
+
+def test_viewport_content_is_readout_not_its_label(running_bridge):
+    """A scrolling list (a phone task app) is text to read, not a control label."""
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Text:
+        def __init__(self, text, x=None, y=None, w=None, h=None):
+            self.text = text
+            if x is not None:
+                self.x, self.y, self.w, self.h = x, y, w, h
+
+    class Button:
+        def __init__(self, label):
+            self.child = Text(label)
+            self.children = [self.child]
+            self.action = None
+
+    class SayBehavior:
+        def __init__(self):
+            self.dismiss = ["dismiss"]
+
+    class ScreenDisplayable:
+        def __init__(self, name, children):
+            self.screen_name = (name, None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = {}
+            self.widgets = {}
+            self.children = children
+            self.child = children[0] if children else None
+
+    class Viewport:
+        def __init__(self, children):
+            self.children = children
+            self.child = children[0]
+            self.xadjustment = types.SimpleNamespace(change=lambda value: None)
+            self.yadjustment = types.SimpleNamespace(change=lambda value: None)
+
+        def visit(self):
+            return self.children
+
+    day = Text("Get the book", 12, 8, 40, 16)
+    button = Button("Done")
+    page = Viewport([day, button])
+    say = SayBehavior()
+    screen = ScreenDisplayable("tasks", [page, say])
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(
+                layers={"screens": [types.SimpleNamespace(displayable=screen)]}
+            ),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    focus = _FakeFocus("Done", 10, 40, 80, 24, widget=button)
+    focus.screen_name = "tasks"
+    scroller = _FakeFocus("", 0, 0, 300, 200, widget=page)
+    scroller.screen_name = "tasks"
+    renpy.display.focus.focus_list[:] = [scroller, focus]
+    renpy.get_filename_line = lambda: ("game/script.rpy", 4)
+    renpy.config.overlay_screens = []
+
+    text_render = types.SimpleNamespace(width=40, height=16, render_of=[day], children=[], reverse=None, mesh=True)
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        width=800, height=600, render_of=[], children=[(text_render, 12, 8, True, True)], reverse=None))
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert [item["text"] for item in snapshot["readout"]] == ["Get the book"]
+    viewport = next(c for c in snapshot["controls"] if c["role"] == "viewport")
+    assert viewport["text"] is None
+    assert viewport["scroll"] is True  # scrolling is never a story decision
+    # A button inside the viewport is still a control, and its text is not readout.
+    assert any(c["role"] == "button" for c in snapshot["controls"])
+
+    # A viewport outside the focus list (a tips panel) is found by its
+    # adjustments; its content is still readout, not its label.
+    renpy.display.focus.focus_list[:] = [focus]
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    viewport = next(c for c in snapshot["controls"] if c["role"] == "viewport")
+    assert viewport["text"] is None
+
+
+def test_say_tags_are_removed_before_the_snapshot(running_bridge):
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class ScreenDisplayable:
+        def __init__(self, scope):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = scope
+            self.widgets = {}
+            self.child = None
+            self.children = []
+
+    _showing(renpy, ScreenDisplayable({"who": "GUIDE", "what": "{i}Hello{/i}{w=2.0}{nw}"}))
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert snapshot["dialogue"] == {"who": "GUIDE", "what": "Hello"}
+
+
+def test_action_runs_with_the_focus_screen_pushed(running_bridge):
+    """Hide() reads the current screen. Running the action must push it first."""
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    screen = _screen("popup_message", modal=True, zorder=100)
+    stack = [None]
+    hidden = []
+
+    def push(current):
+        stack.append(current)
+
+    def pop():
+        stack.pop()
+
+    def current_screen():
+        return stack[-1]
+
+    class Hide:
+        def __call__(self):
+            current = renpy.current_screen()
+            hidden.append(None if current is None else current.screen_name)
+            return None
+
+    button = _FakeWidget("OK")
+    button.clicked = Hide()
+    focus = _FakeFocus("OK", 10, 10, 40, 20, widget=button)
+    focus.screen = screen
+    renpy.display.screen = types.SimpleNamespace(
+        push_current_screen=push,
+        pop_current_screen=pop,
+        current_screen=current_screen,
+    )
+    renpy.current_screen = current_screen
+
+    def _run(action):
+        return action()
+
+    renpy.display.behavior.run = _run
+    try:
+        assert globs["_renforge_invoke_focus_action"](focus) is True
+    finally:
+        del renpy.display.screen
+        del renpy.current_screen
+    assert hidden == ["popup_message"]
+    assert stack == [None]
+
+
+def test_say_callback_records_a_repeated_line_each_time(running_bridge):
+    """The same words said twice are two lines, each recorded once."""
+    callback = running_bridge.renpy.config.all_character_callbacks[0]
+    for _ in range(2):
+        callback("begin", what="Yes.")
+        callback("show", what="Yes.")
+    says = [event for event in running_bridge.client.poll_events()["events"] if event["type"] == "say"]
+    assert [event["what"] for event in says] == ["Yes.", "Yes."]
+
+
+def test_an_interaction_is_not_ready_before_its_first_frame(running_bridge):
+    _arm_stable_interaction(running_bridge)
+    interface = running_bridge.renpy.display.interface
+    interface.interact_time = None
+    raw = running_bridge.client.observe()
+    assert raw["stable"] is False and raw["unstable_reason"] == "not_ready"
+    interface.interact_time = 12.5
+    assert running_bridge.client.observe()["stable"] is True
+
+
+def test_dialogue_prefers_rendered_text_over_source_interpolation(running_bridge):
+    screen = types.SimpleNamespace(screen_name=("say",), hiding=False,
+                                   scope={"who": None, "what": "Hello [name]."},
+                                   widgets={"what": _FakeWidget("Hello Alex.")})
+    dialogue = running_bridge.globs["_renforge_observe_dialogue"]([screen], "dismiss")
+    assert dialogue == {"who": None, "what": "Hello Alex."}
+
+
+@pytest.mark.parametrize("nested,stack,menu,replay", [
+    (1, [], False, False), (0, ["caller"], False, False),
+    (0, [], True, False), (0, [], False, True),
+])
+def test_nonterminal_returns_do_not_detect_endings(running_bridge, monkeypatch, nested, stack, menu, replay):
+    renpy = running_bridge.renpy
+    monkeypatch.setattr(renpy, "context", lambda: types.SimpleNamespace(_menu=menu, _main_menu=False), raising=False)
+    monkeypatch.setattr(renpy, "context_nesting_level", lambda: nested, raising=False)
+    monkeypatch.setattr(renpy, "get_return_stack", lambda: stack, raising=False)
+    renpy.store.main_menu = False
+    renpy.store._in_replay = replay
+    for callback in renpy.config.statement_callbacks:
+        callback("return")
+    renpy.store.main_menu = True
+    monkeypatch.setattr(renpy, "context", lambda: types.SimpleNamespace(_main_menu=True))
+    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
+
+
+def test_terminal_return_requires_menu_confirmation_and_is_latched(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    context = types.SimpleNamespace(_main_menu=False, _menu=False)
+    monkeypatch.setattr(renpy, "context", lambda: context, raising=False)
+    monkeypatch.setattr(renpy, "context_nesting_level", lambda: 0, raising=False)
+    monkeypatch.setattr(renpy, "get_return_stack", lambda: [], raising=False)
+    monkeypatch.setattr(renpy, "get_filename_line", lambda: ("game/story.rpy", 42), raising=False)
+    lifecycle = running_bridge.globs["_renforge_game_lifecycle"]
+    for callback in renpy.config.statement_callbacks:
+        callback("return")
+    assert lifecycle() == {"phase": "playing", "ending": None}
+    context._main_menu = True
+    # The main menu's first interaction confirms the ending; observe only reads it.
+    renpy.config.start_interact_callbacks[0]()
+    ended = lifecycle()
+    assert ended == {"phase": "ended", "ending": {
+        "id": 1, "reason": "script_return", "statement": {"file": "game/story.rpy", "line": 42}}}
+    assert lifecycle() == ended
+    assert len([event for event in running_bridge.client.poll_events()["events"] if event["type"] == "ending"]) == 1
+    # A custom Start(label) must also clear old evidence before another menu
+    # restart, even if the host never observes a frame in that short new run.
+    context._main_menu = False
+    for callback in renpy.config.statement_callbacks:
+        callback("say")
+    context._main_menu = True
+    assert lifecycle() == {"phase": "main_menu", "ending": None}
+    for callback in renpy.config.label_callbacks:
+        callback("start", False)
+    assert lifecycle() == {"phase": "main_menu", "ending": None}
+
+
+def test_return_expression_exception_does_not_confirm_ending(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    context = types.SimpleNamespace(_main_menu=False, _menu=False)
+    monkeypatch.setattr(renpy, "context", lambda: context, raising=False)
+    monkeypatch.setattr(renpy, "context_nesting_level", lambda: 0, raising=False)
+    monkeypatch.setattr(renpy, "get_return_stack", lambda: [], raising=False)
+    monkeypatch.setattr(renpy, "get_filename_line", lambda: ("game/story.rpy", 42), raising=False)
+    for callback in renpy.config.statement_callbacks:
+        callback("return")
+    renpy.config.exception_handler("error", "bad return expression", None)
+    context._main_menu = True
+    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
+
+
+def test_init_return_does_not_confirm_ending(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    context = types.SimpleNamespace(_main_menu=False, _menu=False)
+    monkeypatch.setattr(renpy, "context", lambda: context, raising=False)
+    monkeypatch.setattr(renpy, "context_nesting_level", lambda: 0, raising=False)
+    monkeypatch.setattr(renpy, "get_return_stack", lambda: [], raising=False)
+    monkeypatch.setattr(renpy, "is_init_phase", lambda: True, raising=False)
+    for callback in renpy.config.statement_callbacks:
+        callback("return")
+    context._main_menu = True
+    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
+
+
+def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge):
+    """The speaker's name is substituted as Ren'Py would; the line is not.
+
+    Ren'Py 8.3+ substitutes ``what`` before it calls the character
+    callbacks, so substituting again would run the game's expressions twice.
+    """
+    renpy = running_bridge.renpy
+    renpy.store.hero = types.SimpleNamespace(name="[povname] (thinking)")
+    renpy.store._last_say_who = "hero"
+    renpy.substitute = lambda value: value.replace("[povname]", "Sam")
+    callback = renpy.config.all_character_callbacks[0]
+    callback("begin", what="Hello [povname].")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert says[-1]["who"] == "Sam (thinking)"
+    assert says[-1]["what"] == "Hello [povname]."
+
+
+def test_delivered_frame_clicks_and_guards(running_bridge):
+    import io
+    from PIL import Image
+    from renforge.observe import apply_screenshot
+
+    output = io.BytesIO()
+    Image.new('RGB', (100, 50)).save(output, format='PNG')
+    running_bridge.renpy.screenshot_to_bytes = lambda _size: output.getvalue()
+    running_bridge.renpy.config.screen_width = 1000
+    running_bridge.renpy.config.screen_height = 500
+    raw, _png = apply_screenshot(running_bridge.client.observe(screenshot=True))
+    frame = dict(raw['frame'], width=50, height=25, scaled=True)
+    result = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=frame)
+    assert result['ok'], result
+    assert (result['x'], result['y']) == (200, 200)
+    count = len(running_bridge.renpy._clicks)
+    for invalid in [dict(frame, session_id='wrong'), dict(frame, frame_id='0' * 64),
+                    dict(frame, width=0), dict(frame, logical_width=900),
+                    dict(frame, original_width=200), dict(frame, height=True)]:
+        refused = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=invalid)
+        assert refused['ok'] is False, refused
+    for x, y in [(50, 10), (-0.1, 10), (10, float('inf'))]:
+        refused = running_bridge.client.click_at(x, y, coordinate_space='screenshot', expected_frame_id=frame)
+        assert refused['ok'] is False, refused
+    assert len(running_bridge.renpy._clicks) == count
+
+
+def test_partial_occlusion_uses_a_proven_point_instead_of_the_center(running_bridge):
+    renpy = running_bridge.renpy
+    target = _FakeWidget('Partly visible')
+    upper = object()
+    renpy.display.focus.focus_list[:] = [_FakeFocus('', 10, 10, 100, 20, widget=target)]
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        focus_at_point=lambda x, y, _screen: (target if x < 45 else upper, None, None)))
+    element = running_bridge.client.list_ui_elements()[0]
+    assert element['covered'] is False
+    assert element['clickable'] is True
+    clicked = running_bridge.client.click_element(id=element['id'])
+    assert clicked['ok']
+    assert clicked['x'] < 45
+
+
+def test_one_pixel_custom_handler_is_a_key_listener_not_unclassified_input(running_bridge):
+    from renforge.interaction import classify
+    renpy = running_bridge.renpy
+
+    class KeyListener:
+        def event(self, ev, x, y, st):
+            raise AssertionError('inspection must not invoke custom input')
+
+    class ScreenDisplayable:
+        screen_name = ('say', None)
+        layer = 'screens'
+        modal = False
+        hiding = False
+        widgets = {}
+        scope = {}
+
+    listener = KeyListener()
+    screen = ScreenDisplayable()
+    screen.children = [listener]
+    _arm_stable_interaction(running_bridge, generation=10)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
+        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+        children=[(_completed_render(1, 1, [listener]), 0, 0, True, True)]))
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert snapshot['omitted']['unclassified'] is False
+    # Nothing to point at, so it is not listed either.
+    assert snapshot['input_candidates'] == []
+
+
+def test_custom_displayables_holding_renpy_actions_are_controls(running_bridge):
+    """A game displayable with a Ren'Py Action in ``action`` is a button; interface actions are chrome."""
+    from renforge.interaction import classify
+    renpy = running_bridge.renpy
+
+    class Action:
+        pass
+
+    namespace = {"Action": Action}
+    exec(compile("class ShowMenu(Action):\n    def __call__(self):\n        return None\n",
+                 "renpy/common/00action_menu.rpy", "exec"), namespace)
+    calls = []
+
+    class GameAction(Action):
+        def __call__(self):
+            calls.append("bed")
+
+    class GameButton:
+        def __init__(self, action):
+            self.action = action
+
+        def event(self, ev, x, y, st):
+            raise AssertionError('inspection must not invoke custom input')
+
+    class ScreenDisplayable:
+        screen_name = ('say', None)
+        layer = 'screens'
+        modal = False
+        hiding = False
+        widgets = {}
+        scope = {}
+
+    bed, save, clock = GameButton(GameAction()), GameButton(namespace["ShowMenu"]()), GameButton(None)
+    screen = ScreenDisplayable()
+    screen.children = [bed, save, clock]
+    renpy.ui = types.SimpleNamespace(Action=Action)
+    renpy.display.behavior.is_sensitive = lambda action: True
+    renpy.display.behavior.run = lambda action: action()
+    _arm_stable_interaction(running_bridge, generation=9)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
+        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+        children=[(_completed_render(60, 40, [bed]), 600, 300, True, True),
+                  (_completed_render(40, 40, [save]), 700, 500, True, True),
+                  (_completed_render(90, 40, [clock]), 10, 10, True, True)]))
+    try:
+        snapshot = classify(running_bridge.client.observe(screenshot=False))
+        assert [(control['bounds']['x'], control['enabled']) for control in snapshot['controls']] == [
+            (600, True), (10, False)]
+        assert snapshot['controls'][0]['semantic'] is True
+        assert [control['action'] for control in snapshot['chrome']] == ['ShowMenu']
+        assert snapshot['input_candidates'] == []
+        assert snapshot['omitted']['unclassified'] is False
+        assert running_bridge.client.click_element(id=snapshot['controls'][0]['id'])['ok']
+        assert calls == ['bed']
+    finally:
+        del renpy.ui
+
+
+def test_custom_displayables_keeping_actions_under_a_click_attribute_are_controls(running_bridge):
+    """A game's Interactable keeps a list of Actions in ``click_action``."""
+    from renforge.interaction import classify
+    renpy = running_bridge.renpy
+
+    class Action:
+        pass
+
+    calls = []
+
+    class Trigger(Action):
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self):
+            calls.append(self.name)
+
+    class Interactable:
+        def __init__(self, click_action, alt_action=None):
+            self.click_action = click_action
+            self.alt_action = alt_action
+
+        def event(self, ev, x, y, st):
+            raise AssertionError('inspection must not invoke custom input')
+
+    class Ambiguous:
+        def __init__(self):
+            self.click_action = Trigger("a")
+            self.on_click = Trigger("b")
+
+        def event(self, ev, x, y, st):
+            raise AssertionError('inspection must not invoke custom input')
+
+    class ScreenDisplayable:
+        screen_name = ('location_campus', None)
+        layer = 'screens'
+        modal = False
+        hiding = False
+        widgets = {}
+        scope = {}
+
+    hotspot = Interactable([Trigger("talk_red"), Trigger("campus_talk_red")])
+    unsure = Ambiguous()
+    screen = ScreenDisplayable()
+    screen.children = [hotspot, unsure]
+    renpy.ui = types.SimpleNamespace(Action=Action)
+    renpy.display.behavior.is_sensitive = lambda action: True
+    renpy.display.behavior.run = lambda action: [item() for item in (action if isinstance(action, list) else [action])] and None
+    _arm_stable_interaction(running_bridge, generation=9)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
+        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
+    renpy.config.screen_width, renpy.config.screen_height = 800, 600
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+        children=[(_completed_render(60, 40, [hotspot]), 600, 300, True, True),
+                  (_completed_render(60, 40, [unsure]), 100, 100, True, True)]))
+    try:
+        snapshot = classify(running_bridge.client.observe(screenshot=False))
+        assert [control['bounds']['x'] for control in snapshot['controls']] == [600]
+        # Two click attributes are ambiguous: still reported as unknown input.
+        assert len(snapshot['input_candidates']) == 1
+        assert running_bridge.client.click_element(id=snapshot['controls'][0]['id'])['ok']
+        assert calls == ["talk_red", "campus_talk_red"]
+    finally:
+        del renpy.ui
+
+
+def test_unfocused_menu_actions_are_sensitive_distinct_and_guarded(running_bridge):
+    from renforge.interaction import classify
+    renpy = running_bridge.renpy
+    calls = []
+
+    class Action:
+        def __init__(self, value, enabled=True):
+            self.value, self.enabled = value, enabled
+        def __call__(self):
+            calls.append(self.value)
+
+    class ScreenDisplayable:
+        screen_name = ('branch_picker', None)
+        layer = 'custom_layer'
+        modal = False
+        hiding = False
+        children = []
+        widgets = {}
+
+    first, second, disabled = Action(1), Action(2), Action(3, False)
+    screen = ScreenDisplayable()
+    screen.scope = {'items': [types.SimpleNamespace(caption='Repeat', action=first),
+        types.SimpleNamespace(caption='Repeat', action=second),
+        types.SimpleNamespace(caption='Disabled', action=disabled),
+        types.SimpleNamespace(caption='Caption', action=None)]}
+    _arm_stable_interaction(running_bridge, generation=9)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
+        scene_lists=types.SimpleNamespace(layers={'custom_layer': [types.SimpleNamespace(displayable=screen)]}))
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.behavior.is_sensitive = lambda action: action.enabled
+    renpy.display.behavior.run = lambda action: action()
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert len(snapshot['controls']) == 3
+    assert all(item['bounds'] is None for item in snapshot['controls'])
+    assert len(running_bridge.client.list_menu_choices()) == 3
+    assert running_bridge.client.select_choice(text='Repeat')['ok'] is False
+    assert running_bridge.client.select_choice(index=2)['error'] == 'disabled'
+    screen.scope['items'][1].action = Action(22)
+    stale = running_bridge.client.select_choice(index=1, interaction=9, observation_id=snapshot['observation_id'])
+    assert stale['error'] == 'stale'
+    assert calls == []
+    selected = running_bridge.client.select_choice(index=1)
+    assert selected['ok'] and selected['via'] == 'action'
+    assert calls == [22]
+    clicked = running_bridge.client.click_element(id='branch_picker/item/0')
+    assert clicked['ok'] and clicked['via'] == 'action'
+    assert calls == [22, 1]
+
+
+def test_nested_interaction_replies_before_the_handler_returns(running_bridge):
+    """ShowMenu outside the game menu runs a nested interaction inside the handler."""
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    release = threading.Event()
+
+    def handler(payload):
+        for callback in list(renpy.config.start_interact_callbacks):
+            callback()
+        release.wait(5)
+        return {"ok": True, "late": True}
+
+    globs["_RENFORGE_HANDLERS"]["rf_nested"] = handler
+    try:
+        reply = running_bridge.client.request("rf_nested", {})
+    finally:
+        release.set()
+        del globs["_RENFORGE_HANDLERS"]["rf_nested"]
+    assert reply["ok"] is True
+    assert reply["nested_interaction"] is True
+
+
+def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):
+    """A lingering hide transform keeps the screen drawn, but it takes no input."""
+    from renforge.interaction import classify
+    renpy = running_bridge.renpy
+
+    class ScreenDisplayable:
+        screen_name = ('choice', None)
+        layer = 'screens'
+        modal = False
+        hiding = False
+        widgets = {}
+
+    item = types.SimpleNamespace(caption="Team A", action=object())
+    screen = ScreenDisplayable()
+    screen.scope = {"items": [item]}
+    screen.children = []
+    screen.phase = 3
+    _arm_stable_interaction(running_bridge, generation=11)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
+        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
+    renpy.display.focus.focus_list[:] = []
+    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen]))
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert snapshot['controls'] == []
+    screen.phase = 2
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    assert [control['text'] for control in snapshot['controls']] == ['Team A']
+
+
+def test_an_action_list_that_takes_a_save_screenshot_is_menu_chrome(running_bridge):
+    globs = running_bridge.globs
+
+    class Action:
+        pass
+
+    namespace = {"Action": Action}
+    exec(compile("class FileTakeScreenshot(Action):\n    def __call__(self):\n        return None\n",
+                 "renpy/common/00action_file.rpy", "exec"), namespace)
+
+    class Show(Action):
+        def __call__(self):
+            return None
+
+    chrome = globs["_renforge_engine_chrome_action"]
+    assert chrome([namespace["FileTakeScreenshot"](), Show()]) is True
+    assert chrome([Show()]) is False
+
+
+def test_a_click_sound_does_not_make_a_menu_button_a_decision(running_bridge):
+    """Menu buttons that each run Play("sound", ...) before their real action."""
+    chrome = running_bridge.globs["_renforge_engine_chrome_action"]
+    namespace = {}
+    source = "".join("class %s(object):\n    screen = 'load'\n    def __call__(self):\n        return None\n" % name
+                     for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
+    exec(compile(source, "renpy/common/00action_audio.rpy", "exec"), namespace)
+    play, show_menu, open_url, jump = (namespace[name]() for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
+    assert chrome([play, show_menu]) is True
+    assert chrome([play, open_url]) is True
+    assert chrome([play, jump]) is False
+    assert chrome([play]) is False  # a sound button on its own is the game's
+    # A skip button that also shows its indicator screen.
+    source = "".join("class %s(object):\n    screen = 'x'\n    def __call__(self):\n        return None\n" % name
+                     for name in ("Skip", "Show"))
+    exec(compile(source, "renpy/common/00action_other.rpy", "exec"), namespace)
+    assert chrome([namespace["Show"](), namespace["Skip"]()]) is True
+    assert chrome([namespace["Show"]()]) is False  # showing a screen alone is gameplay
+    # Ren'Py runs nested action lists: action [Play(...)], OpenURL(...)
+    action_list = running_bridge.globs["_renforge_action_list"]
+    assert chrome(action_list(([play], open_url))) is True
+
+
+def test_observe_reports_whether_the_statement_was_seen(running_bridge):
+    renpy = running_bridge.renpy
+    seen = {"value": False}
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True, scene_lists=types.SimpleNamespace(layers={}),
+        seen_current=lambda ever: seen["value"] if ever is False else None))
+    renpy.display.interface.ongoing_transition = None
+    renpy.get_filename_line = lambda: ("game/script.rpy", 1)
+    renpy.config.overlay_screens = []
+    renpy.get_screen = lambda name: None
+    assert running_bridge.client.observe(screenshot=False)["seen"] is False
+    seen["value"] = True
+    assert running_bridge.client.observe(screenshot=False)["seen"] is True
+
+
+def test_a_short_pause_is_not_pending_forever_when_the_interaction_keeps_restarting(running_bridge, monkeypatch):
+    """A 1 s pause stops reading as pending once its delay passes, though each restart resets interact_time."""
+    renpy = running_bridge.renpy
+
+    class PauseBehavior:
+        delay = 1.0
+
+    clock = {"now": 100.0}
+    pause = PauseBehavior()
+    root = types.SimpleNamespace(render_of=[pause], children=[])
+    monkeypatch.setattr(renpy.display, "render", types.SimpleNamespace(screen_render=root), raising=False)
+    monkeypatch.setattr(renpy.display, "behavior", types.SimpleNamespace(PauseBehavior=PauseBehavior), raising=False)
+    monkeypatch.setattr(renpy.display, "core", types.SimpleNamespace(get_time=lambda: clock["now"]), raising=False)
+    interface = types.SimpleNamespace(interact_time=clock["now"])
+    monkeypatch.setattr(renpy.display, "interface", interface, raising=False)
+    pending = running_bridge.globs["_renforge_short_pause_pending"]
+    assert pending() is True
+    # Each restart moves interact_time up; the pause itself is the same.
+    for _ in range(5):
+        clock["now"] += 1.0
+        interface.interact_time = clock["now"] - 0.1
+    assert pending() is False
+
+
+def test_the_bridge_keeps_the_last_exception_for_the_error_screen(running_bridge):
+    import sys
+    renpy = running_bridge.renpy
+    bridge = sys.modules["_renforge_runtime"].bridge
+    renpy.config.exception_handler("While running game code:\nNameError: name 'x' is not defined\n", "full", "/g/traceback.txt")
+    assert bridge.last_exception == {"message": "NameError: name 'x' is not defined", "traceback_file": "/g/traceback.txt"}
+
+    # Scripts that do not parse: Ren'Py keeps why in renpy.parser.parse_errors.
+    renpy.parser = types.SimpleNamespace(parse_errors=["\nThe label start is defined twice, at File \"a.rpy\", line 2:\n"])
+    assert running_bridge.globs["_renforge_first_parse_error"]() == 'The label start is defined twice, at File "a.rpy", line 2:'
+
+
+def test_a_shown_screen_counts_as_kept_up_from_the_next_interaction(running_bridge):
+    import sys
+
+    class ScreenDisplayable:
+        def __init__(self, name, transient):
+            self.screen_name, self.transient, self.layer, self.modal = (name, None), transient, "screens", False
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    collect = running_bridge.globs["_renforge_collect_interaction"]
+    hud, say = ScreenDisplayable("phone_button", False), ScreenDisplayable("say", True)
+
+    def kept_up(*nodes):
+        inventory = {"nodes": [(node, "screens", None, None, ()) for node in nodes], "truncated": False}
+        return {screen["name"]: screen["kept_up"] for screen in collect(inventory)[0]}
+
+    bridge.observe_generation = 5
+    assert kept_up(hud, say) == {"phone_button": False, "say": False}  # shown with this line
+    bridge.observe_generation = 6
+    assert kept_up(hud, ScreenDisplayable("say", True)) == {"phone_button": True, "say": False}
+
+
+def test_screens_a_save_restores_count_as_kept_up(running_bridge, monkeypatch):
+    """Loading rebuilds screen objects; the HUD in the save was shown before it."""
+    import sys
+
+    class ScreenDisplayable:
+        def __init__(self, name, transient):
+            self.screen_name, self.transient, self.layer, self.modal = (name, None), transient, "screens", False
+
+    renpy = running_bridge.renpy
+    bridge = sys.modules["_renforge_runtime"].bridge
+    globs = running_bridge.globs
+    hud, say = ScreenDisplayable("character_menu_button", False), ScreenDisplayable("say", True)
+    entries = [types.SimpleNamespace(displayable=hud), types.SimpleNamespace(displayable=object())]
+    context = types.SimpleNamespace(scene_lists=types.SimpleNamespace(layers={"screens": entries}))
+    monkeypatch.setattr(renpy, "game", types.SimpleNamespace(context=lambda: context), raising=False)
+    bridge.observe_generation = 40
+    globs["_renforge_mark_restored_screens"]()
+    inventory = {"nodes": [(node, "screens", None, None, ()) for node in (hud, say)], "truncated": False}
+    screens = globs["_renforge_collect_interaction"](inventory)[0]
+    assert {s["name"]: s["kept_up"] for s in screens} == {"character_menu_button": True, "say": False}
+
+    # A restored screen Ren'Py rebuilds before the first interaction (a game's
+    # quick menu, after changing language on load) still counts by name.
+    bridge.screen_first_seen = {}
+    bridge.restored_screens = (40, {("character_menu_button", "screens")})
+    rebuilt = ScreenDisplayable("character_menu_button", False)
+    inventory = {"nodes": [(rebuilt, "screens", None, None, ())], "truncated": False}
+    assert globs["_renforge_collect_interaction"](inventory)[0][0]["kept_up"] is True
+
+    # A game that assigns its own after_load list during init gets the
+    # hook back at the next interaction.
+    renpy.config.after_load_callbacks = ["game's own"]
+    renpy.config.start_interact_callbacks[0]()
+    assert renpy.config.after_load_callbacks[-1].__name__ == "_renforge_mark_restored_screens"
+
+
+def test_a_button_that_does_nothing_on_click_is_inert(running_bridge):
+    """A tutorial shows decorative image buttons with action NullAction()."""
+    inert = running_bridge.globs["_renforge_inert_action"]
+    namespace = {}
+    source = "".join("class %s(object):\n    def __call__(self):\n        return None\n" % name
+                     for name in ("NullAction", "Play", "SelectedIf", "Jump"))
+    exec(compile(source, "renpy/common/00action_other.rpy", "exec"), namespace)
+    null, play, selected, jump = (namespace[name]() for name in ("NullAction", "Play", "SelectedIf", "Jump"))
+    assert inert([null]) is True
+    assert inert([null, play, selected]) is True
+    assert inert([null, jump]) is False
+    assert inert([]) is False  # no action at all is reported as disabled instead
+    # A game class that merely shares the name is the game's own action.
+    game = {}
+    exec(compile("class NullAction(object):\n    def __call__(self):\n        return 1\n", "game/x.rpy", "exec"), game)
+    assert inert([game["NullAction"]()]) is False
+
+
+def test_a_screens_key_binding_names_its_action(running_bridge):
+    """`key "K_SPACE" action Return()` is how a screen says "Press SPACE to continue"."""
+    globs = running_bridge.globs
+    Keymap = getattr(running_bridge.renpy.display.behavior, "Keymap", None)
+    if Keymap is None:
+        Keymap = type("Keymap", (), {})
+        running_bridge.renpy.display.behavior.Keymap = Keymap
+    namespace = {}
+    exec(compile("class Return(object):\n    def __call__(self):\n        return True\n"
+                 "class Rollback(object):\n    def __call__(self):\n        return None\n",
+                 "renpy/common/00action_other.rpy", "exec"), namespace)
+    keymap = Keymap()
+    keymap.keymap = {"K_SPACE": namespace["Return"](), "rollback": namespace["Rollback"](),
+                     "shift_K_c": namespace["Return"](), "mousedown_1": namespace["Return"](),
+                     "d": namespace["Return"](), "keydown_K_e": namespace["Return"](),
+                     "keyup_K_f": namespace["Return"](), "K_F5": namespace["Return"]()}
+    screen = types.SimpleNamespace()
+    found = globs["_renforge_key_bindings"]({"nodes": [(keymap, "screens", "intro_prefs", screen, ())]})
+    # Interface actions (Rollback) and mouse bindings are left out.
+    assert [item["binding"] for item in found] == [
+        "K_SPACE", "shift_K_c", "d", "keydown_K_e", "keyup_K_f", "K_F5"]
+    assert all(isinstance(item["action"], str) and "act" not in item for item in found)
+    assert all(item["screen"] == "intro_prefs" for item in found)

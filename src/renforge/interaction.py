@@ -1,16 +1,40 @@
 """Pure gameplay contract shared by the host and the injected Ren'Py bridge.
 
 Only standard-library imports belong here. The launcher embeds this source in
-an ordinary Python module, outside Ren'Py store/rollback, so control ids, roles
-and operations have exactly one implementation on both sides.
+an ordinary Python module, outside Ren'Py store/rollback, so control ids, roles,
+operations, observation classification and its guards have exactly one
+implementation on both sides.
 """
 from __future__ import annotations
 
+import math
 from collections.abc import Mapping
 from typing import Any
 
-# Longest text the bridge keeps for one scene node or label.
+# Most readout records one observation keeps.
+READOUT_LIMIT = 64
+# Longest text the bridge keeps for one scene node, label or readout record.
 READOUT_TEXT_LIMIT = 400
+
+
+def validate_frame(frame: Mapping[str, Any], *, session_id: Any,
+                   logical_size: tuple[Any, Any], source_size: tuple[Any, Any]) -> str | None:
+    """Validate a delivered-image descriptor before posting coordinate input."""
+    for key in ("width", "height", "original_width", "original_height", "logical_width", "logical_height"):
+        value = frame.get(key)
+        if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+            return "invalid frame dimensions"
+    if not isinstance(frame.get("frame_id"), str) or not frame["frame_id"]:
+        return "invalid frame identity"
+    if not session_id or frame.get("session_id") != session_id:
+        return "frame session guard failed"
+    if (frame["logical_width"], frame["logical_height"]) != logical_size:
+        return "frame logical dimensions guard failed"
+    if (frame["original_width"], frame["original_height"]) != source_size:
+        return "frame capture dimensions guard failed"
+    return None
+
+
 
 _BUTTON_ROLES = {"button", "imagebutton", "textbutton", "hotspot", "imagemap"}
 _BAR_ROLES = {"bar", "slider"}
@@ -161,6 +185,187 @@ def assign_control_ids(elements: list[Mapping[str, Any]]) -> list[dict[str, Any]
     return assigned
 
 
+# Ren'Py's standard game-menu screens: their interface buttons stay chrome.
+_GAME_MENU_SCREENS = frozenset({"game_menu", "save", "load", "preferences", "history", "help", "about",
+                                "main_menu", "navigation", "confirm", "yesno_prompt"})
+
+
+def _is_chrome(screen: str | None) -> bool:
+    """True for the game's interface screens: ``quick_menu`` and injected ``_renforge_`` ones."""
+    if not screen:
+        return False
+    return screen == "quick_menu" or screen.startswith("_renforge_")
+
+
+def normalize_say_dismiss(value: Any) -> str | None:
+    """Return ``dismiss``, else ``dismiss_hard_pause``, when the interaction listens for it, else None."""
+    names: list[str] = []
+    if isinstance(value, str):
+        names = [value]
+    elif isinstance(value, (list, tuple, set)):
+        names = [item for item in value if isinstance(item, str)]
+    found = set(names)
+    if "dismiss" in found:
+        return "dismiss"
+    if "dismiss_hard_pause" in found:
+        return "dismiss_hard_pause"
+    return None
+
+
+def _bool(value: Any, default: bool) -> bool:
+    """Return ``value`` when it is a bool, else ``default``."""
+    if isinstance(value, bool):
+        return value
+    return default
+
+
+def is_real_number(value: Any) -> bool:
+    """True for a finite int or float that is not a bool.
+
+    The one number check the host and the injected bridge share (a
+    control's adjustment values). An int of any size passes; a caller that
+    turns it into a float checks the size.
+    """
+    return not isinstance(value, bool) and (isinstance(value, int) or isinstance(value, float) and math.isfinite(value))
+
+
+def _public_axis(value: Any) -> dict[str, Any] | None:
+    """Keep an adjustment axis's finite ``value``/``range``/``step``/``page``; None when it has none."""
+    if not isinstance(value, Mapping):
+        return None
+    axis = {
+        key: value.get(key) if is_real_number(value.get(key)) else None
+        for key in ("value", "range", "step", "page")
+    }
+    if all(item is None for item in axis.values()):
+        return None
+    return axis
+
+
+def _public_adjustment(value: Any) -> dict[str, Any] | None:
+    """Public form of a bar's adjustment, or a viewport's ``x``/``y`` axes; None when empty."""
+    if not isinstance(value, Mapping):
+        return None
+    if any(key in value for key in ("value", "range", "step", "page")):
+        return _public_axis(value)
+    axes = {}
+    for name in ("x", "y"):
+        axis = _public_axis(value.get(name))
+        if axis is not None:
+            axes[name] = axis
+    return axes or None
+
+
+def _public_control(control: Mapping[str, Any]) -> dict[str, Any]:
+    """Project one raw bridge control onto the public observation fields, with typed defaults."""
+    enabled = _bool(control.get("enabled"), True)
+    covered = None if "covered" in control and control["covered"] is None else _bool(control.get("covered"), False)
+    clickable = control.get("clickable")
+    if not isinstance(clickable, bool):
+        clickable = enabled and not covered
+    bounds = control.get("bounds") if isinstance(control.get("bounds"), dict) else None
+    action = control.get("action") if isinstance(control.get("action"), str) else None
+    text = control.get("text") if isinstance(control.get("text"), str) else None
+    image = control.get("image") if isinstance(control.get("image"), str) else None
+    alternate = control.get("alternate") if isinstance(control.get("alternate"), str) else None
+    hovered = control.get("hovered") if isinstance(control.get("hovered"), str) else None
+    tooltip = control.get("tooltip") if isinstance(control.get("tooltip"), str) else None
+    selected = control.get("selected") if isinstance(control.get("selected"), bool) else None
+    return {
+        "id": control.get("id"),
+        "role": control.get("role"),
+        "text": text or None,
+        "screen": control.get("screen"),
+        "action": action,
+        "image": image or None,
+        # The game's own tooltip, often the only words an image button has.
+        "tooltip": tooltip or None,
+        "alternate": alternate or None,
+        "hovered": hovered or None,
+        "selected": selected,
+        "adjustment": _public_adjustment(control.get("adjustment")),
+        # An input field's current text.
+        "value": control.get("value") if isinstance(control.get("value"), str) else None,
+        "draggable": control.get("draggable"),
+        "droppable": control.get("droppable"),
+        # Only scrolls what the screen shows (a viewport or its scrollbar).
+        "scroll": control.get("scroll") is True,
+        # Runs only NullAction or sound/state actions: a click changes nothing.
+        "inert": control.get("inert") is True,
+        "operations": list(control.get("operations") or []),
+        "enabled": enabled,
+        "clickable": clickable,
+        "covered": covered,
+        "bounds": bounds,
+        "visible": control.get("visible"),
+        "bounds_reason": control.get("bounds_reason"),
+        "coverage_reason": control.get("coverage_reason"),
+        "click_point": control.get("click_point"),
+        "semantic": bool(control.get("semantic")),
+        "occurrences": control.get("occurrences") or [],
+        "layer": control.get("layer"),
+        "synthetic": bool(control.get("synthetic")),
+        "source": control.get("source") if isinstance(control.get("source"), str) else None,
+    }
+
+
+def _is_decision(control: Mapping[str, Any]) -> bool:
+    """True when a control can move the game on: enabled, operable, not inert or scroll-only, reachable."""
+    if not control.get("enabled", True):
+        return False
+    if not control.get("operations"):
+        # Nothing can be done with it (a bar that only shows a value).
+        return False
+    if control.get("inert"):
+        # A click does nothing (NullAction, a click sound), so a pause
+        # showing such buttons is still clicked past.
+        return False
+    if control.get("scroll"):
+        # Scrolling never ends an interaction, so a chat log or task list
+        # beside a line of dialogue does not stop the line.
+        return False
+    if control.get("covered"):
+        return False
+    if control.get("clickable") is False:
+        return False
+    bounds = control.get("bounds")
+    if isinstance(bounds, dict):
+        width = bounds.get("width")
+        height = bounds.get("height")
+        if isinstance(width, int) and not isinstance(width, bool) and width <= 0:
+            return False
+        if isinstance(height, int) and not isinstance(height, bool) and height <= 0:
+            return False
+    return True
+
+
+def _screens(raw: Mapping[str, Any], overlay_screens: set[str]) -> list[dict[str, Any]]:
+    """The shown screens, one per name and layer, with ``modal``, ``overlay`` and ``kept_up`` flags."""
+    screens = []
+    seen: set[tuple[str, str | None]] = set()
+    for item in raw.get("screens") or []:
+        if not isinstance(item, Mapping):
+            continue
+        name = _screen_name(item.get("name"))
+        if not name:
+            continue
+        layer = item.get("layer") if isinstance(item.get("layer"), str) else None
+        key = (name, layer)
+        if key in seen:
+            continue
+        seen.add(key)
+        screens.append(
+            {
+                "name": name,
+                "layer": layer,
+                "modal": item.get("modal") is True,
+                "overlay": name in overlay_screens or name.startswith("_renforge_"),
+                "kept_up": item.get("kept_up") is True,
+            }
+        )
+    return screens
+
+
 def strip_text_tags(value: str) -> str:
     """Remove Ren'Py say tags, leaving the words the player would read.
 
@@ -222,3 +427,214 @@ def strip_text_tags(value: str) -> str:
     return "".join(out).strip()
 
 
+def _dialogue(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The say window's ``who`` and ``what`` with text tags removed; None when neither is set."""
+    dialogue = raw.get("dialogue")
+    if not isinstance(dialogue, Mapping):
+        return None
+    who = dialogue.get("who") if isinstance(dialogue.get("who"), str) else None
+    if isinstance(who, str):
+        who = strip_text_tags(who).strip() or None
+    what = dialogue.get("what") if isinstance(dialogue.get("what"), str) else None
+    if isinstance(what, str):
+        what = strip_text_tags(what) or None
+    if who is None and what is None:
+        return None
+    return {"who": who, "what": what}
+
+
+def _readout(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Other text on screen, tags removed, each entry and the list bounded, with valid int bounds kept."""
+    records: list[dict[str, Any]] = []
+    for item in raw.get("readout") or []:
+        if len(records) >= READOUT_LIMIT:
+            break
+        if not isinstance(item, Mapping):
+            continue
+        text = item.get("text")
+        if not isinstance(text, str):
+            continue
+        text = strip_text_tags(text)
+        if not text:
+            continue
+        if len(text) > READOUT_TEXT_LIMIT:
+            text = text[: READOUT_TEXT_LIMIT - 3] + "..."
+        screen = item.get("screen") if isinstance(item.get("screen"), str) and item.get("screen") else None
+        record: dict[str, Any] = {"screen": screen, "text": text}
+        bounds = item.get("bounds")
+        if isinstance(bounds, Mapping):
+            cleaned: dict[str, int] = {}
+            valid = True
+            for key in ("x", "y", "width", "height"):
+                value = bounds.get(key)
+                if isinstance(value, bool) or not isinstance(value, int):
+                    valid = False
+                    break
+                cleaned[key] = value
+            if valid:
+                record["bounds"] = cleaned
+        records.append(record)
+    return records
+
+
+def _without_dialogue(readout: list[dict[str, Any]], dialogue: Mapping[str, Any] | None) -> list[dict[str, Any]]:
+    """Drop readout that only repeats the say window's name and line; ``dialogue`` has them."""
+    if not dialogue:
+        return readout
+    said = {dialogue.get("who"), dialogue.get("what")} - {None}
+    return [record for record in readout if record.get("text") not in said]
+
+
+def _statement(raw: Mapping[str, Any]) -> dict[str, Any] | None:
+    """The running statement's ``file`` and ``line``; None when neither is known."""
+    statement = raw.get("statement")
+    if not isinstance(statement, Mapping):
+        return None
+    file_name = statement.get("file") if isinstance(statement.get("file"), str) else None
+    line = statement.get("line")
+    if isinstance(line, bool) or not isinstance(line, int):
+        line = None
+    if file_name is None and line is None:
+        return None
+    return {"file": file_name, "line": line}
+
+
+def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
+    """Turn the bridge's observe records into the snapshot ``renforge_observe`` returns."""
+    overlay_screens = {
+        name
+        for name in (raw.get("overlay_screens") or [])
+        if isinstance(name, str) and name
+    }
+    screens = _screens(raw, overlay_screens)
+    elements = [item for item in (raw.get("elements") or []) if isinstance(item, Mapping)]
+    controls = []
+    chrome = []
+    for item in assign_control_ids(elements):
+        control = _public_control(item)
+        # Screen-name chrome, or controls whose actions are only Ren'Py interface
+        # actions (menus, skip, rollback, saves), never story decisions.
+        if _is_chrome(control.get("screen")) or item.get("chrome") is True:
+            chrome.append(control)
+        else:
+            controls.append(control)
+
+    say_dismiss = normalize_say_dismiss(raw.get("say_dismiss"))
+    modal = any(screen["modal"] for screen in screens)
+    decisions = [control for control in controls if _is_decision(control)]
+    if not decisions and say_dismiss is None:
+        # Nothing else moves the game on, so interface actions on this
+        # interaction's own screen are its choices: a splash disclaimer whose
+        # buttons are MainMenu() and Quit(). A HUD kept
+        # up, the quick menu, and Ren'Py's game menu keep them as chrome.
+        own = {screen["name"] for screen in screens if not screen["kept_up"]}
+        promoted = [control for control in chrome
+                    if control.get("screen") in own and not _is_chrome(control.get("screen"))
+                    and control.get("screen") not in _GAME_MENU_SCREENS]
+        if any(_is_decision(control) for control in promoted):
+            controls.extend(promoted)
+            chrome = [control for control in chrome if control not in promoted]
+            decisions = [control for control in controls if _is_decision(control)]
+    dialogue = _dialogue(raw)
+    first_pause = dialogue is None and raw.get("seen") is False
+    if say_dismiss == "dismiss" and not modal and (dialogue is not None or first_pause):
+        # Ren'Py ends this line on a plain click. Buttons on screens kept up
+        # from earlier lines (a phone or codex HUD) are not what this line
+        # waits for, so they stay controls rather than a choice. Screens that
+        # belong to this moment (shown with the line, or the interaction's
+        # own) still stop it. A pause with no line is clicked past the same
+        # way the first time (a title card during a cutscene); one already
+        # passed is a hub the game keeps coming back to, so it is a choice.
+        kept_up = {screen["name"] for screen in screens if screen["kept_up"]}
+        decisions = [control for control in decisions if control.get("screen") not in kept_up]
+    omitted = raw.get("omitted") if isinstance(raw.get("omitted"), Mapping) else {}
+    if modal or decisions:
+        forward = "choose"
+    elif omitted.get("unclassified") or omitted.get("focus_truncated"):
+        forward = "none"
+    elif say_dismiss == "dismiss_hard_pause":
+        forward = "wait"
+    elif say_dismiss == "dismiss":
+        forward = "dismiss"
+    else:
+        forward = "none"
+
+    stable = raw.get("stable") is True
+    reason = raw.get("unstable_reason")
+    if reason not in {"transition", "not_ready", "pause"}:
+        reason = None
+    if stable:
+        reason = None
+    elif reason is None:
+        reason = "not_ready"
+
+    label = raw.get("label") if isinstance(raw.get("label"), str) else None
+    frame_hash = raw.get("frame_hash") if isinstance(raw.get("frame_hash"), str) else None
+    lifecycle = raw.get("lifecycle")
+    lifecycle = lifecycle if isinstance(lifecycle, Mapping) else {}
+    phase = lifecycle.get("phase")
+    if phase not in {"unknown", "playing", "main_menu", "ended"}:
+        phase = "unknown"
+    ending = lifecycle.get("ending")
+    ending = dict(ending) if phase == "ended" and isinstance(ending, Mapping) and ending.get("reason") == "script_return" else None
+    if phase == "ended" and ending is None:
+        phase = "main_menu"
+    return {
+        "session_id": raw.get("session_id"),
+        "observation_id": raw.get("observation_id"),
+        "interaction": _int_or_none(raw.get("interaction")),
+        "stable": stable,
+        "unstable_reason": reason,
+        "statement": _statement(raw),
+        "label": label,
+        # True when this statement already finished once since launch.
+        "seen": raw.get("seen") if isinstance(raw.get("seen"), bool) else None,
+        "lifecycle": {"phase": phase, "ending": ending},
+        "dialogue": dialogue,
+        "text_revealing": raw.get("text_revealing"),
+        # Set while Ren'Py's exception screen is up: {"message", "traceback_file"}.
+        "game_error": dict(raw["game_error"]) if isinstance(raw.get("game_error"), Mapping) else None,
+        "screens": screens,
+        "say_dismiss": say_dismiss,
+        "forward": forward,
+        "controls": controls,
+        "chrome": chrome,
+        "readout": _without_dialogue(_readout(raw), dialogue),
+        "input_candidates": list(raw.get("input_candidates") or []),
+        # Key bindings of the screens shown: a screen may continue only on a
+        # key ("Press SPACE to continue").
+        "keys": [dict(item) for item in raw.get("keys") or () if isinstance(item, Mapping)],
+        "frame_hash": frame_hash or None,
+        "frame_id": raw.get("frame_id"),
+        "frame": raw.get("frame"),
+        "screenshot": raw.get("screenshot"),
+        "omitted": {
+            "focus_truncated": bool(omitted.get("focus_truncated")),
+            "unclassified": bool(omitted.get("unclassified")),
+            "readout_truncated": bool(omitted.get("readout_truncated")),
+        },
+    }
+
+
+def guard_identity(snapshot: Mapping[str, Any], interaction: Any, *,
+                   session_id: str | None = None, observation_id: str | None = None,
+                   allow_pause: bool = False) -> str | None:
+    """Return ``"stale"`` or ``"unstable"``, or None when the token still names this frame.
+
+    A given ``session_id`` or ``observation_id`` must match; ``observation_id``
+    alone (``interaction`` None) is enough, since it covers the interaction.
+    The frame must be stable; ``allow_pause`` also accepts a frame that is
+    unstable only because a short pause is pending.
+    """
+    if session_id is not None and snapshot.get("session_id") != session_id:
+        return "stale"
+    if observation_id is not None and snapshot.get("observation_id") != observation_id:
+        return "stale"
+    pausing = allow_pause and snapshot.get("unstable_reason") == "pause"
+    if snapshot.get("stable") is not True and not pausing:
+        return "unstable"
+    if interaction is None and observation_id is not None:
+        return None
+    if _int_or_none(interaction) is None or snapshot.get("interaction") != interaction:
+        return "stale"
+    return None

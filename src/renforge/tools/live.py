@@ -23,7 +23,9 @@ from pathlib import Path
 from typing import Any, Callable
 
 from ..autopilot import autopilot as _autopilot
-from ..bridge.client import BridgeClient, BridgeError, poll_command
+from ..interaction import classify
+from ..observe import apply_screenshot
+from ..bridge.client import BridgeClient, BridgeError, BridgeNotRunningError, poll_command
 from ..bridge.launcher import (
     BridgeSession,
     launch_with_bridge,
@@ -569,8 +571,11 @@ def _client(project_path: str | Path) -> BridgeClient:
 
 
 def _with_client(project_path: str | Path, fn: Callable[[BridgeClient], dict]) -> dict:
+    """Run ``fn`` with the project's bridge client; a missing or starting game is an ``ok: false`` reply with its code."""
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -1358,6 +1363,42 @@ def advance(project_path: str) -> dict:
     return _with_client(project_path, lambda c: c.advance())
 
 
+# A screenshot that does not decode; PIL raises OSError for a corrupt image.
+_INVALID_SCREENSHOT = (ValueError, TypeError, OSError)
+
+
+def _observation_from_reply(reply: dict) -> dict:
+    """Classify a bridge ``observe`` reply; a delivered PNG is bounded and kept in ``_png``."""
+    if not isinstance(reply, dict):
+        return {"ok": False, "error": "observe reply must be an object"}
+    if reply.get("ok") is False or reply.get("error"):
+        result = dict(reply)
+        result["ok"] = False
+        return result
+    try:
+        raw, png = apply_screenshot(reply)
+    except _INVALID_SCREENSHOT as exc:
+        return {"ok": False, "error": f"invalid screenshot: {exc}"}
+    snapshot = classify(raw)
+    snapshot["ok"] = True
+    if png is not None:
+        snapshot["_png"] = png
+    return snapshot
+
+
+def observe(project_path: str, *, screenshot: bool = True, deadline: float | None = None) -> dict:
+    """Read one interaction snapshot. ``stable`` false is still returned.
+
+    ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    """
+
+    def _handler(client: BridgeClient) -> dict:
+        reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
+        return _observation_from_reply(reply if isinstance(reply, dict) else {})
+
+    return _with_client(project_path, _handler)
+
+
 def _next_cursor(project_path: str) -> int:
     try:
         reply = _client(project_path).poll_events(0)
@@ -1688,8 +1729,33 @@ def list_choices(project_path: str) -> dict:
         "ok": True, "choices": client.list_menu_choices()})
 
 
-def select_choice(project_path: str, text: str | None = None, index: int | None = None) -> dict:
-    return _with_client(project_path, lambda c: c.select_choice(text=text, index=index))
+def _classified_observation(reply: Any) -> Any:
+    """``reply`` with a bridge observation it carries classified, as renforge_observe returns it.
+
+    A refused click or choice carries the bridge's raw records of the
+    current interaction; agents read them in the observation's shape.
+    """
+    if isinstance(reply, dict) and isinstance(reply.get("observation"), dict):
+        reply = dict(reply)
+        reply["observation"] = _observation_from_reply(reply["observation"])
+        reply["observation"].pop("_png", None)
+    return reply
+
+
+def select_choice(project_path: str, text: str | None = None, index: int | None = None,
+                  *, interaction: int | None = None, session_id: str | None = None,
+                  observation_id: str | None = None) -> dict:
+    """Select one choice of the current menu by its ``text`` or listed ``index``.
+
+    ``interaction``, ``session_id`` and ``observation_id`` (from an
+    observation) make the selection refuse with ``stale`` when the game has
+    moved on since. A caption that more than one control shares needs its
+    ``index``. A refusal comes back as ``ok`` false with the bridge's reason.
+    """
+    guards = {key: value for key, value in dict(interaction=interaction, session_id=session_id,
+              observation_id=observation_id).items() if value is not None}
+    return _with_client(project_path, lambda c: _classified_observation(
+        c.select_choice(text=text, index=index, **guards)))
 
 
 def list_ui_elements(
@@ -1740,7 +1806,9 @@ def click_element(
     wait_for_effect: bool = False,
     effect_timeout: float = 5.0,
 ) -> dict:
-    """Click a visible control by semantic text or an ID from list_ui_elements.
+    """Click a visible control by semantic text or an ID from list_ui_elements or observe.
+
+    A refusal for an unsettled frame carries the current ``observation``.
 
     When ``wait_for_effect`` is true, poll business events correlated to this
     click (e.g. ``quick_save.completed``) for up to ``effect_timeout`` seconds.
@@ -1791,7 +1859,7 @@ def click_element(
 
     return _with_client(
         project_path,
-        _handler,
+        lambda client: _classified_observation(_handler(client)),
     )
 
 
@@ -2136,10 +2204,14 @@ def click_at(
     expected_screenshot: str | dict[str, Any] | None = None,
     expected_state: dict[str, Any] | None = None,
     expected_screenshot_hash: str | None = None,
-    expected_frame_id: str | None = None,
+    expected_frame_id: str | dict[str, Any] | None = None,
     coordinate_space: str = "logical",
 ) -> dict:
-    """Click screen coordinates with optional screenshot/state guards."""
+    """Click screen coordinates with optional screenshot/state guards.
+
+    ``expected_frame_id`` may be an observation's ``frame`` descriptor; see
+    :meth:`BridgeClient.click_at`.
+    """
     def _handler(client: BridgeClient) -> dict:
         kwargs: dict[str, Any] = {}
         if expected_screenshot is not None:
@@ -2384,6 +2456,8 @@ def wait_until(
 
     try:
         client = _client(project_path)
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
     except Exception as exc:
@@ -3175,6 +3249,7 @@ __all__ = [
     "game_state",
     "inspect_screen",
     "advance",
+    "observe",
     "control",
     "send_input",
     "saves",
