@@ -56,6 +56,29 @@ def test_injected_scripts_read_no_name_a_game_can_shadow():
                     assert name not in reads
 
 
+def test_the_bridge_reads_no_global_it_does_not_define():
+    """A missing helper would fail only when a game reaches the code that calls it."""
+    import ast
+    import builtins
+
+    for _line, body in _blocks(bridge_payload().decode("utf-8")):
+        tree = ast.parse(body)
+        defined = {"renpy", "__builtins__"}
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+                defined.add(node.id)
+            elif isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+                defined.add(node.name)
+            elif isinstance(node, ast.alias):
+                defined.add(node.asname or node.name.split(".", 1)[0])
+        reads = _global_reads(compile(body, "block", "exec"))
+        # guard.py binds each builtin it rewrites as `_rfb_<name>` on the builtins module.
+        unknown = {name for name in reads - defined
+                   if not hasattr(builtins, name)
+                   and not (name.startswith("_rfb_") and hasattr(builtins, name[len("_rfb_"):]))}
+        assert unknown == set()
+
+
 def test_renpy_own_store_names_are_left_to_the_store():
     """Ren'Py's minstore rebinds these; its eval returns revertable lists the bridge serialises."""
     for name in ("list", "dict", "set", "object", "range", "sorted", "eval", "str", "open", "print", "input"):
