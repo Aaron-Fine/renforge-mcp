@@ -6,7 +6,7 @@
 src/renforge/
   cli.py            # argparse entrypoint (inspect / serve / ui)
   server.py         # MCP app bootstrap + FastMCP/fallback; delegates tool registration
-  tool_definitions.py # canonical 54-tool public contract (names, schemas, annotations)
+  tool_definitions.py # canonical 57-tool public contract (names, schemas, annotations)
   tool_schema.py    # shared JSON Schema fragments used by the contract catalog
   tool_registration/
     registry.py     # backend-aware ToolRegistrar; clones wrappers before annotating
@@ -18,7 +18,9 @@ src/renforge/
     inspection.py   # screenshots, scene tree, measure
     scenarios.py    # run_scenario, autopilot
     content_build.py # assets, translations, builds, docs
-  interaction.py    # control ids, roles and operations shared with the injected bridge
+  interaction.py    # control ids, operations and observation classifier shared with the injected bridge
+  observe.py        # host decoding of delivered screenshots
+  compact.py        # compact public form of an observation
   bridge/           # in-game .rpy bridge, launcher, and client
   tools/
     live.py         # running-game control (launch, eval, screenshot, ...)
@@ -174,8 +176,9 @@ permissive (`RENFORGE_POLICY=off`). See [POLICY.md](POLICY.md).
 
 ## Shared control contract and discovery
 
-`interaction.py` owns control IDs, role normalization, and widget operation
-projection. It uses only the standard library and supports the Python runtime
+`interaction.py` owns control IDs, role normalization, widget operation
+projection, dialogue/readout cleanup, observation classification, the
+observation guards, and frame-descriptor validation. It uses only the standard library and supports the Python runtime
 embedded in Ren'Py 8.0 onward. The host imports it normally.
 `bridge_payload()` embeds its exact source into the one owned bridge artifact
 and executes it in an ordinary module outside Ren'Py store/rollback. No
@@ -192,8 +195,33 @@ records: it clicks through Ren'Py's own focus at the point, or, for a game
 displayable that decides hover while rendering, holds the pointer at that
 coordinate and clicks it shortly after. The collector assigns widget facts and IDs
 once, using named widgets from actual owning screen instances rather than
-another lookup by screen name. Menu actions are associated by identity;
-captions provide displayed text rather than matching keys.
+another lookup by screen name. Menu actions are associated by identity and
+invoked in their owning screen context; captions provide displayed text rather
+than matching keys.
+
+`renforge_observe` reads the same records. The bridge returns raw records
+(controls, screens, dialogue, readout, key bindings, stability, lifecycle) and
+the host classifies them with `interaction.classify`, then `compact.py` drops
+defaults and repeats. Snapshots expose the launch `session_id`, the interaction
+generation, and an `observation_id` fingerprint of the actionable inventory,
+including concrete widget identity. `select_choice` and `click_element` reuse
+the observation: a semantic control runs its action in its screen once the
+interaction is stable, so clipped menu entries are selectable; callers that
+pass the identities are refused on a stale session or a rebuilt screen.
+
+Lifecycle classification reads engine main-menu context flags. A statement
+callback records root script returns only outside menus, replays, and init,
+with an empty return stack. Arrival at the engine menu confirms and latches the
+ending on the non-rollback bridge object and exposes its return location;
+start, load, warp, or replay clears it. The say callback records each line,
+repeats included, with its speaker's display name.
+
+Gameplay PNGs are bounded to 384 KiB by `util/images.py`, and `observe.py`
+decodes them. `frame_hash` hashes the exact delivered PNG; the `frame`
+descriptor's `frame_id` identifies the original engine capture and carries the
+session and pixel/logical dimensions. `click_at` validates that descriptor and
+converts delivered pixels directly to logical coordinates; no mutable
+last-screenshot cache or Pillow dependency is introduced in the SDK.
 
 A bounded walk of the completed Render graph joins `render_of` identities to
 logical geometry, composing reverse transforms, offsets, and clipping. Repeated
