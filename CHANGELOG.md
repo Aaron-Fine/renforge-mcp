@@ -7,7 +7,44 @@ versioning.
 
 ### Added
 
+- `renforge_list_ui_elements` also lists controls outside Ren'Py's focus list:
+  inputs, bars, viewports, drags, buttons a modal screen hides, a game's own
+  displayables that hold Ren'Py actions, `key "mousedown_1"` bindings, and menu
+  entries clipped out of view (`semantic: true`, `bounds: null` with a
+  `bounds_reason`). Each element gains `control_id` (a canonical
+  `screen/...` id that the UI-element tools also accept), `operations`,
+  `source` (`file:line`), `occurrences`, and `click_point` when a click point is
+  proven. Existing element ids keep their form.
+- `renforge_scene_tree` reports `input_candidates`: custom displayables that
+  handle input themselves, with no inferred action.
+
 ### Changed
+
+- The UI tools share one control collector built from Ren'Py's own render and
+  focus data. Bounds come from the completed frame, with transforms and
+  clipping; `covered` and `clickable` follow the engine's own hit test,
+  including modal screens and focus-masked buttons (a masked button's bounds
+  are the region a click reaches).
+- `renforge_hit_test` names what the engine's hit test reaches: `topmost` is
+  null when the point hits nothing, and null with `unlisted_receiver: true`
+  when the engine hit a widget the control list does not hold.
+- `renforge_hover_element` moves to the point a click would use, and refuses a
+  control other controls cover with `UI element has no eligible click` (or
+  `UI element has no pointer target`).
+- `renforge_get_ui_element_bounds` reports `painted_bounds_source:
+  "completed-render-alpha"` (was `rendered-alpha`).
+- `renforge_list_choices` lists the entries of the active Ren'Py menu on any
+  screen and layer, clipped ones included, rather than controls on a screen
+  named `choice`. Duplicate captions stay distinct.
+- `renforge_send_input` text replaces the focused input's text (a prefilled
+  name included) and applies its allow/exclude/length filters; the reply
+  carries `replaced: true`. Text the input refuses returns `text_rejected`, and
+  an error raised by the input's value or callback is returned.
+- `renforge_click_at` accepts fractional coordinates, and a point outside the
+  screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
+  and `renforge_send_input` scroll) returns `point is outside the screenshot`.
+  A click on a game displayable that decides hover while rendering is
+  delivered after one hovered frame, and the reply comes after the click.
 
 ### Fixed
 
