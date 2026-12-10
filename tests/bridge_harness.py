@@ -300,3 +300,31 @@ def _completed_render(width, height, widgets=(), children=(), reverse=None, **ex
     extra.setdefault("mesh", not children)
     return types.SimpleNamespace(width=width, height=height, render_of=list(widgets),
         children=list(children), reverse=reverse, **extra)
+
+
+def _node(kind: str, **attrs):
+    """A syntax-tree node whose class is named *kind* (the bridge dispatches on class names)."""
+    node = type(kind, (), {})()
+    for key, value in attrs.items():
+        setattr(node, key, value)
+    return node
+
+
+def _script_node(kind: str, filename: str, line: int, **attrs):
+    """A script statement node at *filename*:*line*."""
+    return _node(kind, filename=filename, linenumber=line, **attrs)
+
+
+def _set_script(bridge, labels: dict) -> None:
+    """Install *labels* (name to node) as the loaded script's namemap."""
+    bridge.renpy.game = types.SimpleNamespace(script=types.SimpleNamespace(namemap=labels))
+
+
+def _set_screens(bridge, screens: dict) -> None:
+    """Install *screens* as the engine's registered screens."""
+    bridge.renpy.display.screen = types.SimpleNamespace(screens=screens)
+
+
+def _screen(location, ast=None, parameters=None):
+    """A registered screen for explain: where it is defined, its tree and its parameters."""
+    return types.SimpleNamespace(location=location, ast=ast, parameters=parameters)
