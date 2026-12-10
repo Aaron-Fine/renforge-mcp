@@ -194,6 +194,7 @@ def running_bridge(tmp_path, monkeypatch):
             project_root=project_root,
             session_id=session_id,
             token=token,
+            stop_pump=lambda: (stop.set(), pump_thread.join(timeout=5)),
         )
         yield env
     finally:

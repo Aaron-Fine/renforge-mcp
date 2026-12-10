@@ -519,8 +519,12 @@ Menu entries are identified by current engine actions on any active layer,
 independently of screen names or caption equality. Duplicate captions remain
 distinct. `renforge_list_choices` indices retain the broader textual-control
 ordering; use the returned index rather than counting menu rows yourself. A
-current menu action whose button viewport clipping hides is still listed, with
-`semantic=true` and `bounds=null`.
+current menu action whose button viewport clipping hides is still listed by
+`renforge_list_ui_elements`, with `semantic=true` and `bounds=null`.
+`renforge_list_choices` and `renforge_select_choice` keep to entries with an
+on-screen focus rectangle. `renforge_click_element` refuses a control without
+one, and `renforge_hover_element` a control with neither a focus rectangle nor
+bounds, with `UI element has no pointer target`.
 
 Geometry comes from the completed frame, with transforms and clipping applied.
 `bounds=null` and `bounds_reason` explain unavailable geometry; `occurrences`
@@ -592,12 +596,12 @@ limit). An input value or callback that raises is reported as the error.
 
 | Tool | Purpose |
 | --- | --- |
-| `renforge_list_choices` | Current engine menu entries across layers, including clipped choices. Use the returned indices; they retain legacy textual-control ordering. |
+| `renforge_list_choices` | Current engine menu entries across layers that have an on-screen focus rectangle (clipped entries are left out). Use the returned indices; they retain legacy textual-control ordering. |
 | `renforge_select_choice` | Select a choice by text, preferably, or index. |
-| `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds. Coordinates are logical Ren'Py space. |
+| `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds; click and hover refuse it with `UI element has no pointer target`. Coordinates are logical Ren'Py space. |
 | `renforge_hover_element` | Move the pointer over a control by ID or text without clicking, at the point a click would use. Supports `exact`, `screen`, and `expected_frame_id`. Refused with `UI element has no eligible click` when other controls take every point of it (`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer). |
 | `renforge_get_ui_element_bounds` | Report `focus_bounds` and, for `ImageButton` controls, rendered `painted_bounds` for the active state. Returns `painted_bounds_available: false` with a reason when the painted content cannot be measured. |
-| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point. |
+| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point. A listed control without a focus rectangle is refused with `UI element has no pointer target`. |
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
 | `renforge_click_at` | Click `logical` or `screenshot` coordinates, with `expected_frame_id` and `expected_state` guards. |
 | `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. `topmost` is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |

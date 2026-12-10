@@ -2015,16 +2015,39 @@ init python:
                     record[key] = _renforge_scene_string(record.get(key), max_text_chars)
         return pairs
 
+    def _renforge_has_focus_rect(focus):
+        """Whether ``focus`` has the positive focus rectangle select_choice and click_element click."""
+        try:
+            int(focus.x)
+            int(focus.y)
+            return int(focus.w) > 0 and int(focus.h) > 0
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+
+    def _renforge_has_pointer_target(focus, element):
+        """Whether the pointer tools have a point for this control.
+
+        A proven click point, its bounds, or a focus rectangle. A menu entry
+        clipped out of view or a click-anywhere key binding has none.
+        """
+        return bool(element.get("click_point") or element.get("bounds")) or _renforge_has_focus_rect(focus)
+
+    def _renforge_choice_pairs():
+        """``(focus, element)`` for the enabled controls with text select_choice can click.
+
+        The historical choices API (text + compact index): controls with a
+        focus rectangle, as Ren'Py's focus list gave them. Entries that have
+        none (clipped out of view, or listed only through the engine's menu
+        or a modal screen) stay in list_ui_elements.
+        """
+        return [(focus, element) for focus, element in _renforge_focusable_elements()
+                if element.get("text") and element.get("enabled", True) is not False
+                and _renforge_has_focus_rect(focus)]
+
     def _renforge_focusable_choices():
-        # Keep the historical choices API (text + compact index) unchanged;
-        # generic UI enumeration above is intentionally broader and includes
-        # controls without text.
-        choices = []
-        for focus, element in _renforge_focusable_elements():
-            text = element.get("text")
-            if text:
-                choices.append((focus, text, element.get("screen")))
-        return choices
+        """``(focus, text, screen)`` for each ``_renforge_choice_pairs`` control."""
+        return [(focus, element["text"], element.get("screen"))
+                for focus, element in _renforge_choice_pairs()]
 
     def _renforge_h_list_choices(payload):
         return {
@@ -2036,16 +2059,11 @@ init python:
 
 
     def _renforge_h_list_menu_choices(payload):
-        """The listed controls with text that are entries of an active menu, with their index among those controls."""
-        result = []
-        index = 0
-        for _focus, element in _renforge_focusable_elements():
-            if not element.get("text"):
-                continue
-            if element.get("menu_index") is not None:
-                result.append({"index": index, "text": element["text"], "screen": element.get("screen")})
-            index += 1
-        return {"choices": result}
+        """The select_choice controls that are entries of an active menu, with their select_choice index."""
+        return {"choices": [
+            {"index": index, "text": element["text"], "screen": element.get("screen")}
+            for index, (_focus, element) in enumerate(_renforge_choice_pairs())
+            if element.get("menu_index") is not None]}
 
     def _renforge_h_list_ui_elements(payload):
         payload = payload or {}
@@ -2529,6 +2547,10 @@ init python:
                 }
         if not element.get("enabled", True):
             return {"ok": False, "error": "UI element is disabled", "element": element}
+        # The click goes to the centre of the focus rectangle (or Ren'Py's
+        # test position for it); a control listed without one has no target.
+        if not _renforge_has_focus_rect(focus):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
         try:
             x, y = _renforge_click_focus(focus)
@@ -2784,6 +2806,8 @@ init python:
         if element.get("covered") or element.get("clickable") is False:
             return {"ok": False, "error": "UI element has no eligible click", "element": element}
         target = element
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         if element.get("semantic"):
             # Clickable means its action can run, not that the pointer gets there.
             point = _renforge_semantic_pointer_point(focus, element)

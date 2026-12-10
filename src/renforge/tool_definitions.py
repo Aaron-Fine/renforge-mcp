@@ -630,9 +630,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     ),
     "renforge_list_choices": ToolDefinition(
         description=(
-            "List current engine menu entries across runtime layers, including clipped choices. Use the returned "
-            "indices with renforge_select_choice; they retain legacy textual-control ordering and need not be contiguous. "
-            "Duplicate captions remain distinct."
+            "List the active engine menu's entries across runtime layers that have an on-screen focus rectangle. Use the "
+            "returned indices with renforge_select_choice; they retain legacy textual-control ordering and need not be "
+            "contiguous. Duplicate captions remain distinct. Entries clipped out of view are left out."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -674,7 +674,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_list_ui_elements": ToolDefinition(
         description=(
             "List supported controls and engine menu actions with canonical IDs, operations, and logical bounds when available. "
-            "Clipped menu actions are listed with `semantic=true` and no bounds. Use this first for semantic interaction planning; "
+            "Clipped menu actions are listed with `semantic=true` and no bounds; click and hover refuse them with "
+            "`UI element has no pointer target`. Use this first for semantic interaction planning; "
             "it is narrower than a full scene readout and aligned to click/hover workflows."
         ),
         annotations=_ann(
@@ -693,7 +694,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_click_element": ToolDefinition(
         description=(
             "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and "
-            "returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback."
+            "returns focus hints when another element captures the hit test. Use `renforge_click_at` only as coordinate fallback. "
+            "Refused with `UI element has no pointer target` for a listed control without a focus rectangle."
         ),
         annotations=_ann(
             readOnlyHint=False,

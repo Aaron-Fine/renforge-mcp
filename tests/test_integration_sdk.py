@@ -1027,12 +1027,8 @@ label start:
         assert session.client.eval_expr('__import__("renpy").test.testmouse.mouse_pos') is None
 
 
-@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
-def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
-    """Menu entries clipped by a scaled viewport on a custom choice layer are still listed."""
-    from renforge.bridge.launcher import launch_with_bridge
-    from renforge.project import RenpyProject
-
+def _clipped_menu_project(tmp_path: Path) -> Path:
+    """A menu on a custom choice layer whose scaled viewport clips its entries."""
     project = tmp_path / "menu_geometry"
     (project / "game").mkdir(parents=True)
     (project / "game" / "script.rpy").write_text('''
@@ -1061,15 +1057,27 @@ label start:
     "Selected."
     return
 ''', encoding="utf-8")
+    return project
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
+    """Entries a scaled viewport clips are listed as controls; the choice tools keep to the visible one."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+
+    project = _clipped_menu_project(tmp_path)
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
         deadline = time.monotonic() + 15
         choices = []
         while time.monotonic() < deadline:
             choices = session.client.list_menu_choices()
-            if len(choices) == 3:
+            if choices:
                 break
             time.sleep(0.1)
-        assert [choice["text"] for choice in choices] == ["Repeat", "Repeat", "Last"]
+        # The 50-pixel viewport shows the first entry and the top of the second;
+        # "Last" is clipped out of view and has no focus rectangle.
+        assert [choice["text"] for choice in choices] == ["Repeat", "Repeat"]
         listed = session.client.list_ui_elements()
         menu = [item for item in listed
                 if item["screen"] == "branch_picker" and item["role"] == "button" and item.get("semantic")]
@@ -1082,7 +1090,31 @@ label start:
         assert all(item["source"] and item["source"].startswith("game/") for item in menu), menu
         viewport = next(item for item in listed if item["role"] == "viewport")
         assert viewport["bounds"] == {"x": 100, "y": 80, "width": 300, "height": 50}, viewport
+        assert session.client.request("select_choice", {"text": "Last", "index": None}) == {
+            "ok": False, "error": "no choice matching 'Last'/None"}
+        for command in ("click_element", "hover_element"):
+            reply = session.client.request(command, {"id": "branch_picker/item/2"})
+            assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
         assert session.client.get_var("rf_selected") == 0
+        assert session.client.select_choice(text="Repeat")["ok"] is True
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and session.client.get_var("rf_selected") != 1:
+            time.sleep(0.1)
+        assert session.client.get_var("rf_selected") == 1
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="autopilot needs a display (set DISPLAY, or run under xvfb)")
+def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path) -> None:
+    """Autopilot explores the entries the pointer can reach and does not abort on clipped ones."""
+    from renforge.autopilot import autopilot
+    from renforge.project import RenpyProject
+
+    report = autopilot(sdk, RenpyProject(_clipped_menu_project(tmp_path)), max_runs=3, max_steps=12, settle=0.5)
+
+    assert report["ok"] is True, report
+    assert report["crashes"] == []
+    assert report["labels_unreached"] == []
+    assert report["choices_explored"] >= 1
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")

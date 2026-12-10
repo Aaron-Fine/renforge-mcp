@@ -34,8 +34,12 @@ versioning.
 - `renforge_get_ui_element_bounds` reports `painted_bounds_source:
   "completed-render-alpha"` (was `rendered-alpha`).
 - `renforge_list_choices` lists the entries of the active Ren'Py menu on any
-  screen and layer, clipped ones included, rather than controls on a screen
-  named `choice`. Duplicate captions stay distinct.
+  screen and layer that have an on-screen focus rectangle, rather than
+  controls on a screen named `choice`. Duplicate captions stay distinct.
+- `renforge_click_element` refuses a listed control without a focus
+  rectangle (a clipped menu entry, a click-anywhere key binding, a game's own
+  displayable) with `UI element has no pointer target`, and
+  `renforge_hover_element` refuses one with no bounds either.
 - `renforge_send_input` text replaces the focused input's text (a prefilled
   name included) and applies its allow/exclude/length filters; the reply
   carries `replaced: true`. Text the input refuses returns `text_rejected`, and

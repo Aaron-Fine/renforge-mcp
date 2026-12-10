@@ -846,6 +846,37 @@ def test_list_menu_choices_returns_only_items_from_their_active_screen(running_b
     ]
 
 
+def test_a_menu_entry_with_no_focus_rectangle_is_listed_but_never_clicked(running_bridge):
+    """A clipped entry: list_ui_elements names it; the pointer tools refuse it by name."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    focus_list[1].screen_name = "story_menu"
+    focus_list[2].screen_name = "story_menu"
+    menu_items = [
+        types.SimpleNamespace(caption="Alpha choice", action=object()),
+        types.SimpleNamespace(caption="Beta choice", action=object()),
+        # Clipped by its viewport: Ren'Py has no focus rectangle for it.
+        types.SimpleNamespace(caption="Gamma choice", action=object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    focus_list[1].screen = menu
+    focus_list[2].screen = menu
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = menu_items[1].action
+    client = running_bridge.client
+
+    clipped = [item for item in client.list_ui_elements() if item.get("text") == "Gamma choice"]
+    assert len(clipped) == 1 and clipped[0]["semantic"] is True and clipped[0]["bounds"] is None
+    assert [choice["text"] for choice in client.list_menu_choices()] == ["Alpha choice", "Beta choice"]
+    assert "Gamma choice" not in [choice["text"] for choice in client.list_choices()]
+    assert client.request("select_choice", {"text": "Gamma choice", "index": None}) == {
+        "ok": False, "error": "no choice matching 'Gamma choice'/None"}
+    for command in ("click_element", "hover_element"):
+        reply = client.request(command, {"id": clipped[0]["control_id"]})
+        assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+    assert running_bridge.renpy._clicks == []
+
+
 def test_select_choice_by_text_clicks_focus_center(running_bridge):
     reply = running_bridge.client.select_choice(text="Beta")
     assert reply["ok"] is True
@@ -4396,6 +4427,8 @@ def test_bridge_rpy_windows_read_write_adapter_and_version_enforcement(tmp_path:
 def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridge):
     import sys
 
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
     globs = running_bridge.globs
     bridge = sys.modules['_renforge_runtime'].bridge
     renpy = running_bridge.renpy
@@ -4429,6 +4462,8 @@ def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridg
 def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(running_bridge, reason):
     import sys
 
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
     globs = running_bridge.globs
     bridge = sys.modules['_renforge_runtime'].bridge
     renpy = running_bridge.renpy
