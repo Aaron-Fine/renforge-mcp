@@ -588,9 +588,9 @@ Read its `forward` first:
 
 | `forward` | Meaning | Next call |
 | --- | --- | --- |
-| `dismiss` | A line or soft pause the player would click past | `renforge_advance` |
-| `wait` | A hard pause with no decision controls; it normally ends by itself, but one with no delay does not | Observe again |
-| `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_select_choice` (by text or index), `renforge_click_element` with the control's `id` as `element_id`, or `renforge_send_input` for a text input |
+| `dismiss` | A line or soft pause the player would click past | `renforge_act` with no `id` |
+| `wait` | A hard pause with no decision controls; it normally ends by itself, but one with no delay does not | `renforge_act` with no `id` (it waits; nothing is dismissed) |
+| `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_act` with a control `id` (or a key from `keys`); `renforge_select_choice` (by text or index), `renforge_click_element` (the `id` as `element_id`) and, for a text input, `renforge_send_input` also work |
 | `none` | Nothing RenForge knows moves the game on, including custom input it could not fully discover | Look at `omitted`, `keys`, `input_candidates`, and the screenshot |
 
 The snapshot carries:
@@ -642,7 +642,9 @@ overlay registration is a rendering detail, not a reason to ignore a hub.
 Buttons on screens kept up across lines never stop a line from being
 continued. Readout text never counts as a decision, and readout truncation
 alone does not block `forward`. Each
-entry of `keys` names its `screen`, `binding` and `action`; mouse bindings and
+entry of `keys` names its `screen`, `binding`, `action`, and `act`: the
+`key/<name>` that `renforge_act` sends to fire it, or null when `act` cannot
+press it (a function key, or one that needs a modifier). Mouse bindings and
 interface bindings (menus, rollback) are left out.
 
 `screenshot=true` (the default) attaches a PNG, scaled down to at most 384 KiB
@@ -676,8 +678,118 @@ if snapshot["forward"] == "choose":
     renforge_select_choice(project_path=project, text="Branch B",
                            observation_id=snapshot["observation_id"])
 elif snapshot["forward"] == "dismiss":
-    renforge_advance(project_path=project)
+    renforge_act(project_path=project, observation_id=snapshot["observation_id"])
 ```
+
+## Act
+
+`renforge_act` is the play step: it acts on one control, a key, or nothing,
+then lets the game progress to the next decision, and returns the next
+observation. The loop is observe once, then act repeatedly:
+
+```python
+snapshot = renforge_observe(project_path=project)
+result = renforge_act(project_path=project,
+                      observation_id=snapshot["observation_id"],
+                      id=chosen["id"])          # or no id to continue
+snapshot = result["observation"]
+```
+
+It takes the `observation_id` the action was chosen from and one of:
+
+- a control `id` from `controls` or `chrome` (a chrome id presses the game's
+  own interface button, which can save, load, open a menu, or quit), with an
+  optional `value`: text for an input field (submitted with Enter), a number
+  for a bar, `{"x", "y"}` for a viewport, or a control id for a drag's drop
+  target (an empty string drops on nothing). A viewport update that ends the
+  interaction after its first axis reports `interrupted` and `skipped_axes`;
+- `key/<name>` for a physical key (a-z, arrows, escape, return, space, tab),
+  with `value` true to hold or false to release (omit it for a tap);
+- no `id`, to continue from the observed state.
+
+Acting on a control in a changed game refuses with `error="stale"` and returns
+the current observation; an unsettled screen refuses with `unstable`, an id the
+screen does not list with `missing`. An action chosen from a recent
+observation still stands when only unrelated parts of the screen changed (the
+same session and interaction, and the same widget with the same action and
+availability). Other refusals: `disabled`, `covered`, `value_required`,
+`text_required`, `unsupported`, `unsupported_input` (a `value` the control
+cannot take), `key_or_control`, and `no_pointer_target` (a control with neither
+an action to run nor a point to click). An unknown key is refused with the list
+of accepted keys. Continuing (no `id`) is never refused: it cannot choose
+anything, so it proceeds from the current state and reports
+`continued_from_newer_state`. On a line the player could click past that
+stopped only for optional buttons beside it, continuing clicks past it
+(`clicked_past_line`); this click is guarded by the bridge's `dismiss_if`
+command, which posts the dismiss only while that line is still current. When
+nothing can continue because the game waits for one of its controls, or a
+line waits under a modal screen, the result says so in `hint`.
+
+`ok` describes whether the action succeeded and `action_outcome` is
+`succeeded`, `refused`, `unknown`, or `none` (when continuing). The follow-up
+is reported separately in `observation_status`: `ready`, `timeout`,
+`transport_error`, `exited`, or `crash`. `action_outcome=unknown` with
+`retry_safe=false` marks a lost input reply: observe before deciding whether to
+retry. A successful action must not be repeated merely because its follow-up
+failed. `timeout` (default 30 seconds, 0.1 to 120) budgets the action and its
+progression. Without a running game the reply is `code="NO_RUNNING_GAME"`, or
+`GAME_STARTING` while it starts.
+
+After the input, `renforge_act` progresses with bounded native Ren'Py skip,
+unread lines included. The bridge stops skipping at every new interaction and
+resumes only after it has checked a line the player would click past; it stops
+before choices, inputs, custom actionable screens, or interactions it cannot
+classify, and never chooses a control itself. Pauses and transitions are
+skipped as Ren'Py's own skip does. A line that stays a short pause for more
+than six seconds is clicked once. A game that turns skipping off (`_skipping =
+False`) has each line clicked instead. Buttons on screens kept up across lines
+(a phone or codex HUD) never stop a line. A screen that keeps changing within
+one interaction (a timer rebuilding its buttons) settles after a few stable
+reads. While the game's main thread is busy (decoding a new scene, say), a
+request that timed out is asked again while the budget remains.
+
+Skip-unseen, skip-after-choices, text-speed, and transition preferences, and
+the game's `config.skip_delay` (set to 0), are changed only for the operation
+and restored when it stops, including when the game quits, reloads its
+scripts, or raises an exception. An in-engine lease enforces the time and step
+bounds even if the host disconnects; a stalled main thread cannot clean up
+until it resumes, and a lost connection reports
+`cleanup="lease_expiry_pending"`. A concurrent progression or a skip the player
+started is refused. The time budget includes cleanup, the final observation,
+and transcript retrieval. While an operation runs, the bridge's raw `observe`
+reply carries its `progression` record (`id`, `active`, `stop`, `steps`).
+
+`progress` reports `stop`, `steps`, `elapsed_ms`, `ending`, and `crossed`:
+the labels entered and the lines passed, in order, with `seen: true` on lines
+already read since launch. `crossed_truncated` reports gaps in the bridge's
+bounded event buffer or a failed retrieval. `stop` is:
+
+- `choose`, `none`, or `unsupported` at the next decision, a screen nothing
+  known moves on, or custom input RenForge could not classify;
+- `loop` when progression comes back to a line it already passed in this call
+  (the same statement and words, called from the same place; a scripted loop
+  whose words change moves on), so the agent can break the loop;
+- `end` after a confirmed root script `return` (`ending` names it), or
+  `main_menu` for a menu without that evidence;
+- `error` when the game raised an exception: the observation carries
+  `game_error`, and Ren'Py's Rollback, Ignore, and Quit buttons are its
+  controls;
+- `timeout` or `max_steps` when the budget ran out, `exited` or `crash` when the
+  game process this server launched ended, and `cancelled` when the operation
+  was stopped.
+
+If the final frame cannot settle, `observation` is null and
+`last_observation` is the last one read, marked historical; it is never proof
+of an ending.
+
+Launched games run with vsync off: skipping draws at least one frame per line,
+and a hidden or locked-screen window can throttle each frame, so vsync would
+cap progression at a few lines a second. `RENFORGE_VSYNC=on` keeps it, and an
+explicit `RENPY_GL_VSYNC` always wins. Sessions whose preferences are their own
+(an isolated `savedir`, or `preferences="empty"`) also start with transitions
+off, since they only slow an agent down and leave half-drawn frames to wait
+out; `RENFORGE_TRANSITIONS=on` keeps them. The player's own preferences are
+never changed.
 
 ## Tool catalogue
 
@@ -716,6 +828,7 @@ elif snapshot["forward"] == "dismiss":
 | Tool | Purpose |
 | --- | --- |
 | `renforge_observe` | Read one interaction: identities, stability, dialogue, label, `seen`, lifecycle and ending evidence, controls, chrome, readout, key bindings, uncertain input candidates, completeness flags, `game_error`, and an optional bounded PNG with its frame descriptor. Compact; see [Observe](#observe). |
+| `renforge_act` | Act on one control (with an optional `value`), a `key/<name>`, or nothing, from the observation named by `observation_id`, then progress with bounded native skip to the next decision. Returns `action_outcome`, the next compact observation, `observation_status`, and `progress` (`stop`, `steps`, `crossed`, `ending`). See [Act](#act). |
 | `renforge_list_choices` | Current engine menu entries across layers, entries clipped out of view included. Use the returned indices; they retain legacy textual-control ordering. Sensitivity is checked when selecting. |
 | `renforge_select_choice` | Select a choice by text, preferably, or index. Text that matches more than one choice is refused; pass the index. A menu entry runs its action, another control is clicked; a disabled or covered choice is refused. Optional `interaction`, `session_id`, and `observation_id` from `renforge_observe` refuse a stale (`stale`) or unsettled (`unstable`) choice. |
 | `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds; `renforge_click_element` and `renforge_select_choice` run its action, and hover refuses it with `UI element has no pointer target`. Coordinates are logical Ren'Py space. |
@@ -858,7 +971,7 @@ appends `.renforge/activity.jsonl`. Errors use the standard tool shape:
 ## Writes and safety
 
 These tools change game or project state: `renforge_launch`, `renforge_jump`,
-`renforge_new_game`, `renforge_stop`, `renforge_advance`,
+`renforge_new_game`, `renforge_stop`, `renforge_advance`, `renforge_act`,
 `renforge_control`, `renforge_send_input`, `renforge_saves`,
 `renforge_select_choice`, `renforge_click_*`, `renforge_run_scenario`,
 `renforge_position_element`, `renforge_set_var`,
