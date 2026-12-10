@@ -1846,3 +1846,288 @@ label start:
         loaded = client.load_slot("menu-a")
         assert loaded["ok"] is True, loaded
         assert wait_for(lambda: client.get_var("rf_progress"), 1) == 1
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display")
+def test_live_act_edits_input_then_advances_to_a_decision(sdk, tmp_path: Path) -> None:
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools.live import act, observe
+
+    game_project = tmp_path / "play_fixture"
+    (game_project / "game").mkdir(parents=True)
+    (game_project / "game" / "script.rpy").write_text('''
+# Use engine-independent fixture screens, rather than a newer SDK's GUI template.
+screen say(who, what):
+    vbox:
+        if who:
+            text who id "who"
+        text what id "what"
+screen input(prompt):
+    vbox:
+        text prompt
+        input id "input"
+screen choice(items):
+    vbox:
+        for item in items:
+            textbutton item.caption action item.action
+
+default rf_name = ""
+label main_menu:
+    return
+label start:
+    $ rf_name = renpy.input("Name?", default="Prefilled")
+    "Hello [rf_name]."
+    "Yes."
+    "Yes."
+    menu:
+        "Finish":
+            return
+''', encoding="utf-8")
+    with launch_with_bridge(sdk, RenpyProject(game_project), startup_timeout=90, editor=False) as session:
+        snapshot = None
+        for _ in range(80):
+            snapshot = observe(str(game_project), screenshot=False)
+            inputs = [item for item in snapshot.get("controls", []) if item["role"] == "input"]
+            if snapshot.get("stable") and inputs:
+                break
+            time.sleep(0.1)
+        assert snapshot is not None and inputs, snapshot
+
+        edited = act(str(game_project), snapshot["interaction"], inputs[0]["id"], text="Alex",
+                     session_id=snapshot["session_id"], observation_id=snapshot["observation_id"],
+                     submit=False, screenshot=False, timeout=10)
+        assert edited["ok"] and edited["observation_status"] == "ready", edited
+        assert edited["submitted"] is False
+        typed = next(c for c in edited["observation"]["controls"] if c["id"] == inputs[0]["id"])
+        assert typed["value"] == "Alex", typed  # the input reports what is typed so far
+        current = edited["observation"]
+        assert current["forward"] == "choose"
+        assert any(item["role"] == "input" for item in current["controls"])
+        assert session.client.get_var("rf_name") == ""
+
+        progressed = act(str(game_project), current["interaction"], inputs[0]["id"], text="Alex",
+                         session_id=current["session_id"], observation_id=current["observation_id"],
+                         timeout=20)
+        assert progressed["ok"] and progressed["observation_status"] == "ready", progressed
+        assert progressed["progress"]["stop"] == "choose", progressed
+        assert session.client.get_var("rf_name") == "Alex"
+        says = [line["what"] for line in progressed["progress"]["crossed"] if line["type"] == "say"]
+        assert "Hello Alex." in says, says
+        assert says.count("Yes.") == 2, says
+        import hashlib
+        assert hashlib.sha256(progressed["_png"]).hexdigest() == progressed["observation"]["frame_hash"]
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display")
+def test_live_bounded_progression_restores_preferences_and_stops_at_custom_hub(sdk, tmp_path):
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools.live import advance_until
+
+    project = tmp_path / "bounded_progression"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('''
+screen say(who, what):
+    vbox:
+        if who:
+            text who id "who"
+        text what id "what"
+screen navigation_hub():
+    textbutton "Enter" action SetVariable("rf_clicked", True)
+default rf_clicked = False
+define hero = Character("[rf_name] (thinking)")
+default rf_name = "Corin"
+label main_menu:
+    return
+label start:
+    $ _preferences.skip_unseen = False
+    $ _preferences.skip_after_choices = True
+    $ _preferences.text_cps = 40
+    $ _preferences.transitions = 2
+    hero "Hello [rf_name]."
+    "Yes."
+    "Yes."
+    $ renpy.pause(0.2, hard=True)
+    "Still here."
+    show screen navigation_hub
+    "Pick a destination."
+    return
+''', encoding="utf-8")
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
+        result = advance_until(str(project), max_steps=20, timeout=20, screenshot=False)
+        assert result["stop"] == "choose", result
+        assert result["mode"] == "skip"
+        assert result["observation_status"] == "ready", result
+        assert result["observation"]["dialogue"]["what"] == "Pick a destination."
+        assert any(item["screen"] == "navigation_hub" for item in result["observation"]["controls"])
+        assert session.client.get_var("rf_clicked") is False
+        assert session.client.eval_expr("_preferences.skip_unseen") is False
+        assert session.client.eval_expr("_preferences.skip_after_choices") is True
+        assert session.client.eval_expr("_preferences.text_cps") == 40
+        assert session.client.eval_expr("_preferences.transitions") == 2
+        assert session.client.eval_expr("__import__('renpy').config.skipping") is None
+        assert "_png" not in result
+        says = [line for line in result["crossed"] if line["type"] == "say"]
+        assert any(line["who"] == "Corin (thinking)" and line["what"] == "Hello Corin." for line in says)
+        assert sum(line["what"] == "Yes." for line in says) == 2
+        assert result["crossed_truncated"] is False
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display")
+def test_live_native_skip_obeys_step_budget_and_returns_next_stable_line(sdk, tmp_path):
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools.live import advance_until
+    project = tmp_path / "step_budget"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('''
+screen say(who, what):
+    text what id "what"
+screen choice(items):
+    vbox:
+        for item in items:
+            textbutton item.caption action item.action
+default rf_line = 0
+default rf_finished = False
+label main_menu:
+    return
+label start:
+    while rf_line < 10:
+        $ rf_line += 1
+        "Line [rf_line]."
+    menu:
+        "Finish":
+            $ rf_finished = True
+            return
+''', encoding="utf-8")
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
+        first = advance_until(str(project), max_steps=2, timeout=10, screenshot=False)
+        assert first["stop"] == "max_steps" and first["steps"] == 2, first
+        assert first["observation_status"] == "ready", first
+        assert first["observation"]["dialogue"]["what"] == "Line 3."
+        assert session.client.get_var("rf_line") == 3
+        assert session.client.eval_expr("__import__('renpy').config.skipping") is None
+        second = advance_until(str(project), max_steps=20, timeout=15, screenshot=False)
+        assert second["stop"] == "choose", second
+        assert second["crossed_truncated"] is False
+        assert session.client.get_var("rf_finished") is False
+        assert session.client.get_var("rf_line") == 10
+        assert session.client.eval_expr("__import__('renpy').config.skipping") is None
+
+
+@pytest.mark.skipif(not os.environ.get('DISPLAY'), reason='live bridge needs a display')
+@pytest.mark.parametrize('terminal', ['custom_screen', 'clean_exit', 'nonzero_exit'])
+def test_live_terminal_boundaries_do_not_invent_story_endings(sdk, tmp_path, monkeypatch, terminal):
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools import live
+
+    project = tmp_path / 'terminal_boundary'
+    (project / 'game').mkdir(parents=True)
+    ending = {'custom_screen': 'call screen terminal',
+              'clean_exit': '$ renpy.quit(status=0)',
+              'nonzero_exit': '$ renpy.quit(status=1)'}[terminal]
+    (project / 'game' / 'script.rpy').write_text('''
+screen main_menu():
+    textbutton "Begin" action Start("chapter")
+screen say(who, what):
+    text what id "what"
+screen terminal():
+    text "The End"
+label main_menu:
+    call screen main_menu
+    return
+label start:
+    jump chapter
+label chapter:
+    "Final line."
+    %s
+''' % ending, encoding='utf-8')
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
+        monkeypatch.setitem(live._SESSIONS, live._key(project), session)
+        initial = live.advance_until(str(project), timeout=10, screenshot=False)
+        start = next(control for control in initial['observation']['controls'] if control['text'] == 'Begin')
+        result = live.act(str(project), control_id=start['id'], interaction=initial['observation']['interaction'],
+            timeout=10, screenshot=False)
+        progress = result['progress']
+        assert progress['stop'] != 'end', result
+        assert progress['ending'] is None, result
+        if terminal == 'custom_screen':
+            assert progress['stop'] == 'none', result
+            assert result['observation']['lifecycle'] == {'phase': 'playing', 'ending': None}
+        else:
+            session.process.wait(timeout=10)
+            # A fresh query has verified termination, even if the first lost
+            # reply preceded the OS exit notification.
+            status = live.advance_until(str(project), timeout=2, screenshot=False)
+            assert status['stop'] == ('exited' if terminal == 'clean_exit' else 'crash'), status
+            assert status['ending'] is None
+            assert status['process']['exit_code'] == (0 if terminal == 'clean_exit' else 1)
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_play_loop_reaches_the_gate_refuses_stale_marks_repeats_and_chooses(sdk, demo_copy: Path) -> None:
+    """The canonical loop on the demo, in one launch.
+
+    observe; act with no id crosses the narration and stops on the modal gate;
+    an old observation is refused; replaying from a save marks lines seen; a
+    choice takes its branch. editor stays off so its screens are not choices.
+    """
+    import hashlib
+
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools.live import observe, play
+
+    def first_line():
+        for _ in range(100):
+            snapshot = observe(str(demo_copy), screenshot=False)
+            if snapshot.get("stable") and snapshot.get("dialogue"):
+                return snapshot
+            time.sleep(0.1)
+        raise AssertionError(snapshot)
+
+    with launch_with_bridge(sdk, RenpyProject(demo_copy), startup_timeout=90, editor=False) as session:
+        first = first_line()
+        assert first["seen"] is False, first
+        assert session.client.save_slot("start")["ok"]
+
+        gate = play(str(demo_copy), first["observation_id"])
+        assert gate["ok"] and gate["action_outcome"] == "none", gate
+        progress, observation = gate["progress"], gate["observation"]
+        assert progress["stop"] == "choose" and progress["steps"] >= 1, progress
+        assert observation["label"] == "village_gate", observation
+        # The observed first line is not repeated; the transcript starts after it.
+        assert first["dialogue"]["what"] == "The village of Emberfall sleeps under a bruised dawn sky."
+        crossed = progress["crossed"]
+        wisp = next(i for i, item in enumerate(crossed) if item.get("who") == "Wisp")
+        village = next(i for i, item in enumerate(crossed) if item.get("label") == "village_gate")
+        assert wisp < village, crossed
+        assert not any(str(item.get("label", "")).startswith("_") for item in crossed), crossed
+        assert not any(item.get("seen") for item in crossed), crossed
+        control_ids = {item["id"] for item in observation["controls"]}
+        assert {"village_gate_choices/demo_lantern_take", "village_gate_choices/demo_lantern_decline",
+                "village_gate_choices/demo_locked_expr"} <= control_ids, observation
+        assert all(item.get("screen") != "quick_menu" for item in observation["controls"])
+        png = gate.get("_png")
+        assert isinstance(png, bytes) and png.startswith(b"\x89PNG"), gate.keys()
+        assert hashlib.sha256(png).hexdigest() == observation["frame_hash"]
+
+        label_before = session.client.get_state().get("current_label")
+        stale = play(str(demo_copy), first["observation_id"], "village_gate_choices/demo_lantern_take",
+                     screenshot=False)
+        assert stale["ok"] is False and stale["error"] == "stale", stale
+        assert session.client.get_state().get("current_label") == label_before
+        assert session.client.get_var("courage") == 0
+
+        session.client.load_slot("start")
+        again = play(str(demo_copy), first_line()["observation_id"], screenshot=False)
+        assert again["progress"]["stop"] == "choose", again
+        repeats = [item for item in again["progress"]["crossed"] if item["type"] == "say"]
+        assert repeats and all(item.get("seen") is True for item in repeats), again["progress"]["crossed"]
+
+        chose = play(str(demo_copy), again["observation"]["observation_id"],
+                     "village_gate_choices/demo_lantern_take", screenshot=False)
+        assert chose["ok"] and chose["action_outcome"] == "succeeded", chose
+        assert session.client.get_var("courage") == 1
