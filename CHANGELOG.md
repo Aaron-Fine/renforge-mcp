@@ -45,6 +45,17 @@ versioning.
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session or of another
   capture size is refused.
+- `renforge_explain` (read-only) says where game content is defined and what
+  it does, from the running game's loaded syntax trees, without evaluating
+  anything, so it works for games that ship only `.rpa`/`.rpyc`. With no
+  selector it indexes labels and screens (`query` filters by name); `label`,
+  `screen`, `id` (a control from `renforge_observe`), `source` (`file:line`)
+  and `search` explain one item, with the enclosing `if`/`for`/`use`
+  conditions and, for menus, `if` and `while`, what each branch does.
+  Results carry `values`, the current values of the variables their
+  conditions read; `variables=[...]` reads up to 100 store variables or
+  dotted fields as data (passed alone, and never through a module or a
+  `_`-private field). Output is bounded by `limit` (1-2000, default 200).
 
 ### Changed
 
