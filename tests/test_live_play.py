@@ -183,3 +183,16 @@ def test_the_stuck_pause_nudge_asks_the_bridge_to_accept_a_pending_pause(monkeyp
     assert len(dismisses) == 1
     assert dismisses[0]["interaction"] == 7
     assert dismisses[0]["allow_pause"] is True
+
+
+def test_a_progression_a_bridge_fault_ended_is_a_failure_with_its_text() -> None:
+    from renforge.progression import _finish_from_status
+
+    result: dict = {}
+    assert _finish_from_status(result, {"active": False, "stop": "error", "steps": 2,
+                                        "error": "RuntimeError: inventory walk failed"})
+    assert result == {"steps": 2, "stop": "error", "ok": False, "error": "RuntimeError: inventory walk failed"}
+    # A game exception the observation reports stays an ordinary stop.
+    plain: dict = {}
+    assert _finish_from_status(plain, {"active": False, "stop": "error", "steps": 1})
+    assert plain == {"steps": 1, "stop": "error", "ok": True}

@@ -109,6 +109,9 @@ def _finish_from_status(result: dict[str, Any], status: Mapping[str, Any]) -> bo
     result["stop"] = status.get("stop") or "none"
     # A custom hub is a normal place to stop and hand control back.
     result["ok"] = result["stop"] != "crash"
+    if status.get("error"):
+        # A bridge fault ended the operation (stop "error"); say what it was.
+        result.update(ok=False, error=status["error"])
     return True
 
 
