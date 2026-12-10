@@ -8417,3 +8417,83 @@ def test_progression_start_refusals_change_nothing(running_bridge, monkeypatch, 
     else:
         assert renpy.config.skipping == ("fast" if change == "skipping" else None)
         assert prefs.skip_unseen is False and prefs.skip_after_choices is True
+
+
+def _progression_with_restorable_settings(running_bridge, monkeypatch):
+    """Start a progression whose skip delay and periodic timer are observable.
+
+    Returns ``(bridge, renpy, prefs, timer_calls)``; ``timer_calls`` records
+    each ``pygame.time.set_timer(event, ms)``.
+    """
+    renpy = running_bridge.renpy
+    timer_calls = []
+    monkeypatch.setattr(renpy.display, "core", types.SimpleNamespace(PERIODIC=77, PERIODIC_INTERVAL=50),
+                        raising=False)
+    pygame = running_bridge.globs["pygame"]
+    monkeypatch.setattr(pygame, "time", types.SimpleNamespace(
+        set_timer=lambda event, ms: timer_calls.append((event, ms))), raising=False)
+    renpy.config.skip_delay = 150
+    bridge, renpy, _raw = _native_skip_setup(running_bridge, monkeypatch)
+    prefs = renpy.store._preferences
+    # The operation changed all of them.
+    assert renpy.config.skip_delay == 0
+    assert prefs.skip_unseen is True and prefs.skip_after_choices is False
+    assert timer_calls == [(77, 5)]
+    return bridge, renpy, prefs, timer_calls
+
+
+def _assert_restored(bridge, renpy, prefs, timer_calls, stop):
+    """The operation ended with ``stop`` and left nothing of its own behind."""
+    assert bridge.progression["active"] is False
+    assert bridge.progression["stop"] == stop
+    assert renpy.config.skipping is None
+    assert renpy.config.skip_delay == 150
+    assert prefs.skip_unseen is False and prefs.skip_after_choices is True
+    assert timer_calls[-1] == (77, 50)
+
+
+def test_an_exception_during_progression_restores_the_settings(running_bridge, monkeypatch):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    renpy.config.exception_handler("boom", "Traceback ... boom", "traceback.txt")
+    _assert_restored(bridge, renpy, prefs, timer_calls, "crash")
+
+
+@pytest.mark.parametrize("action", ["reload_script", "quit"])
+def test_reload_or_quit_during_progression_restores_the_settings(running_bridge, monkeypatch, action):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    reply = running_bridge.client.control(action)
+    assert reply.get("ok") is True, reply
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_reinstalling_the_callbacks_restores_the_settings(running_bridge, monkeypatch):
+    """A script reload re-runs the bridge's init: the old operation must end first."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.globs["_renforge_install_callbacks"](bridge)
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_a_stopping_bridge_restores_the_settings(running_bridge, monkeypatch):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+    bridge.stop.set()
+    running_bridge.globs["renforge_drain_bridge"]()
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_a_bridge_fault_in_the_progression_tick_never_reaches_the_game(running_bridge, monkeypatch):
+    """The tick runs on the engine's periodic callback: a fault ends the operation instead."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("inventory walk failed")
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", broken)
+    renpy.config.start_interact_callbacks[0]()  # the next line: the tick looks again
+    running_bridge.globs["renforge_drain_bridge"]()  # must not raise
+
+    _assert_restored(bridge, renpy, prefs, timer_calls, "error")
+    status = running_bridge.globs["_renforge_h_progression"]({"action": "status", "id": "owner"})
+    assert status["progression"]["stop"] == "error"
+    assert status["progression"]["error"] == "RuntimeError: inventory walk failed"

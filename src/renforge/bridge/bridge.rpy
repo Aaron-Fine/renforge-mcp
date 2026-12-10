@@ -6563,8 +6563,15 @@ init python:
         return {"ok": True, "interaction": raw["interaction"]}
 
     def _renforge_progress_public(operation):
-        """The operation as observe and the progression command report it: id, active, stop, steps."""
-        return {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        """The operation as observe and the progression command report it.
+
+        ``id``, ``active``, ``stop`` and ``steps``, plus ``error`` (the fault
+        text) when a bridge fault ended it with stop ``error``.
+        """
+        public = {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        if operation.get("error"):
+            public["error"] = operation["error"]
+        return public
 
     _RENFORGE_PROGRESS_PERIODIC_MS = 5
     _RENFORGE_PROGRESS_RECLICK_S = 0.3
@@ -6606,6 +6613,26 @@ init python:
             setattr(prefs, name, value)
 
     def _renforge_progress_tick():
+        """Run one progression check; a bridge fault in it never reaches the game.
+
+        The check runs on the engine's periodic callback, outside any request.
+        A fault there (an observation or classification that raises) would
+        show the game's error screen, so it ends the progression instead, with
+        the settings restored, stop ``error`` and the fault text in
+        ``error``. Script control flow passes through.
+        """
+        try:
+            _renforge_progress_check()
+        except Exception as exc:
+            if _renforge_is_script_control_flow(exc):
+                raise
+            bridge = _renforge_runtime.bridge
+            operation = bridge.progression if bridge is not None else None
+            if operation is not None and operation["active"]:
+                operation["error"] = "%s: %s" % (type(exc).__name__, exc)
+            _renforge_progress_finish("error")
+
+    def _renforge_progress_check():
         """Advance the active progression by one check; runs on every drain.
 
         Stops it (``timeout``, ``max_steps``, ``loop``, ``unsupported`` or a

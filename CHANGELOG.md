@@ -76,7 +76,9 @@ versioning.
   transitions, and `config.skip_delay` (set to 0) are changed and restored
   when it stops, including when the game quits, reloads, or raises an
   exception. The end of `renforge_act`'s own skipping is not reported as a
-  `skip.stopped` event.
+  `skip.stopped` event. A fault in the bridge's own progression check ends
+  the progression with stop `error` and the fault text, restored the same
+  way, instead of reaching the game's error screen.
 - `renforge_observe`'s `forward` hints point at `renforge_act`: no `id` for
   `dismiss` and `wait`, a control `id` or key for `choose`.
 - `renforge_poll_events` replies carry `oldest_cursor` and `truncated`, which
