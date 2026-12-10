@@ -154,11 +154,6 @@ def assign_control_ids(elements: list[Mapping[str, Any]]) -> list[dict[str, Any]
     return assigned
 
 
-# Ren'Py's standard game-menu screens: their interface buttons stay chrome.
-_GAME_MENU_SCREENS = frozenset({"game_menu", "save", "load", "preferences", "history", "help", "about",
-                                "main_menu", "navigation", "confirm", "yesno_prompt"})
-
-
 def strip_text_tags(value: str) -> str:
     """Remove Ren'Py say tags, leaving the words the player would read.
 
