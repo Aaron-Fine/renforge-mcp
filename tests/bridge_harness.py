@@ -294,6 +294,25 @@ def _count_inventories(running_bridge, monkeypatch):
     return calls
 
 
+def _native_skip_setup(running_bridge, monkeypatch):
+    """Start a native-skip progression over a fixed observe reply; return ``(bridge, renpy, raw)``."""
+    import sys
+    bridge = sys.modules["_renforge_runtime"].bridge
+    renpy = running_bridge.renpy
+    renpy.config.skipping = None
+    renpy.config.allow_skipping = True
+    renpy.store._skipping = True
+    renpy.store._preferences = types.SimpleNamespace(skip_unseen=False, skip_after_choices=True)
+    raw = {"ok": True, "interaction": bridge.observe_generation, "stable": True,
+           "session_id": bridge.session_id, "observation_id": "initial", "screens": [],
+           "elements": [], "say_dismiss": "dismiss", "dialogue": None}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", lambda *a, **k: dict(raw))
+    reply = running_bridge.client.progression("start", "owner", interaction=raw["interaction"],
+        session_id=bridge.session_id, observation_id="initial", max_steps=2, timeout=10)
+    assert reply["ok"], reply
+    return bridge, renpy, raw
+
+
 def _completed_render(width, height, widgets=(), children=(), reverse=None, **extra):
     """A finished render: its size, the widgets it renders and its placed ``children``."""
     # A leaf stands for an image or solid: it draws through its mesh.

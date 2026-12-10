@@ -53,6 +53,10 @@ _EDITOR_SUPPORTED_LANGUAGES: tuple[str, ...] = ("en", "zh-CN")
 _EDITOR_CJK_LANGUAGES: frozenset[str] = frozenset({"zh-CN"})
 
 _BRIDGE_STARTUP_ERROR_PREFIX: str = "RENFORGE_BRIDGE_STARTUP_ERROR="
+# `on` keeps transitions in sessions with isolated preferences (off by default there).
+TRANSITIONS_ENV: str = "RENFORGE_TRANSITIONS"
+# `on` keeps vsync in launched games (off by default; RENPY_GL_VSYNC, if set, wins).
+VSYNC_ENV: str = "RENFORGE_VSYNC"
 _BRIDGE_STARTUP_ERROR_CODES: frozenset[str] = frozenset(
     {
         "BRIDGE_MANIFEST_PUBLICATION_FAILED",
@@ -1061,6 +1065,24 @@ def _launch_after_project_lock(
         env["RENFORGE_BRIDGE_SESSION_ID"] = session_id
         env["RENFORGE_BRIDGE_PROJECT_ROOT"] = str(project.root)
         env["RENFORGE_BRIDGE_PORT"] = str(port)
+        # Transitions only slow an agent down and leave half-drawn frames to wait
+        # out. Turn them off when the session's preferences are its own (empty,
+        # or in a save folder that is not the player's), so the change never
+        # reaches the player's real preferences.
+        own_preferences = (
+            isolation.preferences_mode == "empty" or not isolation.exposes_user_saves(project.root)
+        )
+        # Only this launch decides; an inherited value could reach the player's preferences.
+        env.pop("RENFORGE_BRIDGE_TRANSITIONS", None)
+        if own_preferences and env.get(TRANSITIONS_ENV, "").strip().lower() != "on":
+            env["RENFORGE_BRIDGE_TRANSITIONS"] = "off"
+        # Vsync makes every frame wait for the display. A hidden or locked-screen
+        # window can be throttled to tens of milliseconds a frame, and skipping
+        # draws at least one frame per line, so vsync caps skipping at a few
+        # lines a second.
+        # Idle CPU is the same without it. RENPY_GL_VSYNC, if set, is respected.
+        if "RENPY_GL_VSYNC" not in env and env.get(VSYNC_ENV, "").strip().lower() != "on":
+            env["RENPY_GL_VSYNC"] = "0"
         if editor_endpoint is not None:
             env.update(
                 _editor_environment(
