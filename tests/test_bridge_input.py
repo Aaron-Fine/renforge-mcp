@@ -687,3 +687,34 @@ def test_click_element_names_no_receiver_for_an_unlisted_engine_hit(running_brid
     assert clicked["unlisted_receiver"] is True
     assert "does not describe" in clicked["warning"]
 
+
+
+def test_click_element_refuses_a_control_with_no_reachable_point(running_bridge):
+    """A control nothing can click (clickable false) is refused, and the pointer never moves."""
+    renpy = running_bridge.renpy
+    target = _FakeWidget("Hidden")
+    upper = object()
+    renpy.display.focus.focus_list[:] = [_FakeFocus("", 10, 10, 100, 20, widget=target)]
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        focus_at_point=lambda x, y, _screen: (upper, None, None)))
+    element = running_bridge.client.list_ui_elements()[0]
+    assert element["clickable"] is False
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is False
+    assert clicked["error"] == "UI element has no eligible click"
+    assert renpy._moves == [] and renpy._clicks == []
+
+
+def test_click_element_refuses_a_control_a_modal_screen_covers(running_bridge, monkeypatch):
+    """A control a modal screen covers at every point is refused rather than clicked through."""
+    renpy = running_bridge.renpy
+    under = _FakeWidget("Under")
+    renpy.display.focus.focus_list[:] = [_FakeFocus("Under", 10, 10, 100, 20, widget=under)]
+    # Every probe lands on a modal screen above the control.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_render_hit", lambda _x, _y: "modal")
+    element = running_bridge.client.list_ui_elements()[0]
+    assert element["covered"] is True and element["clickable"] is False, element
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is False
+    assert clicked["error"] == "UI element has no eligible click"
+    assert renpy._moves == [] and renpy._clicks == []
