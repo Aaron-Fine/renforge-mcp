@@ -8139,8 +8139,8 @@ def test_a_choice_button_that_wraps_its_item_in_a_function_is_the_item(running_b
         calls.append("intercepted")
         menu_item.action()
 
-    items = [types.SimpleNamespace(caption='Get closer.', action=Action("closer")),
-             types.SimpleNamespace(caption='Stay back.', action=Action("back"))]
+    items = [types.SimpleNamespace(caption='Open the hatch.', action=Action("hatch")),
+             types.SimpleNamespace(caption='Wait by the door.', action=Action("door"))]
     screen = ScreenDisplayable()
     screen.scope = {'items': items}
     class Button(_FakeWidget):
@@ -8161,11 +8161,11 @@ def test_a_choice_button_that_wraps_its_item_in_a_function_is_the_item(running_b
     renpy.display.behavior.run = lambda action: action()
     snapshot = classify(running_bridge.client.observe(screenshot=False))
     # One control per item, with its bounds, not a drawn button plus a bound-less item.
-    assert [control['text'] for control in snapshot['controls']] == ['Get closer.', 'Stay back.']
+    assert [control['text'] for control in snapshot['controls']] == ['Open the hatch.', 'Wait by the door.']
     assert all(control.get('bounds') for control in snapshot['controls'])
     acted = running_bridge.client.act(interaction=14, control_id=snapshot['controls'][1]['id'])
     assert acted['ok'] is True, acted
-    assert calls == ["intercepted", "back"]  # the game's own callback ran
+    assert calls == ["intercepted", "door"]  # the game's own callback ran
 
 
 def test_a_screen_key_bound_to_a_click_is_a_control(running_bridge):
@@ -8285,10 +8285,10 @@ def test_progression_hands_back_when_it_comes_round_to_a_line_again(running_brid
 
 
 def test_a_subroutine_line_called_from_another_place_is_not_a_loop(running_bridge, monkeypatch):
-    """Each scene line `call Aside(mae)` says "*Hums*" from one label."""
+    """Each scene line `call Aside(odi)` says "*Hums*" from one label."""
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
     raw["statement"], raw["label"] = {"file": "game/a.rpy", "line": 663}, "Aside"
-    raw["dialogue"] = {"who": "Mae", "what": "*Hums*"}
+    raw["dialogue"] = {"who": "Odile", "what": "*Hums*"}
     bridge.progression["max_steps"] = 10
     stack = []
     monkeypatch.setattr(renpy, "game", types.SimpleNamespace(

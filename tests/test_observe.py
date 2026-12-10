@@ -945,13 +945,13 @@ def test_crossed_transcript_keeps_labels_queued_before_the_first_frame():
 def test_crossed_transcript_records_a_line_the_callback_missed():
     frames = [
         {"event_seq": 4, "label": "start", "dialogue": {"who": None, "what": "One{p}Two"}},
-        {"event_seq": 5, "label": "start", "dialogue": {"who": "Wisp", "what": "You're awake!"}},
+        {"event_seq": 5, "label": "start", "dialogue": {"who": "Wisp", "what": "The tide is out."}},
     ]
 
     assert crossed_transcript([], frames) == [
         {"type": "label", "label": "start"},
         {"type": "say", "who": None, "what": "One\nTwo"},
-        {"type": "say", "who": "Wisp", "what": "You're awake!"},
+        {"type": "say", "who": "Wisp", "what": "The tide is out."},
     ]
 
 
@@ -1441,7 +1441,7 @@ def test_continue_names_a_modal_screen_holding_a_line(monkeypatch, say_dismiss, 
         "interaction": 3,
         "forward": "choose",
         "say_dismiss": say_dismiss,
-        "dialogue": {"who": "Sis", "what": "Forgot something?"},
+        "dialogue": {"who": "Wren", "what": "The kettle is still warm."},
         "screens": [{"name": "say"}, {"name": "stats_page", "modal": True}],
     }
     monkeypatch.setattr(live, "observe", lambda *_a, **_k: dict(observed))
