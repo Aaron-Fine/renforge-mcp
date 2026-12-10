@@ -727,6 +727,49 @@ def test_from_project_without_a_launch_says_to_launch(tmp_path: Path) -> None:
     assert excinfo.value.code == "NO_RUNNING_GAME"
 
 
+def test_bridge_client_dismiss_if_sends_the_pause_opt_in_only_when_asked():
+    token = "dismiss-token"
+    requests = []
+
+    def serve(**kwargs):
+        def handler(line, conn):
+            requests.append(json.loads(line))
+            conn.sendall(b'{"ok": true, "interaction": 7}\n')
+
+        thread, port, _sock = _start_test_server(handler)
+        reply = BridgeClient(BridgeConfig(port=port, token=token)).dismiss_if(interaction=7, **kwargs)
+        thread.join(timeout=1.0)
+        return reply
+
+    assert serve(allow_pause=True) == {"ok": True, "interaction": 7}
+    assert serve()["ok"] is True
+    assert requests[0]["payload"] == {"interaction": 7, "allow_pause": True}
+    assert requests[1]["payload"] == {"interaction": 7}
+
+
+def test_bridge_client_sends_an_act_payload_as_given_with_acts_reply_contract():
+    token = "act-token"
+    requests = []
+    replies = iter([b'{"ok": true, "operation": "click"}\n', b'{"error": "lost"}\n'])
+
+    def send(payload):
+        def handler(line, conn):
+            requests.append(json.loads(line))
+            conn.sendall(next(replies))
+
+        thread, port, _sock = _start_test_server(handler)
+        reply = BridgeClient(BridgeConfig(port=port, token=token)).send_act(payload)
+        thread.join(timeout=1.0)
+        return reply
+
+    payload = {"interaction": 4, "id": "say/go", "observation_id": "o1", "text": "Jun", "submit": False}
+    assert send(payload) == {"ok": True, "operation": "click"}
+    assert requests[0]["command"] == "act" and requests[0]["payload"] == payload
+    # An error without ok:false leaves the outcome unknown, as act reports it.
+    assert send({"interaction": 4, "key": "a"}) == {
+        "error": "lost", "ok": False, "action_outcome": "unknown", "retry_safe": False}
+
+
 @pytest.mark.parametrize("hash_guard", [{"expected_screenshot": "ab" * 32}, {"expected_screenshot_hash": "ab" * 32}])
 def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypatch, hash_guard):
     """The descriptor also sets the coordinate space; dropping it for the hash would misplace the click."""

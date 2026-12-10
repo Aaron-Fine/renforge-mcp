@@ -1,13 +1,21 @@
-"""Classifier and host observe tests. No Ren'Py process."""
+"""Classifier and host play-loop tests for observe, act, and advance_until. No Ren'Py process."""
 
 from __future__ import annotations
 
 import base64
 import hashlib
+from types import SimpleNamespace
 
 import pytest
 
-from renforge.interaction import classify, guard_identity
+from renforge.interaction import (
+    classify,
+    crossed_transcript,
+    guard_act,
+    guard_dismiss,
+    guard_identity,
+    progression_boundary,
+)
 from renforge.observe import apply_screenshot
 
 
@@ -788,3 +796,752 @@ def test_click_element_classifies_the_observation_a_refusal_carries(monkeypatch)
     assert reply["error"] == "unstable"
     assert reply["observation"]["unstable_reason"] == "pause"
     assert "elements" not in reply["observation"]
+
+
+class _FakeBridge:
+    """A bridge client for host-side play tests, without a game.
+
+    ``observe`` returns what *observe* gives (or raises what it raises); the
+    default is to fail the test, for flows that never observe. ``poll_events``
+    returns no events unless *poll* answers for a cursor. ``send_act`` records
+    each payload in ``acts`` and answers with *act(payload)*.
+    """
+
+    def __init__(self, token, *, observe=None, poll=None, act=None):
+        self.config = SimpleNamespace(host="127.0.0.1", port=1, token=token)
+        self._observe = observe
+        self._poll = poll
+        self._act = act
+        self.acts = []
+
+    def send_act(self, payload, **_kwargs):
+        self.acts.append(payload)
+        return self._act(payload)
+
+    def observe(self, **_kwargs):
+        if self._observe is None:
+            raise AssertionError("this flow must not observe")
+        return self._observe()
+
+    def poll_events(self, cursor, **_kwargs):
+        if self._poll is not None:
+            return self._poll(cursor)
+        return {"ok": True, "events": [], "cursor": cursor}
+
+
+def _raise(error):
+    raise error
+
+
+def test_unstable_snapshot_is_not_an_act_token():
+    snapshot = classify(
+        _raw(
+            stable=False,
+            unstable_reason="transition",
+            elements=[_element(screen="choice", widget_id="go", menu_index=0)],
+            screens=[{"name": "choice", "layer": "screens", "modal": True}],
+        )
+    )
+
+    assert snapshot["stable"] is False
+    assert snapshot["unstable_reason"] == "transition"
+    assert guard_act(snapshot, snapshot["interaction"], snapshot["controls"][0]["id"]) == "unstable"
+    assert guard_dismiss(snapshot, snapshot["interaction"]) == "unstable"
+
+
+def test_stale_covered_and_missing_act_guards():
+    snapshot = classify(
+        _raw(
+            elements=[
+                _element(screen="map", widget_id="door", covered=True, clickable=False),
+            ],
+            screens=[{"name": "map", "layer": "master", "modal": True}],
+        )
+    )
+
+    assert guard_act(snapshot, 3, "map/door") == "stale"
+    assert guard_act(snapshot, 4, "map/missing") == "missing"
+    assert guard_act(snapshot, 4, "map/door") == "covered"
+
+
+@pytest.mark.parametrize("phase,stop", [("ended", "end"), ("main_menu", "main_menu")])
+def test_progression_stops_at_engine_menu_even_without_controls(phase, stop):
+    raw = _raw(interaction=1, say_dismiss="dismiss")
+    raw["lifecycle"] = {"phase": phase, "ending": {"reason": "script_return"} if phase == "ended" else None}
+    assert progression_boundary(classify(raw)) == stop
+
+
+@pytest.mark.parametrize("ready,keep_frame", [(True, True), (False, False), (False, True)])
+def test_progression_requires_settled_current_frame_to_report_end(monkeypatch, ready, keep_frame):
+    from renforge.tools import live
+
+    ending = {"id": 1, "reason": "script_return", "statement": {"file": "game/story.rpy", "line": 42}}
+    final = classify(_raw(lifecycle={"phase": "ended", "ending": ending}))
+
+    monkeypatch.setattr(live, "run_native_skip", lambda *args, **kwargs: {
+        "ok": True, "stop": "end", "observation": final, "steps": 1})
+    monkeypatch.setattr(live, "settle", lambda *args, **kwargs:
+                        (final, "ready", None) if ready else
+                        (final if keep_frame else None, "timeout", "no frame"))
+    result = live._advance_with_client("/tmp/ending-frame", _FakeBridge("ending-test"), max_steps=10, timeout=2,
+                                       screenshot=False)
+    assert result["stop"] == ("end" if ready else "timeout")
+    assert result["ending"] == (ending if ready else None)
+    if not ready and not keep_frame:
+        assert result["observation"] is None
+        assert result["last_observation"] == final
+
+
+@pytest.mark.parametrize('initial_stop,unclassified,expected', [
+    ('none', False, 'choose'), ('none', True, 'unsupported'), ('max_steps', False, 'max_steps')])
+def test_progression_reports_settled_boundary_without_replacing_budget_stop(monkeypatch, initial_stop, unclassified, expected):
+    from renforge.tools import live
+
+    final = classify(_raw(interaction=2, elements=[_element(screen='branch_picker', text='Next')],
+                          omitted={'unclassified': unclassified}))
+
+    monkeypatch.setattr(live, 'run_native_skip', lambda *args, **kwargs: {
+        'ok': True, 'stop': initial_stop, 'observation': classify(_raw()), 'steps': 0})
+    monkeypatch.setattr(live, 'settle', lambda *args, **kwargs: (final, 'ready', None))
+    result = live._advance_with_client('/tmp/settled-boundary', _FakeBridge('settled-boundary'), max_steps=10,
+                                       timeout=2, screenshot=False)
+    assert result['stop'] == expected
+    assert result['observation'] == final
+    assert result['steps'] == 0
+
+
+def test_crossed_transcript_keeps_labels_queued_before_the_first_frame():
+    events = [
+        {"seq": 0, "type": "label", "label": "_start"},
+        {"seq": 1, "type": "label", "label": "tick_clock"},
+        {"seq": 2, "type": "label", "label": "chapter1_scene_a"},
+        {"seq": 3, "type": "say", "who": "Guide", "what": "{b}Line one.{/b}"},
+        {"seq": 4, "type": "business", "name": "ignored"},
+        {"seq": 6, "type": "label", "label": "chapter1_scene_b"},
+        {"seq": 7, "type": "say", "who": None, "what": "A stranger appears beside you."},
+    ]
+    frames = [
+        {
+            "event_seq": 5,
+            "label": "chapter1_scene_a",
+            "dialogue": {"who": "Guide", "what": "{b}Line one.{/b}"},
+        },
+        {
+            "event_seq": 8,
+            "label": "chapter1_scene_b",
+            "dialogue": {"who": None, "what": "A stranger appears beside you."},
+        },
+    ]
+
+    assert crossed_transcript(events, frames) == [
+        {"type": "label", "label": "tick_clock"},
+        {"type": "label", "label": "chapter1_scene_a"},
+        {"type": "say", "who": "Guide", "what": "Line one."},
+        {"type": "label", "label": "chapter1_scene_b"},
+        {"type": "say", "who": None, "what": "A stranger appears beside you."},
+    ]
+
+
+def test_crossed_transcript_records_a_line_the_callback_missed():
+    frames = [
+        {"event_seq": 4, "label": "start", "dialogue": {"who": None, "what": "One{p}Two"}},
+        {"event_seq": 5, "label": "start", "dialogue": {"who": "Wisp", "what": "You're awake!"}},
+    ]
+
+    assert crossed_transcript([], frames) == [
+        {"type": "label", "label": "start"},
+        {"type": "say", "who": None, "what": "One\nTwo"},
+        {"type": "say", "who": "Wisp", "what": "You're awake!"},
+    ]
+
+
+def test_advance_until_returns_lines_queued_before_its_first_look(monkeypatch):
+    from renforge.tools import live
+
+    frames = [
+        _raw(
+            interaction=1,
+            label="chapter1_scene_a",
+            dialogue={"who": "Guide", "what": "Line one."},
+            event_seq=5,
+            say_dismiss="dismiss",
+        ),
+        _raw(
+            interaction=2,
+            label="chapter1_scene_b",
+            dialogue=None,
+            event_seq=8,
+            say_dismiss=None,
+            screens=[{"name": "minigame", "layer": "master", "modal": True}],
+            elements=[_element(screen="minigame", text="Skip")],
+        ),
+    ]
+    index = {"i": 0}
+
+    class Client:
+        def __init__(self):
+            self.config = type("Cfg", (), {"host": "127.0.0.1", "port": 9, "token": "tok"})()
+
+        def observe(self, screenshot=False, deadline=None):
+            return frames[min(index["i"], len(frames) - 1)]
+
+        def progression(self, action, operation_id, **_kwargs):
+            # The bridge skips past the line in one operation.
+            if action == "start":
+                index["i"] += 1
+                return {"ok": True, "progression": {"id": operation_id, "active": False,
+                                                    "stop": "choose", "steps": 1}}
+            return {"ok": True, "progression": {"id": operation_id, "steps": 1}}
+
+        def poll_events(self, since=0, deadline=None):
+            events = [
+                {"seq": 1, "type": "label", "label": "hub"},
+                {"seq": 3, "type": "label", "label": "tick_clock"},
+                {"seq": 4, "type": "label", "label": "chapter1_scene_a"},
+                {"seq": 6, "type": "label", "label": "chapter1_scene_b"},
+            ]
+            return {"events": [event for event in events if event["seq"] > since], "cursor": 8}
+
+    client = Client()
+    monkeypatch.setattr(live, "_client", lambda _path: client)
+    monkeypatch.setitem(live._crossed_after, live._key("/tmp/renforge-crossed"), (("127.0.0.1", 9, "tok"), 2))
+
+    result = live.advance_until("/tmp/renforge-crossed", max_steps=5, timeout=2, screenshot=False)
+
+    assert result["stop"] == "choose"
+    assert result["steps"] == 1
+    assert result["crossed"] == [
+        {"type": "label", "label": "tick_clock"},
+        {"type": "label", "label": "chapter1_scene_a"},
+        {"type": "say", "who": "Guide", "what": "Line one."},
+        {"type": "label", "label": "chapter1_scene_b"},
+    ]
+    assert live._crossed_after[live._key("/tmp/renforge-crossed")][1] == 8
+
+    again = live.advance_until("/tmp/renforge-crossed", max_steps=1, timeout=2, screenshot=False)
+    assert again["crossed"] == []
+
+
+def test_advance_until_rejects_bad_budgets():
+    from renforge.tools import live
+
+    for budget in ({"max_steps": 0}, {"max_steps": True}, {"timeout": 0.0}, {"timeout": float("nan")}):
+        result = live.advance_until("/tmp/renforge-bad-budget", **budget)
+        assert result["ok"] is False
+        assert result["stop"] == "invalid_arguments"
+
+
+def test_event_occurrences_preserve_repeated_lines_and_deduplicate_frames():
+    events = [
+        {"seq": 1, "type": "say", "say_id": 1, "who": "A", "what": "Yes."},
+        {"seq": 2, "type": "say", "say_id": 2, "who": "A", "what": "Yes."},
+        {"seq": 3, "type": "say", "say_id": 3, "who": "B", "what": "Yes."},
+    ]
+    frames = [{"event_seq": 2, "say_id": 2, "dialogue": {"who": "A", "what": "Yes."}}]
+    assert crossed_transcript(events, frames) == [
+        {"type": "say", "who": "A", "what": "Yes."},
+        {"type": "say", "who": "A", "what": "Yes."},
+        {"type": "say", "who": "B", "what": "Yes."},
+    ]
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf"), True])
+def test_action_validation_rejects_nonfinite_numbers_before_dispatch(number):
+    from renforge.interaction import validate_act_payload
+
+    assert validate_act_payload({"interaction": 4, "id": "map/scroll", "x": 1, "y": number}) == "value_required"
+
+
+def test_identity_guards_include_session_and_rebuilt_controls():
+    snapshot = classify(_raw(session_id="launch-a", observation_id="revision-a",
+                             elements=[_element(widget_id="go")]))
+    assert guard_act(snapshot, 4, "say/go", session_id="launch-a", observation_id="revision-a") is None
+    assert guard_act(snapshot, 4, "say/go", session_id="launch-b") == "stale"
+    assert guard_act(snapshot, 4, "say/go", observation_id="revision-b") == "stale"
+
+
+def test_act_reports_followup_failure_without_retrying_successful_input(monkeypatch):
+    from renforge.tools import live
+    from renforge.bridge.client import BridgeError
+
+    client = _FakeBridge("followup", observe=lambda: _raise(BridgeError("disconnected")),
+                         act=lambda _payload: {"ok": True, "operation": "click"})
+    monkeypatch.setattr(live, "_client", lambda path: client)
+    result = live.act("/tmp/action-flow", 4, "say/go", timeout=1)
+    assert result["ok"] is True
+    assert result["action_outcome"] == "succeeded"
+    assert result["observation_status"] == "transport_error"
+    assert result["observation"] is None
+    assert len(client.acts) == 1
+
+
+def test_act_forwards_its_guard_then_progresses(monkeypatch):
+    from renforge.tools import live
+
+    client = _FakeBridge("act-progress", act=lambda _payload: {"ok": True})
+    monkeypatch.setattr(live, "_client", lambda path: client)
+    calls = []
+
+    def progress(project, active_client, **kwargs):
+        calls.append((active_client, kwargs))
+        return {"ok": True, "stop": "choose", "steps": 2,
+                "observation": classify(_raw()), "observation_status": "ready", "crossed": []}
+
+    monkeypatch.setattr(live, "_advance_with_client", progress)
+    result = live.act("/tmp/action-flow", 4, "say/go", screenshot=False, session_id="a", observation_id="old")
+    assert client.acts == [{"interaction": 4, "id": "say/go", "session_id": "a", "observation_id": "old"}]
+    assert result["observation_status"] == "ready"
+    assert result["progress"]["stop"] == "choose"
+    assert result["progress"]["steps"] == 2
+    assert calls[0][0] is client and calls[0][1]["screenshot"] is False
+
+
+def test_rendered_frame_replaces_raw_callback_text_for_the_same_occurrence():
+    events = [{"seq": 1, "type": "say", "say_id": 1, "who": None, "what": "Hello [name]."}]
+    frames = [{"event_seq": 1, "say_id": 1, "dialogue": {"who": None, "what": "Hello Jun."}}]
+    assert crossed_transcript(events, frames) == [{"type": "say", "who": None, "what": "Hello Jun."}]
+
+
+def test_lost_action_reply_is_explicitly_uncertain(monkeypatch):
+    from renforge.tools import live
+    from renforge.bridge.client import BridgeProtocolError
+    from renforge.util.frames import FRAME_TIMEOUT
+
+    class Client:
+        def send_act(self, payload, **kwargs):
+            raise BridgeProtocolError("timed out waiting for a frame", code=FRAME_TIMEOUT)
+
+    monkeypatch.setattr(live, "_client", lambda path: Client())
+    result = live.act("/tmp/lost-action", 4, "say/go")
+    assert result["action_outcome"] == "unknown"
+    assert result["retry_safe"] is False
+    assert result["observation_status"] == "timeout"
+
+
+def test_stale_action_returns_classified_fresh_observation(monkeypatch):
+    from renforge.tools import live
+
+    class Client:
+        def send_act(self, payload, **kwargs):
+            return {"ok": False, "error": "stale", "observation": _raw(interaction=5)}
+
+    monkeypatch.setattr(live, "_client", lambda path: Client())
+    result = live.act("/tmp/stale-action", 4, "say/go", screenshot=False)
+    assert result["action_outcome"] == "refused"
+    assert result["observation"]["interaction"] == 5
+    assert "controls" in result["observation"]
+    assert result["observation_status"] == "ready"
+
+
+def test_an_unstable_refusal_reports_its_current_observation_as_ready(monkeypatch):
+    """A key pressed during a splash-screen pause is refused at once."""
+    from renforge.tools import live
+
+    class Client:
+        def send_act(self, payload, **kwargs):
+            return {"ok": False, "error": "unstable",
+                    "observation": _raw(stable=False, unstable_reason="pause", dialogue=None)}
+
+    monkeypatch.setattr(live, "_client", lambda path: Client())
+    result = live.act("/tmp/unstable-action", 4, key="escape", screenshot=False)
+    assert result["action_outcome"] == "refused"
+    assert result["observation_status"] == "ready"
+    assert result["observation"]["unstable_reason"] == "pause"
+    assert "observe again" in result["hint"]
+
+
+def test_settle_rejects_departing_stable_frame(monkeypatch):
+    from renforge.progression import settle
+    frames = iter([
+        _raw(interaction=1, observation_id="old"),
+        _raw(interaction=1, observation_id="old", stable=False),
+        _raw(interaction=2, observation_id="new"),
+        _raw(interaction=2, observation_id="new"),
+    ])
+    import time
+    result, status, error = settle(lambda shot: next(frames), time.monotonic() + 1, screenshot=False)
+    assert status == "ready" and error is None
+    assert result["interaction"] == 2
+
+
+def test_settle_accepts_a_screen_that_keeps_changing_within_one_interaction():
+    """A music room: a timer rebuilds its buttons every frame."""
+    from renforge.progression import settle
+    import itertools
+    import time
+    counter = itertools.count()
+    result, status, error = settle(
+        lambda shot: _raw(interaction=3, observation_id="frame-%d" % next(counter)),
+        time.monotonic() + 2, screenshot=True)
+    assert status == "ready" and error is None
+    assert result["interaction"] == 3
+    # Unstable frames do not count toward the run.
+    flicker = itertools.count()
+    result, status, _error = settle(
+        lambda shot: _raw(interaction=3, observation_id="f%d" % next(flicker), stable=False),
+        time.monotonic() + 0.3, screenshot=False)
+    assert status == "timeout" and result is None
+    # Inside a pause when the budget ends: the pause is the current state.
+    result, status, _error = settle(
+        lambda shot: _raw(interaction=4, stable=False, unstable_reason="pause"),
+        time.monotonic() + 0.2, screenshot=True)
+    assert status == "ready" and result["unstable_reason"] == "pause"
+
+
+def test_settle_starts_a_new_run_when_the_screenshot_shows_a_new_interaction(monkeypatch):
+    """The old interaction's run of reads must not count for the next one."""
+    from renforge import progression
+    import time
+    monkeypatch.setattr(progression, "POLL_SECONDS", 0.001)
+    reads = []
+
+    def fetch(shot):
+        # Four changing reads of interaction 1, then interaction 2 changing on every read.
+        n = len(reads)
+        reads.append(n)
+        return _raw(interaction=1 if n < 4 else 2, observation_id="r%d" % n)
+
+    result, status, _error = progression.settle(fetch, time.monotonic() + 2, screenshot=True)
+    assert status == "ready" and result["interaction"] == 2
+    # A fresh interaction that never repeats needs a full run of plain reads plus the screenshot.
+    second = len(reads) - 4
+    assert second >= progression.SETTLE_SAME_INTERACTION + 1, second
+
+
+def test_a_pause_that_outlasts_any_short_pause_is_clicked_past_once(monkeypatch):
+    """A {w=1.0}{nw} line still pausing after a short pause is clicked past, not waited out."""
+    import time
+    from renforge import progression
+    monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 0.05)
+    stuck = _raw(interaction=7, stable=False, unstable_reason="pause", say_dismiss="dismiss",
+                 session_id="s1", observation_id="o1")
+    verdicts = []
+
+    def nudge(interaction):
+        # The bridge's own verdict on the fresh frame, as dismiss_if computes it.
+        snapshot = classify(stuck)
+        verdicts.append(guard_dismiss(snapshot, interaction, session_id="s1", observation_id="o1",
+                                      allow_pause=True))
+        return {"ok": verdicts[-1] is None, "error": verdicts[-1]}
+
+    class Client:
+        def progression(self, *args, **kwargs):
+            raise AssertionError("progression must not start from an unstable frame")
+
+    progression.run_native_skip(Client(), lambda shot: stuck, max_steps=5,
+                                deadline=time.monotonic() + 0.3, total_deadline=time.monotonic() + 0.4,
+                                nudge=nudge)
+    assert verdicts == [None]
+    # Without a way to click (no nudge), it only waits.
+    waited = progression.run_native_skip(Client(), lambda shot: stuck, max_steps=5,
+                                         deadline=time.monotonic() + 0.1, total_deadline=time.monotonic() + 0.2)
+    assert waited["ok"] is True and waited["stop"] == "timeout"
+    assert verdicts == [None]
+
+
+def test_the_stuck_pause_timer_starts_when_the_pause_appears(monkeypatch):
+    """A long transition before a short pause must not make that pause look stuck."""
+    from renforge import progression
+
+    # A fake clock: each read costs 10 ms and a sleep advances it, so no
+    # wall-clock stall on a busy runner can change what the loop sees.
+    clock = {"now": 1000.0}
+
+    def sleep(seconds):
+        clock["now"] += max(seconds, 0.001)
+
+    # Replace only progression's own ``time`` name: patching attributes of the
+    # shared time module would also stall threads other tests leaked.
+    monkeypatch.setattr(progression, "time", SimpleNamespace(monotonic=lambda: clock["now"], sleep=sleep))
+    monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 1.5)
+    transition = _raw(interaction=7, stable=False, unstable_reason="transition",
+                      session_id="s1", observation_id="t1")
+    pause = _raw(interaction=8, stable=False, unstable_reason="pause", say_dismiss="dismiss",
+                 session_id="s1", observation_id="p1")
+    other_pause = _raw(interaction=9, stable=False, unstable_reason="pause", say_dismiss="dismiss",
+                       session_id="s1", observation_id="p2")
+    start = clock["now"]
+    nudged_at = []
+
+    def fetch(_shot):
+        clock["now"] += 0.01
+        elapsed = clock["now"] - start
+        if elapsed < 2.0:
+            return transition          # longer than STUCK_PAUSE_SECONDS
+        if elapsed < 3.0:
+            return pause               # a fresh pause, shorter than it
+        return other_pause             # a new interaction: its own timer
+
+    class Client:
+        def progression(self, *args, **kwargs):
+            raise AssertionError("progression must not start from an unstable frame")
+
+    def nudge(interaction):
+        nudged_at.append((interaction, clock["now"] - start))
+        return {"ok": True}
+
+    progression.run_native_skip(Client(), fetch, max_steps=5, deadline=start + 6.0,
+                                total_deadline=start + 7.0, nudge=nudge)
+    # Only the last pause stayed a pause past the limit, measured from when it appeared.
+    assert len(nudged_at) == 1, nudged_at
+    interaction, when = nudged_at[0]
+    assert interaction == 9
+    assert 3.0 + 1.5 <= when < 3.0 + 1.5 + 0.1, when
+
+
+def test_progression_stops_before_unclassified_input():
+    raw = _raw(omitted={'unclassified': True, 'focus_truncated': False})
+    assert progression_boundary(classify(raw)) == 'unsupported'
+
+
+@pytest.mark.parametrize('exit_code,expected', [(None, 'transport_error'), (0, 'exited'), (1, 'crash')])
+def test_process_failure_preserves_last_observation_without_confirming_an_end(monkeypatch, exit_code, expected):
+    from renforge.tools import live
+    from renforge.bridge.client import BridgeError
+    from renforge.progression import failure_status
+    last = classify(_raw(lifecycle={'phase': 'playing', 'ending': None}))
+    process = SimpleNamespace(poll=lambda: exit_code)
+
+    client = _FakeBridge('process-test', observe=lambda: _raise(BridgeError('disconnected')))
+    monkeypatch.setitem(live._SESSIONS, live._key('/tmp/process-ending'), SimpleNamespace(client=client, process=process))
+    monkeypatch.setattr(live, 'run_native_skip', lambda *args, **kwargs: {
+        'ok': False, 'stop': 'transport_error', 'steps': 1, 'observation': last})
+    result = live._advance_with_client('/tmp/process-ending', client, max_steps=10, timeout=1, screenshot=False)
+    assert failure_status(BridgeError('disconnected'), process) == expected
+    assert result['observation_status'] == expected
+    assert result['stop'] == expected
+    assert result['ending'] is None
+    assert result['last_observation'] == last
+    if exit_code is not None:
+        assert result['process']['exit_code'] == exit_code
+
+
+def test_a_poll_that_fails_once_does_not_truncate_the_transcript(monkeypatch):
+    """A busy main thread timed out one poll; the next resumed from the cursor."""
+    from renforge.tools import live
+    from renforge.bridge.client import BridgeError
+    polls = []
+
+    def poll(cursor):
+        polls.append(cursor)
+        if len(polls) == 1:
+            raise BridgeError('timed out waiting for a frame')
+        return {'ok': True, 'events': [], 'cursor': cursor + 1}
+
+    client = _FakeBridge('poll-test', observe=lambda: _raw(interaction=3, observation_id='same'), poll=poll)
+    monkeypatch.setitem(live._SESSIONS, live._key('/tmp/poll-retry'), SimpleNamespace(client=client, process=None))
+
+    def skip(_client, _fetch, *, between, **_kwargs):
+        between()
+        between()
+        return {'ok': True, 'stop': 'choose', 'steps': 2, 'observation': None}
+
+    monkeypatch.setattr(live, 'run_native_skip', skip)
+    result = live._advance_with_client('/tmp/poll-retry', client, max_steps=10, timeout=2, screenshot=False)
+    assert result['crossed_truncated'] is False
+    assert polls[1] == polls[0]  # the retry asked from the same cursor
+
+
+def test_observation_id_alone_guards_act():
+    from renforge.interaction import validate_act_payload
+
+    snapshot = classify(_raw(observation_id="obs-1", session_id="s-1",
+                             elements=[_element(screen="hub", text="Go", action="Jump('x')")]))
+    control = snapshot["controls"][0]["id"]
+
+    assert validate_act_payload({"id": control, "observation_id": "obs-1"}) is None
+    assert validate_act_payload({"id": control}) == "stale"
+    assert guard_act(snapshot, None, control, observation_id="obs-1") is None
+    assert guard_act(snapshot, None, control, observation_id="obs-0") == "stale"
+    assert guard_act(snapshot, None, control) == "stale"
+    # The legacy interaction guard still works on its own.
+    assert guard_act(snapshot, 4, control) is None
+    assert guard_act(snapshot, 3, control, observation_id="obs-1") == "stale"
+
+
+def test_seen_marks_repeated_statements_and_lines():
+    assert classify(_raw(seen=True))["seen"] is True
+    assert classify(_raw(seen=False))["seen"] is False
+    assert classify(_raw())["seen"] is None
+
+    events = [
+        {"seq": 1, "type": "say", "who": "Elder", "what": "Attack?", "say_id": 1, "seen": False},
+        {"seq": 2, "type": "say", "who": "Elder", "what": "You fell.", "say_id": 2, "seen": False},
+        {"seq": 3, "type": "say", "who": "Elder", "what": "Attack?", "say_id": 3, "seen": True},
+    ]
+    assert crossed_transcript(events, []) == [
+        {"type": "say", "who": "Elder", "what": "Attack?"},
+        {"type": "say", "who": "Elder", "what": "You fell."},
+        {"type": "say", "who": "Elder", "what": "Attack?", "seen": True},
+    ]
+
+
+def test_the_dismiss_guard_agrees_with_classify_about_kept_up_hud_buttons():
+    """The bridge's dismiss_if spun on a kept-up HUD: classify said dismiss, the guard refused."""
+    hud = [_element(screen="notebook_button", action="Show('Notebook')", text="Notebook")]
+    screens = [{"name": "say", "layer": "screens", "modal": False},
+               {"name": "notebook_button", "layer": "screens", "modal": False, "kept_up": True}]
+    frames = [_raw(interaction=1, elements=hud, screens=screens),
+              _raw(interaction=2, say_dismiss=None, elements=[_element(screen="choice", menu_index=0, text="Go")],
+                   screens=[{"name": "choice", "layer": "screens", "modal": True}])]
+    line = classify(frames[0])
+    assert line["forward"] == "dismiss"
+    assert guard_dismiss(line, 1) is None
+    # The same HUD shown with this moment still stops the line.
+    called = classify(_raw(elements=hud, screens=[dict(s, kept_up=False) for s in screens]))
+    assert guard_dismiss(called, 4) == "not_dismiss"
+    # The menu after the line is a decision, which the guard never dismisses.
+    menu = classify(frames[1])
+    assert menu["forward"] == "choose"
+    assert guard_dismiss(menu, 2) == "not_dismiss"
+
+
+def test_dismiss_on_a_pending_pause_needs_the_explicit_pause_opt_in():
+    """Only the stuck-pause nudge may click a frame that is still a pause."""
+    pause = classify(_raw(interaction=7, stable=False, unstable_reason="pause",
+                          session_id="s1", observation_id="o1"))
+    assert guard_dismiss(pause, 7) == "unstable"
+    assert guard_dismiss(pause, 7, allow_pause=True) is None
+    assert guard_dismiss(pause, None, observation_id="o1", allow_pause=True) is None
+    # The opt-in skips only the stability check.
+    assert guard_dismiss(pause, 7, session_id="other", allow_pause=True) == "stale"
+    assert guard_dismiss(pause, 7, observation_id="other", allow_pause=True) == "stale"
+    assert guard_dismiss(pause, 8, allow_pause=True) == "stale"
+    hard = classify(_raw(stable=False, unstable_reason="pause", say_dismiss="dismiss_hard_pause"))
+    assert guard_dismiss(hard, 4, allow_pause=True) == "not_dismiss"
+    transition = classify(_raw(stable=False, unstable_reason="transition"))
+    assert guard_dismiss(transition, 4, allow_pause=True) == "unstable"
+    not_ready = classify(_raw(stable=False, unstable_reason="not_ready"))
+    assert guard_dismiss(not_ready, 4, allow_pause=True) == "unstable"
+
+
+def test_dismiss_past_optional_controls_still_refuses_menus_and_modals():
+    hotspot = [_element(screen="shrine", role="hotspot", widget_id="touch")]
+    line = classify(_raw(elements=hotspot))
+    assert guard_dismiss(line, 4) == "not_dismiss"
+    assert guard_dismiss(line, 4, past_optional_controls=True) is None
+    modal = classify(_raw(elements=hotspot, screens=[{"name": "shrine", "layer": "screens", "modal": True}]))
+    assert guard_dismiss(modal, 4, past_optional_controls=True) == "not_dismiss"
+    menu = classify(_raw(say_dismiss=None, elements=[_element(screen="choice", menu_index=0, text="Go")]))
+    assert guard_dismiss(menu, 4, past_optional_controls=True) == "not_dismiss"
+
+
+@pytest.mark.parametrize(
+    ("say_dismiss", "expected"),
+    [
+        ("dismiss", "The line waits under the modal screen stats_page: close it"),
+        (None, "Nothing to continue: the game is waiting for one of its controls."),
+    ],
+)
+def test_continue_names_a_modal_screen_holding_a_line(monkeypatch, say_dismiss, expected):
+    from renforge.tools import live
+
+    observed = {
+        "observation_id": "o1",
+        "interaction": 3,
+        "forward": "choose",
+        "say_dismiss": say_dismiss,
+        "dialogue": {"who": "Sis", "what": "Forgot something?"},
+        "screens": [{"name": "say"}, {"name": "stats_page", "modal": True}],
+    }
+    monkeypatch.setattr(live, "observe", lambda *_a, **_k: dict(observed))
+    # The bridge refuses to click past a line a modal screen holds.
+    monkeypatch.setattr(live, "_with_client", lambda *_a, **_k: {"ok": False, "error": "modal"})
+    monkeypatch.setattr(live, "advance_until", lambda *_a, **_k: {
+        "ok": True, "stop": "choose", "steps": 0, "observation": dict(observed),
+        "observation_status": "ready"})
+
+    result = live.play("/tmp/renforge-modal-line", "o1", timeout=0.2)
+
+    assert result["hint"].startswith(expected)
+
+
+def test_a_reply_that_times_out_while_the_game_is_busy_is_asked_again():
+    """Entering a scene can hold the main thread past one reply's deadline."""
+    import time
+
+    from renforge.progression import run_native_skip, settle
+
+    busy = {"ok": False, "status": "timeout", "error": "timed out waiting for a frame"}
+    frames = iter([busy, _raw(interaction=2, observation_id="new"), _raw(interaction=2, observation_id="new")])
+    result, status, error = settle(lambda shot: next(frames), time.monotonic() + 2, screenshot=False)
+    assert status == "ready" and error is None and result["interaction"] == 2
+
+    # Progression polls again too, and a menu it then sees is its stop.
+    menu = _raw(interaction=3, observation_id="menu", say_dismiss=None, dialogue=None,
+                screens=[{"name": "choice", "layer": "screens", "modal": True}],
+                elements=[_element(screen="choice", text="Go", menu_index=0)])
+    replies = iter([busy, menu])
+    progress = run_native_skip(None, lambda shot: next(replies), max_steps=5,
+                               deadline=time.monotonic() + 2, total_deadline=time.monotonic() + 2)
+    assert progress["ok"] is True and progress["stop"] == "choose"
+
+    # Out of budget, a timeout is still reported.
+    stuck = iter([busy] * 100)
+    result, status, error = settle(lambda shot: next(stuck), time.monotonic() + 0.01, screenshot=False)
+    assert status == "timeout"
+
+
+def test_act_on_an_id_the_screen_does_not_list_says_so(monkeypatch):
+    from renforge.tools import live
+
+    current = {"ok": True, "observation_id": "obs_2", "controls": [{"id": "choice/item/0"}]}
+    monkeypatch.setattr(live, "act", lambda *_a, **_k: {"ok": False, "error": "missing",
+                                                        "action_outcome": "refused"})
+    monkeypatch.setattr(live, "observe", lambda *_a, **_k: dict(current))
+    result = live.play("/game", "obs_1", "choice/item/7", screenshot=False)
+    assert result["error"] == "missing"
+    assert "'choice/item/7' is not a control" in result["message"]
+    assert result["observation"]["observation_id"] == "obs_2"
+
+
+@pytest.mark.parametrize(("payload", "error"), [
+    ({"interaction": 4}, "missing"),
+    ({"interaction": "4", "id": "say/go"}, "stale"),
+    ({"interaction": 4, "id": "say/go", "session_id": ""}, "stale"),
+    ({"interaction": 4, "key": "a", "id": "say/go"}, "key_or_control"),
+    ({"interaction": 4, "key": "a", "text": "x"}, "key_or_control"),
+    ({"interaction": 4, "id": "say/go", "text": 5}, "text_required"),
+    ({"interaction": 4, "id": "say/go", "x": "left"}, "value_required"),
+    ({"interaction": 4, "id": "say/go", "drop": 3}, "unsupported"),
+    ({"interaction": 4, "id": "say/go", "hold": True}, "unsupported"),
+    ({"interaction": 4, "key": "a", "hold": "yes"}, "unsupported"),
+    ({"interaction": 4, "id": "say/go", "text": "x", "submit": "yes"}, "unsupported"),
+    ({"interaction": 4, "id": "say/go", "input": "x", "value": 1}, "unsupported"),
+    ({"interaction": 4, "id": "say/go", "input": {"z": 1}}, "unsupported_input"),
+    ({"interaction": 4, "id": "say/go", "input": [1, 2]}, "unsupported_input"),
+])
+def test_act_payload_refusals_come_before_the_bridge(payload, error):
+    from renforge.interaction import validate_act_payload
+
+    assert validate_act_payload(payload) == error
+
+
+@pytest.mark.parametrize(("args", "kwargs", "error"), [
+    (("",), {}, "observation_id from renforge_observe is required"),
+    (("o1",), {"timeout": 0}, "timeout must be a number from 0.1 to 120 seconds"),
+    (("o1",), {"timeout": True}, "timeout must be a number from 0.1 to 120 seconds"),
+    (("o1",), {"screenshot": "yes"}, "screenshot must be a boolean"),
+    (("o1", None, "text"), {}, "value needs a control id"),
+    (("o1", ""), {}, "id must be a control id or key/<name>"),
+    (("o1", "key/a", "down"), {}, "a key takes value true (hold), false (release), or nothing (tap)"),
+])
+def test_play_refuses_bad_arguments_without_touching_the_game(monkeypatch, args, kwargs, error):
+    from renforge.tools import live
+
+    def untouched(*_args, **_kwargs):
+        raise AssertionError("a refused step must not reach the game")
+
+    monkeypatch.setattr(live, "_client", untouched)
+    monkeypatch.setattr(live, "observe", untouched)
+    assert live.play("/tmp/renforge-play-args", *args, **kwargs) == {"ok": False, "error": error}
+
+
+def test_act_refuses_bad_options_before_sending_anything(monkeypatch):
+    from renforge.tools import live
+
+    monkeypatch.setattr(live, "_client", lambda _path: (_ for _ in ()).throw(AssertionError("sent")))
+    base = {"interaction": 4, "control_id": "say/go"}
+    assert live.act("/tmp/g", **base, screenshot="yes")["error"] == "observation and input options must be booleans"
+    assert live.act("/tmp/g", **base, timeout=500)["error"] == "timeout must be a number from 0.1 to 120 seconds"
+    assert live.act("/tmp/g", **base, max_steps=0)["error"] == "max_steps must be an integer from 1 to 200"
