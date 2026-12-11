@@ -171,3 +171,50 @@ def test_autopilot_progress_does_not_follow_a_link_at_the_leaf(tmp_path, monkeyp
     report = autopilot_module.autopilot(object(), project, max_runs=1, max_steps=2, settle=0)
     assert report["runs"] == 1
     assert outside.read_text(encoding="utf-8") == "keep"
+
+
+def test_two_choices_with_the_same_caption_are_both_explored(tmp_path, monkeypatch) -> None:
+    """Autopilot picks by the listed index, so a repeated caption is not refused as ambiguous."""
+    import shutil
+
+    import renforge.autopilot as autopilot_module
+    from renforge.project import RenpyProject
+
+    project_root = tmp_path / "demo"
+    shutil.copytree(_DEMO / "game", project_root / "game")
+    picked = []
+
+    class _RepeatingCaptionClient:
+        def __init__(self):
+            self.chosen = False
+
+        def poll_events(self, since=0):
+            return {"events": [], "cursor": since}
+
+        def list_menu_choices(self):
+            if self.chosen:
+                return []
+            return [{"index": 3, "text": "Repeat"}, {"index": 4, "text": "Repeat"}]
+
+        def select_choice(self, text=None, index=None):
+            if index is None:
+                return {"ok": False, "error": "ambiguous choice; provide its listed index"}
+            picked.append(index)
+            self.chosen = True
+            return {"ok": True}
+
+        def advance(self):
+            return {"ok": True}
+
+    class _Session:
+        def __init__(self):
+            self.client = _RepeatingCaptionClient()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(autopilot_module, "launch_with_bridge", lambda *_a, **_k: _Session())
+    report = autopilot_module.autopilot(object(), RenpyProject(project_root), max_runs=2, max_steps=3, settle=0)
+    assert report["choice_errors"] == []
+    assert report["choices_explored"] == 2
+    assert sorted(picked) == [3, 4]

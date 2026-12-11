@@ -99,6 +99,19 @@ def test_dialogue_what_drops_text_tags():
     assert paragraph["dialogue"]["what"] == "One\nTwo"
 
 
+def test_text_the_bridge_already_stripped_keeps_its_literal_braces():
+    """Stripping twice would drop an escaped brace: ``{{b}}`` is ``{b}`` once, nothing twice."""
+    plain = classify(_raw(plain_text=True, dialogue={"who": "GUIDE", "what": "Press {b} now"},
+                          readout=[{"screen": "hud", "text": "Score {b}"}]))
+    assert plain["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+    assert [item["text"] for item in plain["readout"]] == ["Score {b}"]
+    # A reply without the flag (an older bridge, a hand-built raw) is stripped here.
+    legacy = classify(_raw(dialogue={"who": None, "what": "Press {{b}} now"},
+                           readout=[{"screen": "hud", "text": "Score {{b}}"}]))
+    assert legacy["dialogue"]["what"] == "Press {b} now"
+    assert [item["text"] for item in legacy["readout"]] == ["Score {b}"]
+
+
 def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     from renforge.interaction import strip_text_tags
     assert strip_text_tags("Hello.{p=1.0}World") == "Hello.\nWorld"
@@ -123,6 +136,15 @@ def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     nameless = classify(_raw(dialogue={"who": "{noalt}{/noalt}", "what": "She smiles."}))
     assert nameless["dialogue"] == {"who": None, "what": "She smiles."}
     assert classify(_raw(dialogue={"who": "{b}Adeline{/b}", "what": "Hi."}))["dialogue"]["who"] == "Adeline"
+
+
+def test_only_the_say_screen_texts_are_dropped_as_dialogue():
+    """A HUD that shows the speaker's name is not the say window repeating it."""
+    snapshot = classify(_raw(dialogue={"who": "Mira", "what": "A fine name."}, dialogue_screen="say",
+                             readout=[{"screen": "say", "text": "Mira"},
+                                      {"screen": "say", "text": "A fine name."},
+                                      {"screen": "party_hud", "text": "Mira"}]))
+    assert snapshot["readout"] == [{"screen": "party_hud", "text": "Mira"}]
 
 
 def test_readout_does_not_change_forward_or_become_a_control():
@@ -1371,3 +1393,50 @@ def test_act_on_an_id_the_screen_does_not_list_says_so(monkeypatch):
     assert result["error"] == "missing"
     assert "'choice/item/7' is not a control" in result["message"]
     assert result["observation"]["observation_id"] == "obs_2"
+
+
+def test_a_kept_up_screen_is_one_name_on_one_layer():
+    """An old HUD ``panel`` kept up on overlay does not hide a new ``panel`` on screens."""
+    old_hud = _element(screen="panel", action="Show('Map')", text="Map", layer="overlay", ordinal=0)
+    story = _element(screen="panel", action="Jump('cellar')", text="Go down", layer="screens", ordinal=1)
+    screens = [{"name": "say", "layer": "screens", "modal": False},
+               {"name": "panel", "layer": "overlay", "modal": False, "kept_up": True},
+               {"name": "panel", "layer": "screens", "modal": False}]
+    snapshot = classify(_raw(elements=[old_hud, story], screens=screens))
+    assert snapshot["forward"] == "choose"
+    # The disclaimer rule: interface buttons on the kept-up panel stay chrome.
+    chrome = _element(screen="panel", action="MainMenu", layer="overlay", chrome=True)
+    own = _element(screen="panel", action="Quit", layer="screens", chrome=True, ordinal=1)
+    menu = classify(_raw(elements=[chrome, own], screens=screens[1:], dialogue=None, say_dismiss=None))
+    assert [c["action"] for c in menu["controls"]] == ["Quit"]
+    assert [c["action"] for c in menu["chrome"]] == ["MainMenu"]
+
+
+def test_a_refused_choice_carries_a_classified_observation(monkeypatch) -> None:
+    """A refusal's bridge records come back in the observation's shape, without a PNG."""
+    from renforge.tools import live
+
+    class _Client:
+        def select_choice(self, **_kwargs):
+            return {"ok": False, "error": "stale", "observation": _raw()}
+
+    monkeypatch.setattr(live, "_with_client", lambda _project, fn: fn(_Client()))
+    reply = live.select_choice("project", text="Go", interaction=3)
+
+    assert reply["ok"] is False and reply["error"] == "stale"
+    assert reply["observation"]["forward"] == classify(_raw())["forward"]
+    assert "elements" not in reply["observation"] and "_png" not in reply["observation"]
+
+
+def test_wait_until_without_a_running_game_returns_the_code(monkeypatch) -> None:
+    """renforge_wait_until answers NO_RUNNING_GAME like the other live tools."""
+    from renforge.bridge.client import BridgeNotRunningError
+    from renforge.tools import live
+
+    def not_running(_project):
+        raise BridgeNotRunningError("no game is running", code="NO_RUNNING_GAME")
+
+    monkeypatch.setattr(live, "_client", not_running)
+    reply = live.wait_until("project", label="start", timeout=0)
+
+    assert reply == {"ok": False, "code": "NO_RUNNING_GAME", "error": "no game is running"}

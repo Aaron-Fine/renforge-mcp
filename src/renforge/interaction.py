@@ -496,16 +496,21 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
     return notes
 
 
+def _plain(raw: Mapping[str, Any], text: str) -> str:
+    """``text`` without text tags, unless the bridge already removed them (``plain_text``)."""
+    return text if raw.get("plain_text") is True else strip_text_tags(text)
+
+
 def _dialogue(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     dialogue = raw.get("dialogue")
     if not isinstance(dialogue, Mapping):
         return None
     who = dialogue.get("who") if isinstance(dialogue.get("who"), str) else None
     if isinstance(who, str):
-        who = strip_text_tags(who).strip() or None
+        who = _plain(raw, who).strip() or None
     what = dialogue.get("what") if isinstance(dialogue.get("what"), str) else None
     if isinstance(what, str):
-        what = strip_text_tags(what) or None
+        what = _plain(raw, what) or None
     if who is None and what is None:
         return None
     return {"who": who, "what": what}
@@ -521,7 +526,7 @@ def _readout(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
         text = item.get("text")
         if not isinstance(text, str):
             continue
-        text = strip_text_tags(text)
+        text = _plain(raw, text)
         if not text:
             continue
         if len(text) > READOUT_TEXT_LIMIT:
@@ -544,12 +549,20 @@ def _readout(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
-def _without_dialogue(readout: list[dict[str, Any]], dialogue: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """Drop readout that only repeats the say window's name and line; ``dialogue`` has them."""
+def _without_dialogue(readout: list[dict[str, Any]], dialogue: Mapping[str, Any] | None,
+                      raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Drop readout that only repeats the say window's name and line; ``dialogue`` has them.
+
+    When the bridge names the say screen the line came from
+    (``dialogue_screen``), only that screen's texts are dropped: a HUD that
+    shows the speaker's name keeps it. Without a name, any matching text goes.
+    """
     if not dialogue:
         return readout
     said = {dialogue.get("who"), dialogue.get("what")} - {None}
-    return [record for record in readout if record.get("text") not in said]
+    source = raw.get("dialogue_screen") if isinstance(raw.get("dialogue_screen"), str) else None
+    return [record for record in readout
+            if record.get("text") not in said or (source is not None and record.get("screen") != source)]
 
 
 def _statement(raw: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -565,6 +578,15 @@ def _statement(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"file": file_name, "line": line}
 
 
+def _on_screen(control: Mapping[str, Any], layers: Mapping[Any, str | None],
+               screens: list[dict[str, Any]]) -> bool:
+    """Whether ``control`` belongs to one of ``screens``: same name, and same layer when both are known."""
+    name = control.get("screen")
+    layer = layers.get(control.get("id"))
+    return any(screen["name"] == name and (layer is None or screen["layer"] is None or screen["layer"] == layer)
+               for screen in screens)
+
+
 def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Turn bridge records into the snapshot ``act`` and ``advance_until`` share."""
     overlay_screens = {
@@ -576,8 +598,11 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
     elements = [item for item in (raw.get("elements") or []) if isinstance(item, Mapping)]
     controls = []
     chrome = []
+    # The layer each control was drawn on: a screen is one name on one layer.
+    layers: dict[Any, str | None] = {}
     for item in assign_control_ids(elements):
         control = _public_control(item)
+        layers[control.get("id")] = item.get("layer") if isinstance(item.get("layer"), str) else None
         # Screen-name chrome, or controls whose actions are only Ren'Py interface
         # actions (menus, skip, rollback, saves), never story decisions.
         if _is_chrome(control.get("screen")) or item.get("chrome") is True:
@@ -593,9 +618,9 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         # interaction's own screen are its choices: a splash disclaimer whose
         # buttons are MainMenu() and Quit(). A HUD kept
         # up, the quick menu, and Ren'Py's game menu keep them as chrome.
-        own = {screen["name"] for screen in screens if not screen["kept_up"]}
+        own = [screen for screen in screens if not screen["kept_up"]]
         promoted = [control for control in chrome
-                    if control.get("screen") in own and not _is_chrome(control.get("screen"))
+                    if _on_screen(control, layers, own) and not _is_chrome(control.get("screen"))
                     and control.get("screen") not in _GAME_MENU_SCREENS]
         if any(_is_decision(control) for control in promoted):
             controls.extend(promoted)
@@ -611,8 +636,8 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         # own) still stop it. A pause with no line is clicked past the same
         # way the first time (a title card during a cutscene); one already
         # passed is a hub the game keeps coming back to, so it is a choice.
-        kept_up = {screen["name"] for screen in screens if screen["kept_up"]}
-        decisions = [control for control in decisions if control.get("screen") not in kept_up]
+        kept_up = [screen for screen in screens if screen["kept_up"]]
+        decisions = [control for control in decisions if not _on_screen(control, layers, kept_up)]
     omitted = raw.get("omitted") if isinstance(raw.get("omitted"), Mapping) else {}
     if modal or decisions:
         forward = "choose"
@@ -668,7 +693,7 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         "forward": forward,
         "controls": controls,
         "chrome": chrome,
-        "readout": _without_dialogue(_readout(raw), dialogue),
+        "readout": _without_dialogue(_readout(raw), dialogue, raw),
         "input_candidates": list(raw.get("input_candidates") or []),
         # Key bindings of the screens shown: a screen may continue only on a
         # key ("Press SPACE to continue"); `act` sends the given key/<name>.

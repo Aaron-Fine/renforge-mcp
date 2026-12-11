@@ -2498,6 +2498,19 @@ def list_choices(project_path: str) -> dict:
         "ok": True, "choices": client.list_menu_choices()})
 
 
+def _classified_observation(reply: Any) -> Any:
+    """``reply`` with a bridge observation it carries classified, as renforge_observe returns it.
+
+    A refused click or choice carries the bridge's raw records of the
+    current interaction; agents read them in the observation's shape.
+    """
+    if isinstance(reply, dict) and isinstance(reply.get("observation"), dict):
+        reply = dict(reply)
+        reply["observation"] = _observation_from_reply(reply["observation"])
+        reply["observation"].pop("_png", None)
+    return reply
+
+
 def select_choice(project_path: str, text: str | None = None, index: int | None = None,
                   *, interaction: int | None = None, session_id: str | None = None,
                   observation_id: str | None = None) -> dict:
@@ -2510,7 +2523,8 @@ def select_choice(project_path: str, text: str | None = None, index: int | None 
     """
     guards = {key: value for key, value in dict(interaction=interaction, session_id=session_id,
               observation_id=observation_id).items() if value is not None}
-    return _with_client(project_path, lambda c: c.select_choice(text=text, index=index, **guards))
+    return _with_client(project_path, lambda c: _classified_observation(
+        c.select_choice(text=text, index=index, **guards)))
 
 
 def list_ui_elements(
@@ -2612,7 +2626,7 @@ def click_element(
 
     return _with_client(
         project_path,
-        _handler,
+        lambda client: _classified_observation(_handler(client)),
     )
 
 
@@ -3215,6 +3229,8 @@ def wait_until(
         client = _client(project_path)
     except FileNotFoundError:
         return {"ok": False, "error": "no running game (bridge not found); call renforge_launch first"}
+    except BridgeNotRunningError as exc:
+        return {"ok": False, "code": exc.code, "error": str(exc)}
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

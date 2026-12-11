@@ -526,6 +526,24 @@ versioning.
 
 ### Fixed
 
+- Observation and the live tools (review fixes from the play-loop observe
+  branch): a matched menu button runs its whole action list; a bridge fault
+  in the interaction-start callback is reported once as a `bridge.error`
+  event and never reaches the game, and a screen-stamping fault no longer
+  keeps an ending from being confirmed; text tags are stripped once, so
+  escaped braces survive (`plain_text` in the bridge reply); a semantic
+  control without a click operation is not run as an action; autopilot and
+  `renforge_select_choice` pick among same captions by listed index; a save
+  screenshot beside a story action is not chrome; a hash-guard dict with a
+  width is not a frame descriptor; an early nested reply echoes the
+  caller's `interaction_id`, is not overwritten when the handler ends, and
+  a request drained inside it keeps the outer correlation; a clipped menu
+  button the game made insensitive is disabled; kept-up screens are told
+  apart by name and layer; quick save/load/rollback run as an action emits
+  its business event; `renforge_screenshot`, `renforge_diff_screenshots`,
+  capture, image search and `renforge_wait_until` return `NO_RUNNING_GAME`
+  without a game; a refused choice or click carries a classified, compact
+  observation.
 - Control discovery (review fixes from the play-loop collector): a repeated
   control's id skips one a named control already holds; `{{`/`}}` are read
   during the tag scan, so private-use characters survive; a menu action

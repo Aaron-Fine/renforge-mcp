@@ -658,7 +658,7 @@ Each observation's `forward` says what to do next:
 | `forward` | Meaning | Next call |
 | --- | --- | --- |
 | `dismiss` | A line or soft pause the player would click past | `renforge_act` with no `id` |
-| `wait` | A hard pause with no decision controls, which ends by itself | `renforge_act` with no `id` (it waits; nothing is dismissed) |
+| `wait` | A hard pause with no decision controls; it normally ends by itself, but one with no delay does not | `renforge_act` with no `id` (it waits; nothing is dismissed) |
 | `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_act` with a control `id` (or a key from `keys`) |
 | `none` | Nothing RenForge knows moves the game on, including custom input it could not fully discover | Look at `omitted`, `input_candidates`, and the screenshot |
 
@@ -700,6 +700,19 @@ The earlier `live` toolset still offers `renforge_advance`, `renforge_click_elem
 `renforge_select_choice`, `renforge_send_input`, and the rest, with their own
 ids; `renforge_list_ui_elements` reports each element's `control_id`, its id
 in `renforge_observe`.
+`renforge_select_choice` and `renforge_click_element` run a settled semantic
+control's action (a matched menu button runs its whole action list, as a click
+on it would); `renforge_click_element` names the control's `action` in its
+reply, and a quick save, quick load or rollback run this way emits its business
+event, as a pointer click does. When the action opens a nested interaction (a
+menu screen outside the game menu), the tool replies early with
+`{"ok": true, "nested_interaction": true, "command", "note"}` (plus
+`interaction_id` when the caller sent one); observe to see the new interaction.
+A refusal that carries the current `observation` returns it classified and
+compact, as `renforge_observe` would. With text that several controls share,
+`renforge_select_choice` takes the listed `index` as well to pick among them.
+The interaction number alone does not identify the session (it starts again
+with each launch): pass `observation_id` or `session_id` with it.
 
 `seen` is true when the current statement (a line, menu, or hub) already
 finished once since the game launched; loading a save does not reset it. Lines

@@ -794,8 +794,15 @@ class BridgeClient:
         guard object containing ``sha256``/``base64``), while
         ``expected_state`` is a subset of ``get_state()`` that must still
         match. A failed guard returns ``{"ok": False, "error": ...}`` and no
-        click is sent to Ren'Py.
+        click is sent to Ren'Py. A frame descriptor cannot be combined with
+        ``expected_screenshot`` or ``expected_screenshot_hash``: it also sets
+        the coordinate space, so the combination is refused rather than one
+        guard silently dropped.
         """
+        is_descriptor = isinstance(expected_frame_id, dict) and "original_width" in expected_frame_id
+        if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
+            return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
+                                          "with expected_screenshot or expected_screenshot_hash"}
         payload: dict[str, Any] = {
             "x": x,
             "y": y,

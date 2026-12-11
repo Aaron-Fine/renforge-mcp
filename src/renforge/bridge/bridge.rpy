@@ -119,6 +119,7 @@ init python:
             self.pointer_click = None
             self.current_request = None
             self.nested_reply_request = None
+            self.callback_faults = builtins.set()
             self.say_ended_generation = None
             self.pending_ending = None
             self.ending = None
@@ -2529,6 +2530,13 @@ init python:
             return _renforge_custom_action_value(widget)
         return None
 
+    def _renforge_focus_identity_action(focus):
+        """The action that identifies a control: a matched menu item's own action, else what a click runs."""
+        item_action = getattr(focus, "menu_item_action", None)
+        if item_action is not None:
+            return item_action
+        return _renforge_focus_action_value(focus)
+
     def _renforge_with_focus_screen(focus, fn):
         """Run ``fn`` with the focus's screen pushed, then pop it.
 
@@ -2672,6 +2680,45 @@ init python:
             }
         return candidates[0][0], candidates[0][1], None
 
+    def _renforge_click_business_event(action_name):
+        """Emit the business event a click_element on a recognizable interface action implies.
+
+        Native quick-menu actions (quick save and load, rollback, skip, auto)
+        run as a result of the click, by pointer or by running the action;
+        the correlated event lets wait_for_effect resolve without inspecting
+        files.
+        """
+        if not action_name:
+            return
+        lowered = str(action_name).casefold()
+        if "quicksave" in lowered or lowered == "quick_save":
+            slot = _renforge_newest_quick_slot()
+            _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
+        elif "quickload" in lowered or lowered == "quick_load":
+            slot = _renforge_newest_quick_slot()
+            bridge = _renforge_runtime.bridge
+            _renforge_emit_business(
+                "quick_load.completed",
+                slot=slot,
+                restored_label=bridge.current_label if bridge is not None else None,
+                source="click_element",
+            )
+        elif "rollback" in lowered or lowered == "back":
+            history = _renforge_history_index()
+            _renforge_emit_business(
+                "rollback.completed",
+                from_history_index=history,
+                to_history_index=(history - 1) if history is not None else None,
+                source="click_element",
+            )
+        elif "skip" in lowered:
+            bridge = _renforge_runtime.bridge
+            if bridge is not None:
+                bridge._skip_reason_hint = "user_click"
+            _renforge_emit_business("skip.changed", requested=True, source="click_element")
+        elif "auto" in lowered or "afm" in lowered:
+            _renforge_emit_business("auto.changed", requested=True, source="click_element")
+
     def _renforge_h_click_element(payload):
         """Click one listed control by id or text, at its proven click point or focus-rectangle centre."""
         payload = payload or {}
@@ -2705,13 +2752,23 @@ init python:
                 return {"ok": False, "error": "unstable",
                         "observation": _renforge_observe_raw(False, include_readout=False)}
             result = {"ok": True, "id": element["id"], "text": element.get("text"),
-                      "screen": element.get("screen"), "bounds": element.get("bounds"), "via": "action"}
+                      "screen": element.get("screen"), "action": element.get("action"),
+                      "bounds": element.get("bounds"), "via": "action"}
             try:
                 if not _renforge_invoke_focus_action(focus):
                     return {"ok": False, "error": "unsupported"}
-            except Exception as exc:
+                _renforge_click_business_event(element.get("action"))
+            except BaseException as exc:
+                # Ren'Py 8.5's rollback, load and restart signals are BaseException.
                 if not _renforge_is_script_control_flow(exc):
                     raise
+                # Rollback and QuickLoad end the interaction by raising: emit
+                # their event as the pointer path does, or wait_for_effect
+                # waits out its timeout for it.
+                try:
+                    _renforge_click_business_event(element.get("action"))
+                except Exception:
+                    pass
                 setattr(exc, "renforge_result", result)
                 raise
             return result
@@ -2727,38 +2784,7 @@ init python:
         hit = _renforge_hit_stack(x, y, elements)
         topmost = hit.get("topmost")
         action_name = element.get("action")
-        # Native quick-menu actions often run as a result of the click; emit a
-        # correlated business event when the action name is recognizable so
-        # wait_for_effect can resolve without inspecting files.
-        if action_name:
-            lowered = str(action_name).casefold()
-            if "quicksave" in lowered or lowered == "quick_save":
-                slot = _renforge_newest_quick_slot()
-                _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
-            elif "quickload" in lowered or lowered == "quick_load":
-                slot = _renforge_newest_quick_slot()
-                bridge = _renforge_runtime.bridge
-                _renforge_emit_business(
-                    "quick_load.completed",
-                    slot=slot,
-                    restored_label=bridge.current_label if bridge is not None else None,
-                    source="click_element",
-                )
-            elif "rollback" in lowered or lowered == "back":
-                history = _renforge_history_index()
-                _renforge_emit_business(
-                    "rollback.completed",
-                    from_history_index=history,
-                    to_history_index=(history - 1) if history is not None else None,
-                    source="click_element",
-                )
-            elif "skip" in lowered:
-                bridge = _renforge_runtime.bridge
-                if bridge is not None:
-                    bridge._skip_reason_hint = "user_click"
-                _renforge_emit_business("skip.changed", requested=True, source="click_element")
-            elif "auto" in lowered or "afm" in lowered:
-                _renforge_emit_business("auto.changed", requested=True, source="click_element")
+        _renforge_click_business_event(action_name)
         result = {
             "ok": True,
             "id": element.get("id"),
@@ -3202,7 +3228,10 @@ init python:
         expected_screenshot = payload.get("expected_screenshot") or payload.get("expected_frame_id")
         screenshot_digest = None
         frame_data = None
-        descriptor = expected_screenshot if isinstance(expected_screenshot, builtins.dict) and "width" in expected_screenshot else None
+        # Only the delivered-image metadata has original_width; any other dict
+        # (sha256, frame_id, id or base64, with or without a width) is a hash guard.
+        descriptor = (expected_screenshot if isinstance(expected_screenshot, builtins.dict)
+                      and "original_width" in expected_screenshot else None)
         if expected_screenshot not in (None, ""):
             frame_data = renpy.screenshot_to_bytes(None)
             if descriptor is not None:
@@ -3378,11 +3407,14 @@ init python:
         """Choose one listed control with text, by ``text`` or by ``index``.
 
         Text matches exactly (ignoring case) first, then as a substring; an
-        index counts the controls that have text. More than one match is
-        refused as ambiguous, and a disabled or covered control is refused.
+        index counts the controls that have text. When text matches several
+        controls, an index given with it picks among them. More than one match
+        is otherwise refused as ambiguous, and a disabled or covered control is
+        refused.
         When the caller sends interaction/session/observation ids, a stale
-        observation is refused. A semantic control (a menu item, a known
-        action) runs its action; anything else is clicked at its center.
+        observation is refused. A semantic control with a click operation (a
+        menu item, a known action) runs its action; anything else is clicked
+        at its center.
         """
         payload = payload or {}
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
@@ -3404,6 +3436,12 @@ init python:
             matches = [choices[index]]
         if not matches:
             return {"ok": False, "error": "no choice matching %r/%r" % (text, index)}
+        if (len(matches) > 1 and isinstance(index, builtins.int) and not isinstance(index, bool)
+                and 0 <= index < len(choices)):
+            # Text with the listed index (the dashboard sends both): the index
+            # picks among controls with that text; on its own text stays ambiguous.
+            picked = choices[index][1]
+            matches = [match for match in matches if match[1] is picked] or matches
         if len(matches) != 1:
             return {"ok": False, "error": "ambiguous choice; provide its listed index", "matches": [record["text"] for _focus, record in matches]}
         focus, record = matches[0]
@@ -3411,9 +3449,12 @@ init python:
             return {"ok": False, "error": "disabled"}
         if record.get("covered") or record.get("clickable") is False:
             return {"ok": False, "error": "covered"}
+        # The same rule as click_element: only a semantic control with a
+        # click operation runs its action.
+        runs_action = bool(record.get("semantic")) and "click" in record.get("operations", ())
         result = {"ok": True, "text": record["text"], "id": record["id"], "interaction": raw["interaction"]}
         try:
-            if record.get("semantic"):
+            if runs_action:
                 refusal = contract.guard_identity(raw, raw["interaction"])
                 if refusal:
                     return {"ok": False, "error": refusal, "observation": raw}
@@ -3423,10 +3464,11 @@ init python:
             else:
                 x, y = _renforge_click_focus(focus, record)
                 result.update(x=x, y=y, via="pointer")
-        except Exception as exc:
+        except BaseException as exc:
+            # Ren'Py 8.5's rollback, load and restart signals are BaseException.
             if not _renforge_is_script_control_flow(exc):
                 raise
-            result["via"] = "action" if record.get("semantic") else "pointer"
+            result["via"] = "action" if runs_action else "pointer"
             pointer = getattr(exc, "renforge_pointer", None)
             if pointer:
                 result.update(x=pointer[0], y=pointer[1])
@@ -4801,10 +4843,11 @@ init python:
             return False
         return int(getattr(bridge, "observe_generation", 0) or 0) >= stale_from
 
-    def _renforge_observe_dialogue(screen_nodes, say_dismiss):
+    def _renforge_observe_dialogue(screen_nodes, say_dismiss, source=None):
         """The current line as {"who", "what"}, or None when there is none.
 
-        A say screen's scope (or its rendered who/what widgets) wins. Without
+        A ``source`` dict gets ``screen``: the say screen the line was read
+        from, None when it came from the stored line. A say screen's scope (or its rendered who/what widgets) wins. Without
         one, the line the say callbacks stored is used while its statement
         is still this interaction's, which also covers NVL and custom say
         screens; a hard pause shows no dialogue.
@@ -4815,6 +4858,10 @@ init python:
         scoped_who_set = False
         scoped_what = None
         scoped_rank = None
+        scoped_screen = None
+        # Text read from a rendered widget has its tags stripped already; a
+        # second pass would remove a literal "{b}" an escaped "{{b}}" became.
+        who_plain = what_plain = False
         for node in screen_nodes or []:
             if getattr(node, "hiding", False):
                 continue
@@ -4828,9 +4875,11 @@ init python:
             if scoped_rank is not None and rank >= scoped_rank:
                 continue
             scoped_rank = rank
+            scoped_screen = name
             scoped_who_set = "who" in scope
             scoped_who = scope.get("who") if scoped_who_set else None
             scoped_what = _renforge_flatten_what(scope.get("what"))
+            who_plain = what_plain = False
             widgets = getattr(node, "widgets", None)
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
             if who_widget is not None:
@@ -4838,11 +4887,13 @@ init python:
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
+                    who_plain = True
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
                 rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
+                    what_plain = True
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
         showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
@@ -4866,6 +4917,7 @@ init python:
             # A say screen that passes who=None is the narrator. Do not reuse
             # the previous speaker. A screen with only `what` still can.
             who = _renforge_display_name(scoped_who) if scoped_who_set else speaker_from_store()
+            who_plain = who_plain and scoped_who_set
             what = scoped_what
         else:
             # No say screen carries the line. The stored line is still this
@@ -4885,10 +4937,16 @@ init python:
                 if isinstance(stored, builtins.str) and stored:
                     what = stored
             who = speaker_from_store()
+            who_plain = what_plain = False
+            scoped_screen = None
         if isinstance(what, builtins.str):
-            what = _renforge_strip_say_tags(what) or None
+            what = (what if what_plain else _renforge_strip_say_tags(what)) or None
+        if isinstance(who, builtins.str):
+            who = (who if who_plain else _renforge_strip_say_tags(who)).strip() or None
         if who is None and what is None:
             return None
+        if source is not None:
+            source["screen"] = scoped_screen
         return {"who": who, "what": what}
 
 
@@ -4979,10 +5037,18 @@ init python:
         if not actions:
             return False
         # FileTakeScreenshot captures the save thumbnail just before a game
-        # opens its menu, even a custom one such as Show("pause_menu").
+        # opens its menu, even a custom one such as Show("pause_menu"). With
+        # it, the screen-opening actions are that menu; whatever else the
+        # list runs (a Jump, say) is judged as usual.
         if any(type(action).__name__ == "FileTakeScreenshot" and _renforge_engine_class(type(action))
                for action in actions):
-            return True
+            actions = [action for action in actions
+                       if not (type(action).__name__ in ("FileTakeScreenshot", "Show", "ShowMenu", "ToggleScreen")
+                               and _renforge_engine_class(type(action)))]
+            if not [action for action in actions
+                    if not (type(action).__name__ in _RENFORGE_NEUTRAL_ACTIONS
+                            and _renforge_engine_class(type(action)))]:
+                return True
         # SensitiveIf/SelectedIf only set a button's state, and a click sound
         # (Play("sound", ...)) only plays; neither makes a menu button a story
         # decision.
@@ -5272,7 +5338,21 @@ init python:
                     pairs[pairs.index(drawn)] = (_renforge_focus_clone(
                         drawn[0], drawn[0].widget, owner, action=action, menu_action=action), drawn[1])
                     continue
-            focus = types.SimpleNamespace(widget=None, screen=owner, action=action, menu_action=action)
+            # A clipped button runs its whole action list when clicked, as in
+            # the matched case; with no button, the item's action is all there is.
+            run = (_renforge_focus_action_value(types.SimpleNamespace(widget=button, screen=owner))
+                   if button is not None else None)
+            if enabled and button is not None:
+                # The button's own `sensitive` (Button.is_sensitive) can disable
+                # it, and with it the actions beside the item's.
+                is_sensitive = getattr(button, "is_sensitive", None)
+                try:
+                    enabled = bool(is_sensitive()) if callable(is_sensitive) else (
+                        getattr(button, "sensitive", None) is not False)
+                except Exception:
+                    enabled = False
+            focus = types.SimpleNamespace(widget=None, screen=owner, action=action,
+                                          menu_action=action if run is None else run, menu_item_action=action)
             pairs.append((focus, {"screen": name, "layer": getattr(owner, "layer", None),
                 "role": "button", "type": "button", "text": caption,
                 "enabled": enabled, "clickable": enabled, "covered": False,
@@ -5319,7 +5399,11 @@ init python:
                     record["menu_index"] = index
                     record["text"] = caption
                     record["semantic"] = True
-                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=action)
+                    # Run what the button runs (`action [SetVariable(...),
+                    # i.action]` keeps its siblings); the item's own action
+                    # stays its identity, which a rebuilt list does not change.
+                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=value,
+                                                  menu_item_action=action)
                     break
                 if _renforge_action_wraps(value, action):
                     # The item, but a click runs the game's own callback.
@@ -6144,7 +6228,10 @@ init python:
         stable, reason = _renforge_observe_stability()
         inventory = _renforge_scene_inventory()
         screens, say_dismiss, walk_truncated, screen_nodes = _renforge_collect_interaction(inventory)
-        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss)
+        # The say screen the line came from: only its texts repeat the line.
+        dialogue_source = {}
+        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss, dialogue_source)
+        dialogue_screen = dialogue_source.get("screen") if dialogue else None
         reveal_flags = [getattr(node.widgets.get("what"), "slow", None)
                         for node in screen_nodes
                         if isinstance(getattr(node, "widgets", None), builtins.dict) and "what" in node.widgets]
@@ -6198,6 +6285,7 @@ init python:
             "label": label,
             "lifecycle": _renforge_game_lifecycle(),
             "dialogue": dialogue,
+            "dialogue_screen": dialogue_screen,
             "text_revealing": text_revealing,
             "screens": screens,
             "say_dismiss": say_dismiss,
@@ -6213,6 +6301,9 @@ init python:
             },
             "frame_hash": None,
             "event_seq": int(getattr(bridge, "event_seq", 0) or 0) if bridge is not None else 0,
+            # Dialogue and readout text has its tags stripped here; the host
+            # must not strip it again (an escaped brace would be lost).
+            "plain_text": True,
         }
         reply["session_id"] = bridge.session_id if bridge is not None else None
         reply["say_id"] = getattr(bridge, "say_id", None)
@@ -6240,7 +6331,7 @@ init python:
             "input_candidates": candidates,
             "lifecycle": reply["lifecycle"],
             "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
-            "actions": [id(_renforge_focus_action_value(focus)) for focus, _record in pairs],
+            "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
             "input_values": [getattr(getattr(focus, "widget", None), "content", None)
                              for focus, record in pairs if record.get("role") == "input"],
         }
@@ -8227,6 +8318,11 @@ init python:
             correlation = None
             explicit_correlation = None
             propagate = None
+            # A request drained inside another's nested interaction (an
+            # observe while an action's menu is open) hands the outer
+            # request's context back when it ends.
+            outer_correlation = getattr(bridge, "current_correlation_id", None)
+            outer_request = getattr(bridge, "current_request", None)
             try:
                 if handler is None:
                     req.error = "unknown_command: %s" % req.command
@@ -8258,27 +8354,32 @@ init python:
                     ):
                         result = builtins.dict(result)
                         result.setdefault("interaction_id", explicit_correlation)
-                    req.result = result
+                    # A nested interaction may have answered already (the
+                    # listener can be sending that reply): leave it alone.
+                    if not req.event.is_set():
+                        req.result = result
             except BaseException as exc:
+                answered = req.event.is_set()
                 if _renforge_is_script_control_flow(exc):
                     preserved_result = getattr(exc, "renforge_result", None)
-                    if isinstance(preserved_result, builtins.dict):
+                    if not answered and isinstance(preserved_result, builtins.dict):
                         preserved_result = builtins.dict(preserved_result)
                         preserved_result["ended_interaction"] = True
                         if explicit_correlation is not None:
                             preserved_result.setdefault("interaction_id", explicit_correlation)
                         req.result = preserved_result
-                    else:
+                    elif not answered:
                         req.result = {"ok": True, "ended_interaction": True}
                     propagate = exc
                 else:
-                    req.error = "%s: %s" % (type(exc).__name__, exc)
+                    if not answered:
+                        req.error = "%s: %s" % (type(exc).__name__, exc)
                     if not isinstance(exc, Exception):
                         # SystemExit and the like: answer, then let it through.
                         propagate = exc
             finally:
-                bridge.current_correlation_id = None
-                bridge.current_request = None
+                bridge.current_correlation_id = outer_correlation
+                bridge.current_request = outer_request
                 pending = getattr(bridge, "pointer_click", None)
                 if pending is None:
                     _renforge_reset_testmouse_state()
@@ -9384,13 +9485,45 @@ init python:
             return recorded + interjection + raw
         return raw
 
+    def _renforge_fault_text(exc):
+        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        return text
+
+    def _renforge_callback_fault(bridge, where, exc):
+        """Report a bridge fault in an engine callback as one ``bridge.error`` event.
+
+        The text is cut to 300 characters. Each fault repeated on the
+        following interactions is reported once, even while another fault
+        alternates with it; after an interaction that starts cleanly it is
+        reported again.
+        """
+        text = _renforge_fault_text(exc)
+        reported = getattr(bridge, "callback_faults", None)
+        if not isinstance(reported, builtins.set):
+            reported = bridge.callback_faults = builtins.set()
+        if (where, text) in reported:
+            return
+        if len(reported) >= 32:
+            # Faults whose text changes every time: keep the set small.
+            reported.clear()
+        reported.add((where, text))
+        bridge.push_event("bridge.error", {"where": where, "error": text})
+
     def _renforge_install_callbacks(bridge):
+        """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
         _renforge_progress_finish("cancelled")
 
         def _renforge_on_quit():
             _renforge_progress_finish("cancelled")
 
         def _renforge_on_label(name, abnormal):
+            """Record the label reached as a ``label`` event; a new start or a load clears any ending."""
             bridge.current_label = name
             bridge.push_event("label", {"label": name})
             if name in ("start", "_after_load", "_after_warp", "_start_replay"):
@@ -9424,6 +9557,7 @@ init python:
                 pass
 
         def _renforge_on_say(event, **kwargs):
+            """Record each line once, as a ``say`` event with its speaker's display name."""
             # Callbacks fire several times per line ("begin"/"show"/"end"); record
             # the text once, on the first event that carries it. 8.3+ passes
             # what. 8.0–8.2 do not, and the statement has already stored it.
@@ -9482,6 +9616,7 @@ init python:
                     )
 
         def _renforge_exception_handler(short_msg, full_msg, traceback_fn):
+            """Report a game exception as an ``exception`` event, then defer to the previous handler."""
             bridge.pending_ending = None
             _renforge_progress_finish("crash")
             bridge.push_event("exception", {"short": short_msg, "full": full_msg})
@@ -9494,40 +9629,86 @@ init python:
             return False  # not handled: let Ren'Py show its normal error screen
 
         def _renforge_on_start_interact():
+            """Count the interaction, stamp screens, confirm an ending, answer a nested request.
+
+            The engine calls this unguarded on every interaction, so a bridge
+            fault is reported as a ``bridge.error`` event and never reaches
+            the game; script control flow passes through.
+            """
             # Once per ui.interact, before the redraw loop. restart_interaction
-            # stays inside that call and must not change the observe generation.
-            _renforge_ensure_after_load_hook()
-            operation = bridge.progression
-            if operation is not None and operation["active"]:
-                # Freeze skip before the next interaction is constructed. The
-                # periodic check resumes it only for known narrative.
-                renpy.config.skipping = None
-                if operation["enabled_generation"] == bridge.observe_generation:
-                    operation["steps"] += 1
-                    operation["enabled_generation"] = None
-                if operation["steps"] >= operation["max_steps"]:
-                    _renforge_progress_finish("max_steps")
-            bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
-            _renforge_stamp_screens()
-            _renforge_commit_ending()
-            if not getattr(bridge, "transitions_applied", False):
-                # Preferences exist by the first interaction. The launcher asks
-                # for this only when the session's preferences are isolated.
-                bridge.transitions_applied = True
-                import os as _os
-                if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
-                    prefs = getattr(renpy.store, "_preferences", None)
-                    if prefs is not None and hasattr(prefs, "transitions"):
-                        prefs.transitions = 0
+            # stays inside that call and must not change the generation.
+            previous_generation = int(getattr(bridge, "observe_generation", 0))
+            bridge.observe_generation = previous_generation + 1
+
+            def advance_progression():
+                """Count the line renforge_act skipped past; finish at its step limit."""
+                operation = bridge.progression
+                if operation is not None and operation["active"]:
+                    try:
+                        # Skipping ends with the line it was turned on for; the next
+                        # check turns it on again for the next one.
+                        renpy.config.skipping = None
+                        if operation["enabled_generation"] == previous_generation:
+                            operation["steps"] += 1
+                            operation["enabled_generation"] = None
+                        if operation["steps"] >= operation["max_steps"]:
+                            _renforge_progress_finish("max_steps")
+                    except Exception as exc:
+                        # As in _renforge_progress_tick: end the progression,
+                        # restoring what it changed, with the fault text.
+                        if _renforge_is_script_control_flow(exc):
+                            raise
+                        if operation["active"]:
+                            operation["error"] = _renforge_fault_text(exc)
+                        _renforge_progress_finish("error")
+
+            def apply_transitions_off():
+                """Once per launch, turn transitions off when the launcher asks for it."""
+                if not getattr(bridge, "transitions_applied", False):
+                    # Once per launch: the launcher asks for it only when the
+                    # session's preferences are its own, never the player's.
+                    bridge.transitions_applied = True
+                    import os as _os  # a reload_script store wipe removes module globals
+                    if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
+                        prefs = getattr(renpy.store, "_preferences", None)
+                        if prefs is not None and hasattr(prefs, "transitions"):
+                            prefs.transitions = 0
+
+            # Each step on its own: a screen-stamping fault must not keep a
+            # root return from being confirmed as an ending.
+            faulted = False
+            for step in (_renforge_ensure_after_load_hook, advance_progression, _renforge_stamp_screens,
+                         _renforge_commit_ending, apply_transitions_off):
+                try:
+                    step()
+                except Exception as exc:
+                    if _renforge_is_script_control_flow(exc):
+                        raise
+                    faulted = True
+                    _renforge_callback_fault(bridge, "start_interact", exc)
             # A handler whose action opened a nested interaction (ShowMenu
             # outside the game menu, call_in_new_context) would not return
             # until that interaction ends. Reply now; observe shows its state.
-            req = getattr(bridge, "nested_reply_request", None)
-            if req is not None and not req.event.is_set():
-                bridge.nested_reply_request = None
-                req.result = {"ok": True, "nested_interaction": True, "command": req.command,
-                              "note": "the action opened a nested interaction; observe to see it"}
-                req.event.set()
+            try:
+                req = getattr(bridge, "nested_reply_request", None)
+                if req is not None and not req.event.is_set():
+                    bridge.nested_reply_request = None
+                    early = {"ok": True, "nested_interaction": True, "command": req.command,
+                             "note": "the action opened a nested interaction; observe to see it"}
+                    # Echo an id the caller sent, as the normal reply does;
+                    # never one the bridge made up.
+                    explicit = _renforge_correlation_from_payload(getattr(req, "payload", None))
+                    if explicit is not None:
+                        early["interaction_id"] = explicit
+                    req.result = early
+                    req.event.set()
+            except Exception as exc:
+                faulted = True
+                _renforge_callback_fault(bridge, "start_interact", exc)
+            if not faulted:
+                # A clean interaction ends a run of repeats; a fault is
+                # reported again if it comes back.
+                bridge.callback_faults = builtins.set()
 
         # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
         # no list; assigning one would not be called.
