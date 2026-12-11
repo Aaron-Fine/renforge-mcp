@@ -701,7 +701,11 @@ Ren'Py itself does on every interaction. Pass at most one selector:
 - `screen`: the screen's displayable tree, with `if`/`showif`/`for`/`use`
   branches and the properties a branch sets; a screen defined in Python has
   no nodes;
-- `id`: a control from `renforge_observe` or `renforge_list_ui_elements`. The
+- `id`: a control from `renforge_observe` or `renforge_list_ui_elements`.
+  It is matched as an observe control id first, then as a
+  `renforge_list_ui_elements` id, then as a widget name: when one string is
+  both one control's observe id and another's `list_ui_elements` id, the
+  observe control wins (prefer `control_id` from `list_ui_elements`). The
   reply holds the control's full record, the screen-language statement that
   built it (`kind`, `file`, `line`, `positional`, `keywords` such as
   `action`), and the `if`/`for`/`use` `conditions` that enclose it, traced

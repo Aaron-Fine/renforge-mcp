@@ -311,7 +311,7 @@ def _control_fixture(running_bridge, *, widget, screens=None):
     element = {"id": "door", "text": "Door", "screen": "rf_hub", "source": "game/screens.rpy:9"}
     focus = types.SimpleNamespace(widget=widget)
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (focus, element, None)
+        lambda payload, action, *_args, **_kwargs: (focus, element, None)
     )
     _set_screens(running_bridge, screens or {})
 
@@ -610,7 +610,7 @@ def test_explain_control_location_not_in_any_screen(running_bridge):
 
 def test_explain_control_surfaces_resolver_errors(running_bridge):
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (None, None, {"ok": False, "error": "no UI element matching None/'door'"})
+        lambda payload, action, **_kwargs: (None, None, {"ok": False, "error": "no UI element matching None/'door'"})
     )
 
     reply = running_bridge.client.explain(id="door")
@@ -827,7 +827,7 @@ def test_explain_control_with_no_widget_uses_its_recorded_source(running_bridge)
 def test_explain_control_with_no_widget_and_no_source_has_no_statement(running_bridge):
     _control_fixture(running_bridge, widget=None, screens={})
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (types.SimpleNamespace(widget=None), {"id": "door", "source": None}, None)
+        lambda payload, action, **_kwargs: (types.SimpleNamespace(widget=None), {"id": "door", "source": None}, None)
     )
 
     reply = running_bridge.client.explain(id="door")

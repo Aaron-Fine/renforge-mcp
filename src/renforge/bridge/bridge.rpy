@@ -2548,12 +2548,21 @@ init python:
             raise
         return x, y
 
-    def _renforge_resolve_ui_element(payload, action, elements=None):
+    # The id kinds a lookup tries, each only when no earlier kind matched: a
+    # published UI-element id (list_ui_elements), observe's canonical control
+    # id, then a widget name.
+    _RENFORGE_UI_ID_ORDER = ("id", "control_id", "widget_id")
+    # explain takes a control id from observe: that comes first, so a widget
+    # published under the same string (``hub/door``) cannot take it.
+    _RENFORGE_EXPLAIN_ID_ORDER = ("control_id", "id", "widget_id")
+
+    def _renforge_resolve_ui_element(payload, action, elements=None, keys=_RENFORGE_UI_ID_ORDER):
         """Find the one UI element ``payload`` names by id and/or text.
 
         Returns ``(focus, element, None)``, or ``(None, None, error reply)``.
         ``elements`` are ``_renforge_focusable_elements()`` pairs a caller
-        already built for this request; None builds them.
+        already built for this request; None builds them. ``keys`` are the
+        id kinds tried in order.
         """
         payload = payload or {}
         wanted_id = payload.get("id") or payload.get("element_id")
@@ -2590,10 +2599,9 @@ init python:
                 found.append((focus, element))
             return found
 
-        # A published UI-element id first, then a canonical control id, then
-        # a widget name: each resolves only when no earlier kind matches.
-        candidates = matching("id")
-        for alias in ("control_id", "widget_id"):
+        # Each id kind resolves only when no earlier kind matches.
+        candidates = matching(keys[0])
+        for alias in keys[1:]:
             if candidates or wanted_id is None:
                 break
             candidates = matching(alias)
@@ -7101,7 +7109,8 @@ init python:
 
     def _renforge_h_explain_control(control_id):
         """A control's full record and the screen-language statement that built it, with its enclosing conditions."""
-        focus, element, error = _renforge_resolve_ui_element({"id": control_id}, "explain")
+        focus, element, error = _renforge_resolve_ui_element({"id": control_id}, "explain",
+                                                             keys=_RENFORGE_EXPLAIN_ID_ORDER)
         if error:
             return error
         widget = getattr(focus, "widget", None)

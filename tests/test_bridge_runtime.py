@@ -2514,6 +2514,24 @@ def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge
     assert error is None and element is door, error
 
 
+def test_explain_resolves_an_observed_control_id_before_a_published_id(running_bridge, monkeypatch):
+    """explain takes observe's control id: a widget published as ``hub/door`` does not take ``hub/door``."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(types.SimpleNamespace(widget=None), door), (types.SimpleNamespace(widget=None), named)]
+    order = running_bridge.globs["_RENFORGE_EXPLAIN_ID_ORDER"]
+    _focus, element, error = resolve({"id": "hub/door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # A published id or widget name no control id matches still resolves.
+    _focus, element, error = resolve({"id": "door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # The explain handler uses that order.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_focusable_elements", lambda *a, **k: list(elements))
+    reply = running_bridge.client.explain(id="hub/door")
+    assert reply["control"]["id"] == "hub/door" and reply["control"]["widget_id"] == "door", reply
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
