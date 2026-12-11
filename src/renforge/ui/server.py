@@ -970,9 +970,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         payload = _as_dict(await _read_json(request))
         text = payload.get("text")
         index = payload.get("index")
-        # An empty text would match every choice.
-        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         index_ok = index is None or (isinstance(index, int) and not isinstance(index, bool) and index >= 0)
+        # A blank text would match every choice. Beside a usable index (the
+        # dashboard sends both, and a caption can be blank) it is dropped and
+        # the index selects; alone it is refused.
+        if index_ok and index is not None and isinstance(text, str) and not text.strip():
+            text = None
+        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         if not text_ok or not index_ok or (text is None and index is None):
             return error_response(
                 code="select_choice_invalid",
@@ -1001,10 +1005,10 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
         name = payload.get("name")
-        if not isinstance(name, str) or not name.isidentifier():
+        if not live.is_variable_name(name):
             return error_response(
                 code="set_var_name_invalid",
-                error="name must be a Python identifier",
+                error="name must be a Python identifier that is not a keyword",
                 status_code=400,
                 details={"name": name},
             )
@@ -1017,14 +1021,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         width = payload.get("width", 0)
         height = payload.get("height", 0)
         for field, value in (("width", width), ("height", height)):
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 return error_response(
                     code="screenshot_size_invalid",
                     error=f"{field} must be a non-negative integer",
                     status_code=400,
                     details={field: value},
                 )
-        width, height = width or 0, height or 0
         try:
             png = live.screenshot_png(str(runtime.root), width=width, height=height)
         except Exception:

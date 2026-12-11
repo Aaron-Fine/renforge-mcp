@@ -15,6 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import inspect
+import keyword
 import math
 import os
 import threading
@@ -3159,10 +3160,18 @@ def get_var(project_path: str, name: str) -> dict:
     return _with_client(project_path, lambda c: {"ok": True, "value": c.get_var(name)})
 
 
+def is_variable_name(name: Any) -> bool:
+    """True for a name game code can read as a store variable.
+
+    The bridge setattr()s any string on the store, so "a.b" or "class" would
+    be written under that literal name and change nothing the game reads.
+    """
+    return isinstance(name, str) and name.isidentifier() and not keyword.iskeyword(name)
+
+
 def set_var(project_path: str, name: str, value: Any) -> dict:
-    # The bridge setattr()s the name on the store, so any string "works".
-    if not isinstance(name, str) or not name.isidentifier():
-        return {"ok": False, "error": "name must be a Python identifier", "name": name}
+    if not is_variable_name(name):
+        return {"ok": False, "error": "name must be a Python identifier that is not a keyword", "name": name}
     return _with_client(project_path, lambda c: c.set_var(name, value))
 
 
@@ -3551,8 +3560,15 @@ def run_scenario(
             if action == "set":
                 if not isinstance(payload, dict):
                     raise ValueError("set payload must be an object of name→value")
+                # Check every name first, so a refused name writes nothing.
+                bad_names = [name for name in payload if not is_variable_name(name)]
+                if bad_names:
+                    raise ValueError(
+                        "not a variable name (a Python identifier that is not a keyword): %s"
+                        % ", ".join(map(repr, bad_names))
+                    )
                 for var_name, var_value in payload.items():
-                    reply = set_var(project_path, str(var_name), var_value)
+                    reply = set_var(project_path, var_name, var_value)
                     if not reply.get("ok"):
                         raise RuntimeError(reply.get("error") or "set %s failed" % var_name)
                 last_action = "set(%s)" % ", ".join(str(k) for k in payload)
@@ -3599,7 +3615,8 @@ def run_scenario(
             elif action == "advance":
                 # Schema: null, an integer >= 1, or {"count": integer >= 1}.
                 if isinstance(payload, dict):
-                    count = payload.get("count", 1)
+                    # A misspelt key would otherwise advance once, silently.
+                    count = payload.get("count", 1) if set(payload) <= {"count"} else None
                 else:
                     count = 1 if payload is None else payload
                 if isinstance(count, bool) or not isinstance(count, int) or count < 1:

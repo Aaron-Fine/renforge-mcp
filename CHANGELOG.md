@@ -526,6 +526,14 @@ versioning.
 
 ### Fixed
 
+- Dashboard and scenario input (review fixes from fixes round 2): an
+  infinite or NaN value anywhere in a request body is a 400 that echoes the
+  value as text; a `null` screenshot width or height is refused; a choice
+  with blank text is selected by its index; `renforge_set_var`,
+  `/api/set-var` and a scenario `set` step refuse a Python keyword as a
+  name (the schemas say so), and a `set` step checks every name before
+  writing any; an `advance` step object with a key other than `count`
+  fails; every new error message has a zh-CN string.
 - `renforge_lint` keeps an explicit severity on a Ren'Py 8 lint line
   (`game/x.rpy:12 error: message` is an error, not a warning).
 - `renforge_explain` (review fixes from the play-loop explain branch): value
