@@ -298,6 +298,7 @@ def test_explain_without_a_running_game_names_the_launch_tool(tmp_path) -> None:
     (tmp_path / "game").mkdir()
     reply = live.explain(str(tmp_path), label="start")
     assert reply["ok"] is False and reply["code"] == "NO_RUNNING_GAME"
+    assert "renforge_launch" in reply["error"]
 
 
 def test_info_reports_the_project_selected_in_the_dashboard(tmp_path, monkeypatch) -> None:

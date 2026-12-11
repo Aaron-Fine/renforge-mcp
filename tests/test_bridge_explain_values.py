@@ -1,4 +1,4 @@
-"""Regression tests for explain fixes in the bridge.
+"""Bridge tests for explain: condition values, store value reads, and search.
 
 Script and screen nodes are built from ``type(<Ren'Py class name>, (), {})``
 so the bridge's class-name dispatch sees the names the engine produces.
@@ -22,6 +22,7 @@ from bridge_harness import (
 
 
 def _screen_with_if(condition, keyword=()):
+    """A map screen whose button holds one `if condition` block setting *keyword* properties."""
     f = "game/map.rpy"
     block = _node("SLBlock", children=[], keyword=list(keyword))
     button = _script_node("SLDisplayable", f, 3, name="button", positional=[], keyword=[], location=(f, 3),
@@ -189,6 +190,7 @@ def test_a_long_container_is_not_copied_in_full_to_list_its_first_entries(runnin
 
 
 def _button(line, label, children=()):
+    """A textbutton *label* at *line* of game/menu.rpy, with *children*."""
     f = "game/menu.rpy"
     return _script_node("SLDisplayable", f, line, name="textbutton", positional=["'%s'" % label],
                         keyword=[("action", "Return()")], children=list(children), location=(f, line))
@@ -284,7 +286,8 @@ def test_a_dict_that_contains_itself_is_read_without_failing_the_reply(running_b
     assert got["score"] == {"value": 7}
 
 
-def test_a_cycle_through_two_objects_is_read_without_failing_the_reply(running_bridge):
+def test_two_objects_that_point_at_each_other_are_read(running_bridge):
+    """Below the top level an object is `<type>`, so the loop never reaches `<cycle>`."""
     class Node:
         def __init__(self):
             self.links = []
