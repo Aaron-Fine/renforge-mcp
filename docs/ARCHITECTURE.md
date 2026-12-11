@@ -186,8 +186,11 @@ assembled payload.
 The bridge collects controls once per request from engine focus records,
 supported widgets, and active screen menu entries across all runtime layers,
 in one bounded scene inventory. `renforge_list_ui_elements`, `hit_test`,
-`scene_tree`, `hover_element`, `get_ui_element_bounds`, `click_at`, and
-`list_choices` reuse those records. The collector assigns widget facts and IDs
+`scene_tree`, `hover_element`, `get_ui_element_bounds`, and `list_choices`
+reuse those records. `click_at` is coordinate dispatch, not a reader of these
+records: it clicks through Ren'Py's own focus at the point, or, for a game
+displayable that decides hover while rendering, holds the pointer at that
+coordinate and clicks it shortly after. The collector assigns widget facts and IDs
 once, using named widgets from actual owning screen instances rather than
 another lookup by screen name. Menu actions are associated by identity;
 captions provide displayed text rather than matching keys.

@@ -525,7 +525,9 @@ current menu action whose button viewport clipping hides is still listed by
 `renforge_list_choices` and `renforge_select_choice` keep to entries with an
 on-screen focus rectangle. `renforge_click_element` refuses a control without
 one, and `renforge_hover_element` a control with neither a focus rectangle nor
-bounds, with `UI element has no pointer target`.
+bounds, with `UI element has no pointer target`. `renforge_click_element`
+clicks a control's proven `click_point` when it has one, else the centre of
+its focus rectangle.
 
 Geometry comes from the completed frame, with transforms and clipping applied.
 `bounds=null` and `bounds_reason` explain unavailable geometry; `occurrences`

@@ -39,6 +39,8 @@ versioning.
 - `renforge_list_choices` lists the entries of the active Ren'Py menu on any
   screen and layer that have an on-screen focus rectangle, rather than
   controls on a screen named `choice`. Duplicate captions stay distinct.
+- `renforge_click_element` clicks a control's proven `click_point` when it
+  has one, else the centre of its focus rectangle.
 - `renforge_click_element` refuses a listed control without a focus
   rectangle (a clipped menu entry, a click-anywhere key binding, a game's own
   displayable) with `UI element has no pointer target`, and
@@ -52,7 +54,8 @@ versioning.
   screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
   and `renforge_send_input` scroll) returns `point is outside the screenshot`.
   A click on a game displayable that decides hover while rendering is
-  delivered after one hovered frame, and the reply comes after the click.
+  delivered after the pointer has rested on it for 0.1 seconds, and the reply
+  comes after the click.
 
 ### Fixed
 
