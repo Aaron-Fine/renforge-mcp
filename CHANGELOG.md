@@ -52,7 +52,8 @@ versioning.
   decision. It returns `action_outcome` (`succeeded`, `refused`, `unknown` or
   `none`), the next observation with `observation_status`, and `progress` with
   `stop` (`choose`, `none`, `unsupported`, `loop`, `end`, `main_menu`,
-  `error`, `timeout`, `max_steps`, `exited`, `crash` or `cancelled`), `steps`,
+  `error`, `timeout`, `max_steps`, `exited`, `crash`, `transport_error` or
+  `cancelled`), `steps`,
   `ending`, and `crossed`, the labels and lines passed (`seen: true` on
   repeats). Refusals: `stale`, `unstable`, `missing`, `disabled`, `covered`,
   `value_required`, `text_required`, `unsupported`, `unsupported_input`,
