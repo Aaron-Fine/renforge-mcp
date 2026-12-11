@@ -39,7 +39,7 @@ def _continue_from_a_line(monkeypatch, *, timeout: float, observe_cost: float) -
         budgets.append(timeout)
         return {"ok": True, "stop": "choose", "steps": 1, "observation": dict(line), "observation_status": "ready"}
 
-    monkeypatch.setattr(live, "observe", fake_observe)
+    monkeypatch.setattr(live, "_observe", fake_observe)
     monkeypatch.setattr(live, "_with_client", lambda *_a, **_k: {"ok": True})
     monkeypatch.setattr(live, "advance_until", fake_advance_until)
     return live.play("/tmp/renforge-play-budget", "o1", timeout=timeout), budgets
@@ -70,7 +70,7 @@ def test_continue_holds_observation_and_dismissal_to_its_deadline(monkeypatch) -
     observed: list[float | None] = []
     dismissed: list[float | None] = []
 
-    def fake_observe(_path, *, screenshot=True, deadline=None):
+    def fake_observe(_path, *, screenshot=True, deadline=None, mark=True):
         observed.append(deadline)
         clock.now += 0.3
         return dict(line)
@@ -87,7 +87,7 @@ def test_continue_holds_observation_and_dismissal_to_its_deadline(monkeypatch) -
         budgets.append(timeout)
         return {"ok": True, "stop": "choose", "steps": 1, "observation": dict(line), "observation_status": "ready"}
 
-    monkeypatch.setattr(live, "observe", fake_observe)
+    monkeypatch.setattr(live, "_observe", fake_observe)
     monkeypatch.setattr(live, "_with_client", lambda _path, fn: fn(_Client()))
     monkeypatch.setattr(live, "advance_until", fake_advance_until)
 
@@ -196,3 +196,95 @@ def test_a_progression_a_bridge_fault_ended_is_a_failure_with_its_text() -> None
     plain: dict = {}
     assert _finish_from_status(plain, {"active": False, "stop": "error", "steps": 1})
     assert plain == {"steps": 1, "stop": "error", "ok": True}
+
+
+# --- the transcript cursor: only what the agent saw counts as reported ------
+
+
+_LINES = {"A": ("The gate is shut.", 5), "B": ("A bell rings twice.", 6), "C": ("The gate opens.", 7)}
+
+
+class _MovingGame:
+    """A fake bridge whose game shows line A, B or C; each line's say event has the line's ``seq``."""
+
+    config = SimpleNamespace(host="127.0.0.1", port=9, token="tok")
+
+    def __init__(self, current: str = "A", *, buttons: bool = False) -> None:
+        self.current = current
+        self.buttons = buttons
+
+    def observe(self, screenshot=False, deadline=None):
+        """The current line as a stable say frame."""
+        what, seq = _LINES[self.current]
+        elements = []
+        if self.buttons and self.current == "A":
+            # A line with an optional button beside it: forward is choose.
+            elements = [{"id": "hud.Hint", "control_id": "hud/hint", "screen": "hud", "role": "button",
+                         "text": "Hint", "enabled": True, "clickable": True, "operations": ["click"],
+                         "action": "Function", "bounds": {"x": 0, "y": 0, "width": 40, "height": 20}}]
+        return {"ok": True, "interaction": seq, "stable": True, "unstable_reason": None,
+                "session_id": "s1", "observation_id": "obs-" + self.current, "label": "start",
+                "statement": {"file": "game/script.rpy", "line": seq},
+                "dialogue": {"who": None, "what": what},
+                "screens": [{"name": "say", "layer": "screens", "modal": False},
+                            {"name": "hud", "layer": "screens", "modal": False}],
+                "say_dismiss": "dismiss", "overlay_screens": [], "elements": elements,
+                "omitted": {"focus_truncated": False, "unclassified": False},
+                "event_seq": seq, "say_id": seq, "plain_text": True,
+                "lifecycle": {"phase": "playing", "ending": None}}
+
+    def poll_events(self, since=0, deadline=None):
+        """Say events up to the current line, after ``since``."""
+        shown = _LINES[self.current][1]
+        events = [{"seq": seq, "type": "say", "who": None, "what": what, "say_id": seq}
+                  for what, seq in _LINES.values() if since < seq <= shown]
+        return {"ok": True, "events": events, "cursor": max(since, shown), "truncated": False}
+
+    def dismiss_if(self, **_kwargs):
+        """Click past line A: the game shows B."""
+        self.current = "B"
+        return {"ok": True}
+
+
+def _play_with(monkeypatch, game: _MovingGame, *, then: str) -> list:
+    """Observe *game* as the agent, then continue; progression moves the game to *then*."""
+    monkeypatch.setattr(live, "_crossed_after", {})
+    monkeypatch.setattr(live, "_client", lambda _path: game)
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+
+    def run_native_skip(client, fetch, *, between, **_kwargs):
+        """Progression passes the lines up to *then* and stops there."""
+        game.current = then
+        raw = fetch(False)
+        between()
+        return {"ok": True, "stop": "choose", "steps": 1, "observation": raw}
+
+    monkeypatch.setattr(live, "run_native_skip", run_native_skip)
+    return game
+
+
+def test_continue_reports_the_lines_the_game_passed_after_the_agent_observed(monkeypatch) -> None:
+    """The agent saw A; the game moved on to C by itself. Continuing reports B and C as crossed."""
+    game = _play_with(monkeypatch, _MovingGame("A"), then="C")
+    seen = live.observe("/tmp/renforge-play-cursor", screenshot=False)
+    assert seen["dialogue"]["what"] == "The gate is shut."
+    game.current = "C"
+
+    result = live.play("/tmp/renforge-play-cursor", seen["observation_id"], timeout=5.0, screenshot=False)
+
+    assert result["continued_from_newer_state"] is True
+    lines = [entry["what"] for entry in result["progress"]["crossed"] if entry["type"] == "say"]
+    assert lines == ["A bell rings twice.", "The gate opens."], result["progress"]
+    assert result["progress"]["crossed_truncated"] is False
+
+
+def test_the_line_after_a_clicked_past_line_is_reported_when_progression_passes_it(monkeypatch) -> None:
+    game = _play_with(monkeypatch, _MovingGame("A", buttons=True), then="C")
+    seen = live.observe("/tmp/renforge-play-cursor", screenshot=False)
+    assert seen["forward"] == "choose"
+
+    result = live.play("/tmp/renforge-play-cursor", seen["observation_id"], timeout=5.0, screenshot=False)
+
+    assert result["clicked_past_line"] is True
+    lines = [entry["what"] for entry in result["progress"]["crossed"] if entry["type"] == "say"]
+    assert lines == ["A bell rings twice.", "The gate opens."], result["progress"]

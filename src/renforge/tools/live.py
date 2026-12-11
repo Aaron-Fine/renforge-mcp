@@ -1462,15 +1462,27 @@ def _observation_from_reply(reply: dict) -> dict:
 
 
 def observe(project_path: str, *, screenshot: bool = True, deadline: float | None = None) -> dict:
-    """Read one interaction snapshot. ``stable`` false is still returned.
+    """Read one interaction snapshot for the agent. ``stable`` false is still returned.
 
     ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    What the snapshot shows counts as reported: a later progression's
+    ``crossed`` transcript starts after it.
+    """
+    return _observe(project_path, screenshot=screenshot, deadline=deadline, mark=True)
+
+
+def _observe(project_path: str, *, screenshot: bool, deadline: float | None, mark: bool) -> dict:
+    """Read one interaction snapshot; with ``mark`` move the transcript cursor to it.
+
+    Only an observation the agent receives is marked. ``play``'s own looks
+    (before continuing, and while a clicked-past line ends) are not, so the
+    lines they pass stay in the progression's ``crossed`` transcript.
     """
 
     def _handler(client: BridgeClient) -> dict:
         reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
         snapshot = _observation_from_reply(reply if isinstance(reply, dict) else {})
-        if isinstance(reply, dict) and snapshot.get("ok") is not False:
+        if mark and isinstance(reply, dict) and snapshot.get("ok") is not False:
             _mark_crossed(project_path, client, reply.get("event_seq"))
         return snapshot
 
@@ -1600,7 +1612,7 @@ def play(
         # One deadline for the whole step: the first observe, the click past
         # a line, the wait for it to end, and progression.
         deadline = time.monotonic() + timeout
-        current = observe(project_path, screenshot=False, deadline=deadline)
+        current = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
         if current.get("ok") is False:
             return current
         # Continuing never picks a choice: progression stops at the next
@@ -1621,7 +1633,7 @@ def play(
                 # The dismiss is queued; let the line end before progressing.
                 until = min(deadline, time.monotonic() + min(2.0, timeout / 2))
                 while time.monotonic() < until:
-                    now = observe(project_path, screenshot=False, deadline=deadline)
+                    now = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
                     if now.get("ok") is False or now.get("interaction") != current["interaction"]:
                         break
                     time.sleep(0.02)
@@ -1670,7 +1682,8 @@ def play(
         result["message"] = (f"{control_id!r} is not a control on the current screen; use an id from "
                              "the observation's controls or chrome, or key/<name>")
         if not result.get("observation"):
-            current = observe(project_path, screenshot=False)
+            # Returned to the agent, so it counts as reported.
+            current = _observe(project_path, screenshot=False, deadline=None, mark=True)
             if current.get("ok") is not False and current.get("observation_id"):
                 current.pop("ok", None)
                 result["observation"] = current

@@ -1444,7 +1444,7 @@ def test_continue_names_a_modal_screen_holding_a_line(monkeypatch, say_dismiss, 
         "dialogue": {"who": "Wren", "what": "The kettle is still warm."},
         "screens": [{"name": "say"}, {"name": "stats_page", "modal": True}],
     }
-    monkeypatch.setattr(live, "observe", lambda *_a, **_k: dict(observed))
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(observed))
     # The bridge refuses to click past a line a modal screen holds.
     monkeypatch.setattr(live, "_with_client", lambda *_a, **_k: {"ok": False, "error": "modal"})
     monkeypatch.setattr(live, "advance_until", lambda *_a, **_k: {
@@ -1488,7 +1488,7 @@ def test_act_on_an_id_the_screen_does_not_list_says_so(monkeypatch):
     current = {"ok": True, "observation_id": "obs_2", "controls": [{"id": "choice/item/0"}]}
     monkeypatch.setattr(live, "act", lambda *_a, **_k: {"ok": False, "error": "missing",
                                                         "action_outcome": "refused"})
-    monkeypatch.setattr(live, "observe", lambda *_a, **_k: dict(current))
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(current))
     result = live.play("/game", "obs_1", "choice/item/7", screenshot=False)
     assert result["error"] == "missing"
     assert "'choice/item/7' is not a control" in result["message"]
@@ -1533,7 +1533,7 @@ def test_play_refuses_bad_arguments_without_touching_the_game(monkeypatch, args,
         raise AssertionError("a refused step must not reach the game")
 
     monkeypatch.setattr(live, "_client", untouched)
-    monkeypatch.setattr(live, "observe", untouched)
+    monkeypatch.setattr(live, "_observe", untouched)
     assert live.play("/tmp/renforge-play-args", *args, **kwargs) == {"ok": False, "error": error}
 
 
