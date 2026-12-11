@@ -73,8 +73,9 @@ versioning.
   (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
 - Say events carry the speaker's display name as `who`, and a line shown
   twice is recorded twice.
-- Autopilot ends a run whose menu choice is refused and reports it in
-  `choice_errors`.
+- Autopilot selects a menu entry by its listed index, so entries that share
+  a caption are both explored; it ends a run whose menu choice is refused and
+  reports it in `choice_errors`.
 - `renforge_send_input` text replaces the focused input's text (a prefilled
   name included) and applies its allow/exclude/length filters; the reply
   carries `replaced: true`, and `text=""` clears the input. Text the input

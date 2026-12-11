@@ -1264,7 +1264,7 @@ def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="autopilot needs a display (set DISPLAY, or run under xvfb)")
 def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path) -> None:
-    """Autopilot reaches a clipped entry and reports the captions it cannot tell apart."""
+    """Autopilot reaches a clipped entry and tells two entries with one caption apart by index."""
     from renforge.autopilot import autopilot
     from renforge.project import RenpyProject
 
@@ -1274,8 +1274,8 @@ def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path
     assert report["crashes"] == []
     assert report["labels_unreached"] == []
     assert report["choices_explored"] >= 1
-    # Two entries share the caption "Repeat": selecting by text is refused, not guessed.
-    assert {item["choice"] for item in report["choice_errors"]} <= {"Repeat"}
+    # Two entries share the caption "Repeat": autopilot selects by the listed index.
+    assert report["choice_errors"] == []
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")

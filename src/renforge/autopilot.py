@@ -162,10 +162,15 @@ def autopilot(
                         seq.append(0)
                     seq_pos += 1
                     idx = min(idx, len(choices) - 1)
-                    # Select by visible text (the reliable focus-resolution path).
-                    # A refused choice (ambiguous, covered, disabled) leaves the
+                    # Select by the index the list gave the entry, so two entries
+                    # with one caption stay distinct; text only when there is
+                    # no index. A refused choice (covered, disabled) leaves the
                     # menu up, so the run cannot go further down this branch.
-                    reply = session.client.select_choice(text=choices[idx]["text"])
+                    listed_index = choices[idx].get("index")
+                    if isinstance(listed_index, int) and not isinstance(listed_index, bool):
+                        reply = session.client.select_choice(index=listed_index)
+                    else:
+                        reply = session.client.select_choice(text=choices[idx]["text"])
                     if isinstance(reply, dict) and reply.get("ok") is False:
                         choice_errors.append({"choice": choices[idx]["text"], "error": reply.get("error")})
                         break
