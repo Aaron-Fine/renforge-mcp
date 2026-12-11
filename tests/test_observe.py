@@ -76,7 +76,7 @@ def test_text_the_bridge_already_stripped_keeps_its_literal_braces():
     assert [item["text"] for item in legacy["readout"]] == ["Score {b}"]
 
 
-def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
+def test_classify_drops_tag_only_text_and_say_window_repeats():
     tags_only = classify(_raw(dialogue={"who": None, "what": "{w}{nw}"}))
     assert tags_only["dialogue"] is None
 

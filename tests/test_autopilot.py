@@ -83,7 +83,6 @@ def test_a_refused_choice_ends_the_run_and_is_reported(tmp_path, monkeypatch) ->
     assert report["choice_errors"][0]["error"] == "ambiguous choice"
 
 
-
 def test_two_choices_with_the_same_caption_are_both_explored(tmp_path, monkeypatch) -> None:
     """Autopilot picks by the listed index, so a repeated caption is not refused as ambiguous."""
     import shutil
