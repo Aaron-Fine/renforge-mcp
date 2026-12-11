@@ -6640,6 +6640,47 @@ def test_nested_interaction_replies_before_the_handler_returns(running_bridge):
     assert reply["nested_interaction"] is True
 
 
+def test_a_request_drained_inside_a_nested_interaction_restores_the_outer_context(running_bridge):
+    """An observe sent while an action's nested interaction runs leaves the action's correlation id."""
+    import sys
+
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    bridge = sys.modules["_renforge_runtime"].bridge
+    inner_done, after = threading.Event(), []
+
+    def outer(payload):
+        for callback in list(renpy.config.start_interact_callbacks):
+            callback()  # the nested interaction starts: the outer request is answered early
+        deadline = time.monotonic() + 5
+        while not inner_done.is_set() and time.monotonic() < deadline:
+            globs["renforge_drain_bridge"]()  # the nested interaction's periodic drain
+            time.sleep(0.01)
+        after.append((bridge.current_correlation_id, bridge.current_request))
+        return {"ok": True}
+
+    def inner(payload):
+        inner_done.set()
+        return {"ok": True}
+
+    globs["_RENFORGE_HANDLERS"]["rf_outer"] = outer
+    globs["_RENFORGE_HANDLERS"]["rf_inner"] = inner
+    try:
+        early = running_bridge.client.request("rf_outer", {"interaction_id": "outer-1"})
+        assert early["nested_interaction"] is True
+        assert running_bridge.client.request("rf_inner", {}) == {"ok": True}
+        deadline = time.monotonic() + 5
+        while not after and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        inner_done.set()
+        del globs["_RENFORGE_HANDLERS"]["rf_outer"]
+        del globs["_RENFORGE_HANDLERS"]["rf_inner"]
+    correlation, request = after[0]
+    assert correlation == "outer-1"
+    assert request is not None and request.command == "rf_outer"
+
+
 @pytest.mark.parametrize("ending", ["returns", "raises"])
 def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_bridge, ending):
     """The listener may already be sending the nested reply; the handler's own end leaves it alone."""

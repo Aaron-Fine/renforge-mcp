@@ -6644,6 +6644,11 @@ init python:
             correlation = None
             explicit_correlation = None
             propagate = None
+            # A request drained inside another's nested interaction (an
+            # observe while an action's menu is open) hands the outer
+            # request's context back when it ends.
+            outer_correlation = getattr(bridge, "current_correlation_id", None)
+            outer_request = getattr(bridge, "current_request", None)
             try:
                 if handler is None:
                     req.error = "unknown_command: %s" % req.command
@@ -6701,8 +6706,8 @@ init python:
                         # SystemExit and the like: answer, then let it through.
                         propagate = exc
             finally:
-                bridge.current_correlation_id = None
-                bridge.current_request = None
+                bridge.current_correlation_id = outer_correlation
+                bridge.current_request = outer_request
                 if getattr(bridge, "pointer_click", None) is None:
                     _renforge_reset_testmouse_state()
                     req.event.set()
