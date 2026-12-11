@@ -3340,8 +3340,9 @@ init python:
         """Choose one listed control with text, by ``text`` or by ``index``.
 
         Text matches exactly (ignoring case) first, then as a substring; an
-        index counts the controls that have text. More than one match is
-        refused as ambiguous, and a disabled or covered control, or one with
+        index counts the controls that have text. When text matches several
+        controls, an index given with it picks among them. More than one match
+        is otherwise refused as ambiguous, and a disabled or covered control, or one with
         neither an action to run nor a point to click, is refused.
         When the caller sends interaction/session/observation ids, a stale
         observation is refused. A semantic control with a click operation (a
@@ -3368,6 +3369,12 @@ init python:
             matches = [choices[index]]
         if not matches:
             return {"ok": False, "error": "no choice matching %r/%r" % (text, index)}
+        if (len(matches) > 1 and isinstance(index, builtins.int) and not isinstance(index, bool)
+                and 0 <= index < len(choices)):
+            # Text with the listed index (the dashboard sends both): the index
+            # picks among controls with that text; on its own text stays ambiguous.
+            picked = choices[index][1]
+            matches = [match for match in matches if match[1] is picked] or matches
         if len(matches) != 1:
             return {"ok": False, "error": "ambiguous choice; provide its listed index", "matches": [record["text"] for _focus, record in matches]}
         focus, record = matches[0]

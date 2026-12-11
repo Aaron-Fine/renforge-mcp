@@ -75,7 +75,8 @@ versioning.
 - `renforge_select_choice` reports refusals as `ok: false` with an `error`
   (`stale`, `unstable`, `ambiguous choice; provide its listed index` with the
   `matches`, `disabled`, `covered`, `no pointer target`) rather than failing;
-  `stale` and `unstable` carry the current `observation`.
+  `stale` and `unstable` carry the current `observation`. Text sent with its
+  listed `index` picks that entry among entries with the same caption.
 - `renforge_click_element` refuses a control listed as `covered` or with
   `clickable: false` with `UI element has no eligible click` instead of
   clicking through to whatever is on top, and returns `unlisted_receiver:

@@ -1025,6 +1025,21 @@ def test_select_choice_by_index_resolves_text(running_bridge):
     assert reply["text"] == "Alpha choice"
 
 
+def test_select_choice_text_with_its_listed_index_picks_one_of_two_same_captions(running_bridge):
+    """The dashboard sends a row's text and index: the index picks among same captions."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    focus_list[2].widget._text = "Alpha choice"
+    request = running_bridge.client.request
+    alone = request("select_choice", {"text": "Alpha choice", "index": None})
+    assert alone["ok"] is False and alone["error"].startswith("ambiguous choice"), alone
+    second = request("select_choice", {"text": "Alpha choice", "index": 1})
+    assert second["ok"] is True, second
+    # Beta's focus is at (10, 40) sized 100x20, so its centre is (60, 50).
+    assert running_bridge.renpy._clicks[-1] == (1, 60, 50)
+    other = request("select_choice", {"text": "Alpha choice", "index": 2})
+    assert other["ok"] is False and other["error"].startswith("ambiguous choice"), other
+
+
 def test_select_choice_without_match_returns_error(running_bridge):
     reply = running_bridge.client.request("select_choice", {"text": "nope", "index": None})
     assert "error" in reply
