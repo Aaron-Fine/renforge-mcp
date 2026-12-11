@@ -7163,18 +7163,40 @@ init python:
 
 
     def _renforge_control_fingerprints(pairs):
-        """What makes a control the same one: widget, action, and availability."""
+        """What makes a control the same one: widget, identifying action, and availability.
+
+        A matched menu entry is identified by its own item action, as its
+        ``observation_id`` is, not by the button's whole action list (a
+        screen may rebuild an equal list on every evaluation).
+        """
         return builtins.dict(
-            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_action_value(focus)),
+            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_identity_action(focus)),
                                 bool(record.get("enabled", True))))
             for focus, record in pairs if record.get("id"))
+
+    def _renforge_drop_destination(payload, pairs):
+        """The drop target id an act request names, or None.
+
+        Either ``drop`` itself, or the play tool's single ``input`` when the
+        control it acts on takes a drop.
+        """
+        drop = payload.get("drop")
+        if isinstance(drop, builtins.str):
+            return drop or None
+        value = payload.get("input")
+        if not isinstance(value, builtins.str) or not value:
+            return None
+        record = next((record for _focus, record in pairs if record.get("id") == payload.get("id")), None)
+        if record is None or "drop" not in (record.get("operations") or ()):
+            return None
+        return value
 
     def _renforge_accept_unchanged_control(payload, raw, pairs):
         """Let an action chosen from a recent observation through when only
         unrelated parts of the screen changed since (a notification closing,
         a HUD animating). Same session and interaction, and the target
-        control is the same widget with the same action and availability.
-        Anything else stays stale."""
+        control (and a drop's destination) is the same widget with the same
+        action and availability. Anything else stays stale."""
         wanted = payload.get("observation_id")
         control = payload.get("id")
         if not wanted or not control or wanted == raw.get("observation_id"):
@@ -7183,9 +7205,16 @@ init python:
         old = (getattr(bridge, "recent_observations", None) or {}).get(wanted)
         if old is None or old[0] != raw.get("session_id") or old[1] != raw.get("interaction"):
             return payload
+        current = _renforge_control_fingerprints(pairs)
         before = old[2].get(control)
-        if before is None or before != _renforge_control_fingerprints(pairs).get(control):
+        if before is None or before != current.get(control):
             return payload
+        # A drop names a second control: it must be unchanged too.
+        destination = _renforge_drop_destination(payload, pairs)
+        if destination is not None:
+            target = old[2].get(destination)
+            if target is None or target != current.get(destination):
+                return payload
         payload = builtins.dict(payload)
         payload["observation_id"] = raw["observation_id"]
         return payload

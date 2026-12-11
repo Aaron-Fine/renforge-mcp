@@ -721,7 +721,7 @@ the current observation; an unsettled screen refuses with `unstable`, an id the
 screen does not list with `missing`. An action chosen from a recent
 observation still stands when only unrelated parts of the screen changed (the
 same session and interaction, and the same widget with the same action and
-availability). Other refusals: `disabled`, `covered`, `value_required`,
+availability; a drop's target must be unchanged too). Other refusals: `disabled`, `covered`, `value_required`,
 `text_required`, `unsupported`, `unsupported_input` (a `value` the control
 cannot take, or any `value` for a control that takes none), `key_or_control`, and `no_pointer_target` (a control with neither
 an action to run nor a point to click). An unknown key is refused with the list

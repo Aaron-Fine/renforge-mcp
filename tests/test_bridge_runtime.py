@@ -8442,6 +8442,47 @@ def test_an_action_from_a_recent_observation_stands_while_its_control_is_unchang
     assert accept({"id": "hall/door", "observation_id": "unknown"}, raw, pairs)["observation_id"] == "unknown"
 
 
+def test_a_recent_drop_stands_only_while_its_destination_is_unchanged(running_bridge):
+    """A drop names two controls; a new drag behind the destination id keeps the token stale."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    fingerprints = running_bridge.globs["_renforge_control_fingerprints"]
+    accept = running_bridge.globs["_renforge_accept_unchanged_control"]
+    gem, socket, other = object(), object(), object()
+    gem_record = {"id": "vault/gem", "enabled": True, "operations": ["drop"]}
+    before = [(types.SimpleNamespace(widget=gem), gem_record),
+              (types.SimpleNamespace(widget=socket), {"id": "vault/socket", "enabled": True})]
+    bridge.recent_observations = {"old": ("s1", 3, fingerprints(before))}
+    raw = {"observation_id": "new", "session_id": "s1", "interaction": 3}
+
+    assert accept({"id": "vault/gem", "drop": "vault/socket", "observation_id": "old"},
+                  raw, before)["observation_id"] == "new"
+    swapped = [before[0], (types.SimpleNamespace(widget=other), {"id": "vault/socket", "enabled": True})]
+    for request in ({"drop": "vault/socket"}, {"input": "vault/socket"}):
+        stale = accept(dict(request, id="vault/gem", observation_id="old"), raw, swapped)
+        assert stale["observation_id"] == "old", request
+    # A destination the old observation never listed is not proof either.
+    assert accept({"id": "vault/gem", "drop": "vault/new", "observation_id": "old"},
+                  raw, swapped)["observation_id"] == "old"
+    # Dropping on nothing names no second control.
+    assert accept({"id": "vault/gem", "drop": "", "observation_id": "old"},
+                  raw, swapped)["observation_id"] == "new"
+
+
+def test_a_menu_entry_keeps_its_fingerprint_when_its_button_list_is_rebuilt(running_bridge):
+    """A choice button's ``action [SetVariable(...), item.action]`` is a new list on every evaluation."""
+    fingerprints = running_bridge.globs["_renforge_control_fingerprints"]
+    button, item_action = object(), object()
+
+    def entry():
+        focus = types.SimpleNamespace(widget=button, menu_action=[object(), item_action],
+                                      menu_item_action=item_action)
+        return [(focus, {"id": "choice/0", "enabled": True})]
+
+    assert fingerprints(entry()) == fingerprints(entry())
+
+
 def _pausing_line(running_bridge, monkeypatch):
     """Serve a say line whose frame is unstable only because a pause is pending."""
     bridge = __import__("sys").modules["_renforge_runtime"].bridge
