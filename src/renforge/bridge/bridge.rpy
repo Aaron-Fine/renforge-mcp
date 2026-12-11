@@ -922,18 +922,19 @@ init python:
                 ):
                     return {"ok": False, "error": "drag points must be numeric"}
                 try:
-                    point_x = int(round(float(raw_x)))
-                    point_y = int(round(float(raw_y)))
+                    exact_x, exact_y = float(raw_x), float(raw_y)
+                    point_x, point_y = int(round(exact_x)), int(round(exact_y))
                 except (TypeError, ValueError, OverflowError):
                     return {"ok": False, "error": "drag points must be numeric"}
                 if point_x < 0 or point_y < 0:
                     return {"ok": False, "error": "drag coordinates must be non-negative"}
+                # Screenshot bounds are checked on the exact point, before rounding.
                 point_x, point_y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-                    point_x, point_y, coordinate_space, frame_data
+                    exact_x, exact_y, coordinate_space, frame_data
                 )
                 if coordinate_error is not None:
                     return {"ok": False, "error": coordinate_error}
-                logical_points.append([point_x, point_y])
+                logical_points.append([int(round(point_x)), int(round(point_y))])
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
             interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1016,7 +1017,8 @@ init python:
             raw_x, raw_y = scroll.get("x"), scroll.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "scroll requires numeric x and y"}
         if x < 0 or y < 0:
@@ -1047,11 +1049,13 @@ init python:
         frame_data = None
         if coordinate_space == "screenshot":
             frame_data = renpy.screenshot_to_bytes(None)
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
         if pygame is None:
             return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
         interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -2676,7 +2680,8 @@ init python:
             raw_x, raw_y = payload.get("x"), payload.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "hit_test requires numeric x and y"}
         if x < 0 or y < 0:
@@ -2687,11 +2692,13 @@ init python:
             return {"ok": False, "error": "coordinate_space must be logical or screenshot"}
 
         frame_data = None
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
 
         result = _renforge_hit_stack(x, y)
         result["coordinate_space"] = "logical"

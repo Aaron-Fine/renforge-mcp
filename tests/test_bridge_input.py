@@ -248,6 +248,27 @@ def test_shared_coordinate_errors_do_not_name_click_at(running_bridge):
     assert reply["error"] == "point is outside the screenshot"
 
 
+@pytest.mark.parametrize("command, payload", [
+    ("hit_test", lambda x: {"x": x, "y": 10}),
+    ("send_input", lambda x: {"scroll": {"x": x, "y": 10, "direction": "down"}}),
+    ("send_input", lambda x: {"drag": {"points": [[x, 10], [50, 10]]}}),
+], ids=["hit_test", "scroll", "drag"])
+def test_a_screenshot_point_is_bounded_before_it_is_rounded(running_bridge, command, payload):
+    """On a 100 px wide screenshot x=99.75 is inside (as for click_at) and x=100 is not."""
+    running_bridge.renpy.screenshot_to_bytes = lambda size: _png_header(100, 50)
+
+    def send(x):
+        body = payload(x)
+        target = body.get("scroll") or body.get("drag") or body
+        target["coordinate_space"] = "screenshot"
+        return running_bridge.client.request(command, body)
+
+    inside = send(99.75)
+    assert inside["ok"] is True, inside
+    outside = send(100)
+    assert outside == {"ok": False, "error": "point is outside the screenshot"}
+
+
 # --- the engine's hit names the receiver ------------------------------------
 
 
