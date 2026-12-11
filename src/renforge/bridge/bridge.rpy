@@ -28,6 +28,7 @@ init python:
     import collections
     import hashlib
     import hmac as _hmac
+    import inspect
     import json
     import os
     import queue
@@ -7399,7 +7400,15 @@ init python:
         return {"ok": True, "interaction": raw["interaction"]}
 
     def _renforge_progress_public(operation):
-        return {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        """The operation as observe and the progression command report it.
+
+        ``id``, ``active``, ``stop`` and ``steps``, plus ``error`` (the fault
+        text) when a bridge fault ended it with stop ``error``.
+        """
+        public = {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        if operation.get("error"):
+            public["error"] = operation["error"]
+        return public
 
     _RENFORGE_PROGRESS_PERIODIC_MS = 5
     _RENFORGE_PROGRESS_RECLICK_S = 0.3
@@ -7441,6 +7450,36 @@ init python:
             setattr(prefs, name, value)
 
     def _renforge_progress_tick():
+        """Run one progression check; a bridge fault in it never reaches the game.
+
+        The check runs on the engine's periodic callback, outside any request.
+        A fault there (an observation or classification that raises) would
+        show the game's error screen, so it ends the progression instead, with
+        the settings restored, stop ``error`` and the fault text in
+        ``error``. Script control flow passes through.
+        """
+        try:
+            _renforge_progress_check()
+        except Exception as exc:
+            if _renforge_is_script_control_flow(exc):
+                raise
+            bridge = _renforge_runtime.bridge
+            operation = bridge.progression if bridge is not None else None
+            if operation is not None and operation["active"]:
+                operation["error"] = _renforge_fault_text(exc)
+            _renforge_progress_finish("error")
+
+    def _renforge_fault_text(exc):
+        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        return text
+
+    def _renforge_progress_check():
         """Advance the active progression by one check; runs on every drain.
 
         Stops it (``timeout``, ``max_steps``, ``loop``, ``unsupported`` or a
@@ -7520,6 +7559,8 @@ init python:
                 for event in reversed(bridge.events):
                     if event.get("type") == "say" and event.get("say_id") == bridge.say_id:
                         event.update(dialogue)
+                        # The observed copy has its text tags removed already.
+                        event["plain_text"] = True
                         break
             if not getattr(renpy.config, "allow_skipping", True) or not getattr(renpy.store, "_skipping", True):
                 # The game turned skipping off (in a battle, say): click
@@ -7576,12 +7617,16 @@ init python:
         if not _renforge_runtime.interaction.is_real_number(timeout) or not 0.05 <= timeout <= 120:
             return {"ok": False, "error": "invalid_budget"}
         expires_at = payload.get("expires_at")
+        # The lease ends a fixed time after this reading of the clock, so the
+        # observation below spends the budget rather than extending it.
+        started = _renforge_time.monotonic()
         if expires_at is not None:
             if not _renforge_runtime.interaction.is_real_number(expires_at):
                 return {"ok": False, "error": "invalid_budget"}
             timeout = min(timeout, expires_at - _renforge_time.time())
             if timeout <= 0:
                 return {"ok": False, "error": "expired"}
+        deadline = started + timeout
         raw = _renforge_observe_raw(False, include_readout=False)
         refusal = _renforge_runtime.interaction.guard_identity(raw, payload.get("interaction"),
             session_id=payload.get("session_id"), observation_id=payload.get("observation_id"))
@@ -7595,9 +7640,12 @@ init python:
         saved = {name: getattr(prefs, name) for name in ("skip_unseen", "skip_after_choices", "transitions", "text_cps") if hasattr(prefs, name)}
         if "skip_unseen" not in saved or "skip_after_choices" not in saved:
             return {"ok": False, "error": "unsupported"}
+        if expires_at is not None and _renforge_time.monotonic() >= deadline:
+            # The caller's budget ended while the frame was read.
+            return {"ok": False, "error": "expired"}
         bridge.progression = {
             "id": operation_id, "active": True, "stop": None, "steps": 0,
-            "deadline": _renforge_time.monotonic() + timeout, "max_steps": max_steps,
+            "deadline": deadline, "max_steps": max_steps,
             "preferences": prefs, "saved_preferences": saved, "enabled_generation": None,
             "skip_delay": getattr(renpy.config, "skip_delay", None),
             "visited": builtins.dict(), "clicked": None,
@@ -7848,27 +7896,106 @@ init python:
         return built
 
 
+    def _renforge_drag_click_args(clicked, widget):
+        """The arguments ``clicked`` takes: ``(widget,)``, ``()``, or None when unknown.
+
+        Read from the callable's signature, so the call form is chosen before
+        anything runs. None (no readable signature, or neither form binds)
+        leaves the choice to the engine's own try-and-retry.
+        """
+        signature = getattr(inspect, "signature", None)
+        if signature is None or not callable(clicked):
+            return None
+        try:
+            bound = signature(clicked)
+        except (TypeError, ValueError):
+            return None
+        for args in ((widget,), ()):
+            try:
+                bound.bind(*args)
+            except TypeError:
+                continue
+            return args
+        return None
+
+    def _renforge_click_drag(focus, grabbed=False):
+        """Run a Drag's ``clicked`` callback as Ren'Py's ``Drag.event`` does.
+
+        The callback gets the Drag when its signature takes one argument,
+        nothing when it takes none, so it runs once and a ``TypeError`` it
+        raises itself reaches the caller unchanged. Only when the signature
+        cannot be read does the engine's own rule apply: try with the Drag,
+        then without it on ``TypeError``. ``grabbed`` is the click on a
+        draggable drag, which the engine calls directly, so a list of actions
+        (not callable) runs once with no argument. Returns True when a
+        callback ran; a returned value ends the interaction. The callback
+        runs with the focus's screen pushed.
+        """
+        widget = getattr(focus, "widget", None)
+        clicked = getattr(widget, "clicked", None)
+        if clicked is None:
+            return False
+
+        def _run():
+            if grabbed and not callable(clicked):
+                called, rv = _renforge_call_action(clicked, ())
+            else:
+                args = _renforge_drag_click_args(clicked, widget)
+                if args is not None:
+                    called, rv = _renforge_call_action(clicked, args)
+                else:
+                    try:
+                        called, rv = _renforge_call_action(clicked, (widget,))
+                    except TypeError:
+                        called, rv = _renforge_call_action(clicked, ())
+            if not called:
+                return False
+            _renforge_end_action_result(rv)
+            return True
+
+        return _renforge_with_focus_screen(focus, _run)
+
+
+    def _renforge_drop_reachable(widget, target, joined):
+        """Whether Ren'Py could drop ``widget``'s drag on ``target``.
+
+        The engine looks for a drop only among the children of the source's
+        own drag group, and never among the drags that move with it.
+        """
+        group = getattr(widget, "drag_group", None)
+        members = getattr(group, "children", None) if group is not None else None
+        if not _renforge_observe_is_sequence(members):
+            return False
+        if not any(member is target for member in members):
+            return False
+        return not any(member is target for member in joined)
+
+
     def _renforge_act_drop(payload, focus, result, pairs):
         """Drop a drag on the drag ``drop`` names (``""`` releases it on nothing).
 
-        Runs the source's ``dragged`` callback, then the target's
-        ``dropped`` when ``dragged`` returned nothing. With no ``drop`` key a
-        drag that has a ``clicked`` action is clicked instead. ``result`` is
-        act's success reply; it gains ``drop`` (or operation ``click``) and
-        is returned. Refusals: ``missing`` (no such target), ``unsupported``
-        (target not droppable or refusing, or no callback to run)."""
+        Runs the ``dragged`` callback of the first drag that moves with the
+        source (the source itself when it moves alone), then the target's
+        ``dropped`` when ``dragged`` returned nothing, as Ren'Py does. With
+        no ``drop`` key a drag that has a ``clicked`` callback is clicked
+        instead. ``result`` is act's success reply; it gains ``drop`` (or
+        operation ``click``) and is returned. Refusals: ``missing`` (no such
+        target), ``unsupported`` (a target that is not droppable, outside the
+        source's drag group, moving with it, or refusing, or no callback to
+        run)."""
         widget = getattr(focus, "widget", None)
         wanted, interaction = result["id"], result["interaction"]
         if "drop" not in payload:
             clicked = getattr(widget, "clicked", None)
             if clicked is not None:
-                if not _renforge_invoke_focus_action(focus):
+                if not _renforge_click_drag(focus, grabbed=True):
                     return _renforge_act_refusal("unsupported", interaction, wanted)
                 result["operation"] = "click"
                 return result
             payload = dict(payload)
             payload["drop"] = ""
         drop_name = payload.get("drop")
+        joined = _renforge_drag_joined(widget)
         target = None
         if isinstance(drop_name, builtins.str) and drop_name:
             match = next(((other_focus, other) for other_focus, other in pairs if other.get("id") == drop_name), None)
@@ -7878,17 +8005,20 @@ init python:
             target = getattr(other_focus, "widget", None)
             if other.get("role") != "drag" or not other.get("droppable") or not other.get("enabled", True) or other.get("covered"):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
+            if not _renforge_drop_reachable(widget, target, joined):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
             drop_allowable = getattr(target, "drop_allowable", None)
-            if callable(drop_allowable) and not drop_allowable(target, _renforge_drag_joined(widget)):
+            if callable(drop_allowable) and not drop_allowable(target, joined):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
             result["drop"] = drop_name
         else:
             result["drop"] = None
-        dragged = getattr(widget, "dragged", None)
+        # Ren'Py runs the first joined drag's callback, not the handle's.
+        lead = joined[0] if joined else widget
+        dragged = getattr(lead, "dragged", None)
         dropped = getattr(target, "dropped", None) if target is not None else None
         if dragged is None and dropped is None:
             return _renforge_act_refusal("unsupported", interaction, wanted)
-        joined = _renforge_drag_joined(widget)
         rv = None
         if dragged is not None:
             called, rv = _renforge_call_action(dragged, (joined, target))
@@ -7905,18 +8035,40 @@ init python:
 
 
     def _renforge_control_fingerprints(pairs):
-        """What makes a control the same one: widget, action, and availability."""
+        """What makes a control the same one: widget, identifying action, and availability.
+
+        A matched menu entry is identified by its own item action, as its
+        ``observation_id`` is, not by the button's whole action list (a
+        screen may rebuild an equal list on every evaluation).
+        """
         return builtins.dict(
-            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_action_value(focus)),
+            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_identity_action(focus)),
                                 bool(record.get("enabled", True))))
             for focus, record in pairs if record.get("id"))
+
+    def _renforge_drop_destination(payload, pairs):
+        """The drop target id an act request names, or None.
+
+        Either ``drop`` itself, or the play tool's single ``input`` when the
+        control it acts on takes a drop.
+        """
+        drop = payload.get("drop")
+        if isinstance(drop, builtins.str):
+            return drop or None
+        value = payload.get("input")
+        if not isinstance(value, builtins.str) or not value:
+            return None
+        record = next((record for _focus, record in pairs if record.get("id") == payload.get("id")), None)
+        if record is None or "drop" not in (record.get("operations") or ()):
+            return None
+        return value
 
     def _renforge_accept_unchanged_control(payload, raw, pairs):
         """Let an action chosen from a recent observation through when only
         unrelated parts of the screen changed since (a notification closing,
         a HUD animating). Same session and interaction, and the target
-        control is the same widget with the same action and availability.
-        Anything else stays stale."""
+        control (and a drop's destination) is the same widget with the same
+        action and availability. Anything else stays stale."""
         wanted = payload.get("observation_id")
         control = payload.get("id")
         if not wanted or not control or wanted == raw.get("observation_id"):
@@ -7925,9 +8077,16 @@ init python:
         old = (getattr(bridge, "recent_observations", None) or {}).get(wanted)
         if old is None or old[0] != raw.get("session_id") or old[1] != raw.get("interaction"):
             return payload
+        current = _renforge_control_fingerprints(pairs)
         before = old[2].get(control)
-        if before is None or before != _renforge_control_fingerprints(pairs).get(control):
+        if before is None or before != current.get(control):
             return payload
+        # A drop names a second control: it must be unchanged too.
+        destination = _renforge_drop_destination(payload, pairs)
+        if destination is not None:
+            target = old[2].get(destination)
+            if target is None or target != current.get(destination):
+                return payload
         payload = builtins.dict(payload)
         payload["observation_id"] = raw["observation_id"]
         return payload
@@ -8001,10 +8160,11 @@ init python:
             hold = None
         event_names = _renforge_post_key(keycode, hold, folded if folded in _RENFORGE_ACT_KEY_LETTERS else "")
         if bridge is not None:
+            # By the key's pygame attribute: aliases ("esc", "escape") are one key.
             if hold is True:
-                bridge.held_keys.add(folded)
+                bridge.held_keys.add(attr_name)
             else:
-                bridge.held_keys.discard(folded)
+                bridge.held_keys.discard(attr_name)
         return {
             "ok": True,
             "operation": "key",
@@ -8032,7 +8192,11 @@ init python:
         contract = _renforge_runtime.interaction
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         payload = _renforge_accept_unchanged_control(payload, raw, pairs)
-        payload, refusal = _renforge_expand_act_input(payload, pairs)
+        # Validate what the caller sent (an ``input`` with an unknown axis,
+        # say) before expansion drops it, then what expansion produced.
+        refusal = contract.validate_act_payload(payload)
+        if refusal is None:
+            payload, refusal = _renforge_expand_act_input(payload, pairs)
         if refusal is None:
             refusal = contract.validate_act_payload(payload)
         if refusal:
@@ -8040,8 +8204,9 @@ init python:
         interaction = raw["interaction"]
         bridge = _renforge_runtime.bridge
         key = payload.get("key")
+        # Held keys are tracked by physical key, so "esc" releases "escape".
         releasing = (payload.get("hold") is False and isinstance(key, builtins.str)
-                     and key.strip().casefold() in getattr(bridge, "held_keys", set()))
+                     and _RENFORGE_ACT_KEY_ATTRS.get(key.strip().casefold()) in getattr(bridge, "held_keys", set()))
         # A key we hold must be releasable after it changes the interaction.
         # Session ownership still applies; unrelated key-up requests are guarded.
         if releasing:
@@ -8100,8 +8265,11 @@ init python:
                 "screen": control.get("screen"),
                 "action": control.get("action"),
             }
+            # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
+            is_drag = _renforge_observe_normalize_role(control.get("role")) == "drag"
+            invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
             try:
-                if _renforge_invoke_focus_action(focus):
+                if invoke(focus):
                     result["via"] = "action"
                     return result
             except Exception as exc:
@@ -9484,16 +9652,6 @@ init python:
             interjection = getattr(renpy.config, "extend_interjection", "") or ""
             return recorded + interjection + raw
         return raw
-
-    def _renforge_fault_text(exc):
-        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
-        try:
-            text = "%s: %s" % (type(exc).__name__, exc)
-        except Exception:
-            text = type(exc).__name__
-        if len(text) > 300:
-            text = text[:297] + "..."
-        return text
 
     def _renforge_callback_fault(bridge, where, exc):
         """Report a bridge fault in an engine callback as one ``bridge.error`` event.

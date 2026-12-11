@@ -526,6 +526,20 @@ versioning.
 
 ### Fixed
 
+- `renforge_act` (review fixes from the play-loop act branch): a fault in
+  the progression's periodic check ends it with `stop: "error"` and
+  `progress.error` instead of reaching the game; the top-level `ok` is the
+  action and `progress.ok` the progression; only observations the agent
+  receives move the transcript cursor, which never moves back; crossed
+  dialogue is tag-stripped once; drops check the target and run callbacks
+  the way Ren'Py does, and a drag click passes the drag in the call form
+  its callback takes; a recent drop or menu entry is checked before a
+  token is refreshed; generic input is validated before it is expanded and
+  held keys are tracked by physical key; the lease clock starts before the
+  start observation; `submit` is kept with a string input; a refused
+  stuck-pause nudge is retried at most three times; play stays inside its
+  budget; a bridge error reply (`bridge_error`) is told apart from a lost
+  connection.
 - Observation and the live tools (review fixes from the play-loop observe
   branch): a matched menu button runs its whole action list; a bridge fault
   in the interaction-start callback is reported once as a `bridge.error`

@@ -1518,209 +1518,6 @@ def test_act_runs_the_button_action_and_image_only_splits_siblings(running_bridg
     assert renpy._clicks == [(1, 170, 20)]
 
 
-def test_act_sets_adjustments_and_drops_a_named_drag(running_bridge):
-    """Bars, viewports, and drags are driven through the objects Ren'Py already calls."""
-    from renforge.interaction import classify
-
-    renpy = running_bridge.renpy
-
-    class Adjustment:
-        def __init__(self, value, span):
-            self.value = value
-            self.range = span
-            self.step = 1
-            self.page = 10
-
-        def change(self, value):
-            if value < 0:
-                value = 0
-            if value > self.range:
-                value = self.range
-            self.value = value
-            return None
-
-    class Preference:
-        def get_selected(self):
-            return True
-
-    class Bar:
-        def __init__(self, adjustment):
-            self.adjustment = adjustment
-            self.action = Preference()
-            self.value = self.action  # bar value Preference("music volume")
-            self.mcp_id = "volume"
-
-    class Viewport:
-        def __init__(self, horizontal, vertical):
-            self.xadjustment = horizontal
-            self.yadjustment = vertical
-
-    class Drag:
-        def __init__(self, name, filename, x):
-            self.drag_name = name
-            self.draggable = name != "slot"
-            self.droppable = True
-            self.child = types.SimpleNamespace(filename=filename)
-            self.x, self.y, self.w, self.h = x, 0, 40, 40
-            self.clicked = None
-            self.dragged = None
-            self.dropped = None
-
-    class ScreenDisplayable:
-        def __init__(self, widgets, children):
-            self.screen_name = ("puzzle", None)
-            self.layer = "screens"
-            self.modal = False
-            self.hiding = False
-            self.widgets = widgets
-            self.children = children
-            self.child = children[0]
-
-    volume = Adjustment(2, 10)
-    horizontal = Adjustment(0, 100)
-    vertical = Adjustment(5, 80)
-    bar = Bar(volume)
-    page = Viewport(horizontal, vertical)
-    towel = Drag("towel", "images/towel.png", 0)
-    slot = Drag("slot", "images/slot.png", 50)
-    calls = []
-
-    def clicked():
-        calls.append("clicked")
-        return None
-
-    def dragged(joined, drop):
-        calls.append(("dragged", None if drop is None else drop.drag_name, joined[0] is towel))
-        return None
-
-    def dropped(target, joined):
-        calls.append(("dropped", target.drag_name))
-        return None
-
-    towel.clicked = clicked
-    towel.dragged = dragged
-    slot.dropped = dropped
-    screen = ScreenDisplayable({"page": page}, [page, towel, slot])
-    _arm_stable_interaction(running_bridge, generation=6)
-    renpy.game.context = lambda: types.SimpleNamespace(
-        interacting=True,
-        scene_lists=types.SimpleNamespace(
-            layers={"screens": [types.SimpleNamespace(displayable=screen)]}
-        ),
-    )
-    renpy.display.interface.ongoing_transition = {}
-    focus = _FakeFocus("", 200, 200, 80, 16, widget=bar)
-    focus.screen_name = "puzzle"
-    renpy.display.focus.focus_list[:] = [focus]
-
-    def _run(action, *args):
-        return action(*args)
-
-    renpy.display.behavior.run = _run
-
-    snapshot = classify(running_bridge.client.observe(screenshot=False))
-    by_id = {item["id"]: item for item in snapshot["controls"]}
-    assert set(by_id) == {"puzzle/volume", "puzzle/page", "puzzle/towel", "puzzle/slot"}
-    assert by_id["puzzle/volume"]["operations"] == ["value"]
-    assert by_id["puzzle/volume"]["adjustment"] == {"value": 2, "range": 10, "step": 1, "page": 10}
-    assert by_id["puzzle/volume"]["selected"] is True
-    assert by_id["puzzle/volume"]["scroll"] is False  # a slider is input
-    assert by_id["puzzle/page"]["scroll"] is True
-    assert by_id["puzzle/page"]["adjustment"]["x"]["range"] == 100
-    assert by_id["puzzle/page"]["adjustment"]["y"]["value"] == 5
-    assert by_id["puzzle/towel"]["image"] == "towel.png"
-    assert by_id["puzzle/towel"]["operations"] == ["drop", "click"]
-
-    valued = running_bridge.client.act(interaction=6, control_id="puzzle/volume", value=11)
-    assert valued.get("ok") is True, valued
-    assert valued["via"] == "action"
-    assert valued["value"] == 10
-    assert volume.value == 10
-
-    shifted = running_bridge.client.act(interaction=6, control_id="puzzle/page", x=3, y=4)
-    assert shifted.get("ok") is True, shifted
-    assert shifted["x"] == 3
-    assert shifted["y"] == 4
-    assert horizontal.value == 3
-    assert vertical.value == 4
-
-    clicked_reply = running_bridge.client.act(interaction=6, control_id="puzzle/towel")
-    assert clicked_reply.get("ok") is True, clicked_reply
-    assert clicked_reply["operation"] == "click"
-    assert calls == ["clicked"]
-
-    dropped_reply = running_bridge.client.act(
-        interaction=6, control_id="puzzle/towel", drop="puzzle/slot"
-    )
-    assert dropped_reply.get("ok") is True, dropped_reply
-    assert dropped_reply["operation"] == "drop"
-    assert dropped_reply["drop"] == "puzzle/slot"
-    assert calls == ["clicked", ("dragged", "slot", True), ("dropped", "slot")]
-
-    released = running_bridge.client.act(interaction=6, control_id="puzzle/towel", drop="")
-    assert released.get("ok") is True, released
-    assert released["drop"] is None
-    assert calls[-1] == ("dragged", None, True)
-    missing = running_bridge.client.act(interaction=6, control_id="puzzle/towel", drop="puzzle/missing")
-    assert missing.get("ok") is False and missing.get("error") == "missing", missing
-
-    # The play tool's single input is read by the control's type.
-    assert running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value=3)["ok"]
-    assert volume.value == 3
-    assert running_bridge.client.act(interaction=6, control_id="puzzle/page", input_value={"x": 7})["ok"]
-    assert horizontal.value == 7 and vertical.value == 4
-    dropped_again = running_bridge.client.act(interaction=6, control_id="puzzle/towel", input_value="puzzle/slot")
-    assert dropped_again["ok"] and dropped_again["drop"] == "puzzle/slot"
-    wrong = running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value="loud")
-    assert wrong.get("ok") is False and wrong.get("error") == "unsupported_input", wrong
-    assert volume.value == 3
-
-
-def test_act_key_is_physical_and_refused_when_the_interaction_changed(running_bridge):
-    import sys
-
-    pygame = sys.modules["pygame_sdl2"]
-    pygame.K_a = 97
-    pygame.K_LEFT = 276
-    pygame.K_SPACE = 32
-    _arm_stable_interaction(running_bridge, generation=3)
-
-    stale = running_bridge.client.act(interaction=2, key="a")
-    assert stale.get("ok") is False and stale.get("error") == "stale", stale
-    assert running_bridge.renpy._pygame_events == []
-
-    tap = running_bridge.client.act(interaction=3, key="a")
-    assert tap.get("ok") is True, tap
-    assert tap["operation"] == "key"
-    assert tap["events"] == ["keydown", "keyup"]
-    assert tap["hold"] is None
-    assert [event.type for event in running_bridge.renpy._pygame_events] == [pygame.KEYDOWN, pygame.KEYUP]
-    assert [event.key for event in running_bridge.renpy._pygame_events] == [97, 97]
-    # Key-down types the letter, so a bare `key "a"` binding fires.
-    assert [event.unicode for event in running_bridge.renpy._pygame_events] == ["a", ""]
-    assert running_bridge.renpy._queued_events == []
-
-    running_bridge.renpy._pygame_events.clear()
-    held = running_bridge.client.act(interaction=3, key="left", hold=True)
-    assert held.get("ok") is True, held
-    assert held["hold"] is True
-    assert held["events"] == ["keydown"]
-    assert running_bridge.renpy._pygame_events[0].key == 276
-    assert running_bridge.renpy._pygame_events[0].type == pygame.KEYDOWN
-    assert running_bridge.renpy._pygame_events[0].unicode == ""
-
-    running_bridge.renpy._pygame_events.clear()
-    released = running_bridge.client.act(interaction=3, key="left", hold=False)
-    assert released.get("ok") is True, released
-    assert released["events"] == ["keyup"]
-    assert running_bridge.renpy._pygame_events[0].type == pygame.KEYUP
-
-    unknown = running_bridge.client.act(interaction=3, key="tab")
-    assert unknown.get("ok") is False, unknown
-    assert "accepted keys: a-z, up, down, left, right, escape, return, space" in unknown["error"]
-    assert running_bridge.renpy._queued_events == []
-
-
 def test_send_input_text_posts_textinput_per_character_and_submits(running_bridge):
     running_bridge.renpy._focused_widget = _FakeInput()
 
@@ -5796,24 +5593,6 @@ def test_an_interaction_is_not_ready_before_its_first_frame(running_bridge):
     assert running_bridge.client.observe()["stable"] is True
 
 
-def test_drag_target_eligibility_and_target_only_callback(running_bridge):
-    adapter = running_bridge.globs["_renforge_act_drop"]
-    calls = []
-    source = types.SimpleNamespace(draggable=True, dragged=None, clicked=None)
-    target = types.SimpleNamespace(dropped=lambda drop, joined: calls.append((drop, joined)))
-    target.drop_allowable = lambda drop, joined: drop is target and joined == [source]
-    running_bridge.renpy.display.behavior.run = lambda action, *args: action(*args)
-    focuses = [types.SimpleNamespace(widget=source), types.SimpleNamespace(widget=target)]
-    controls = [{"id": "source", "role": "drag", "draggable": True},
-                {"id": "target", "role": "drag", "droppable": False}]
-    pairs = list(zip(focuses, controls))
-    refused = adapter({"drop": "target"}, focuses[0], {"ok": True, "id": "source", "interaction": 1}, pairs)
-    assert refused["error"] == "unsupported" and calls == []
-    controls[1]["droppable"] = True
-    accepted = adapter({"drop": "target"}, focuses[0], {"ok": True, "id": "source", "interaction": 1}, pairs)
-    assert accepted["ok"] and calls == [(target, [source])]
-
-
 def test_drag_joined_names_resolve_to_widgets(running_bridge):
     partner = object()
     source = types.SimpleNamespace(drag_joined=lambda drag: [("partner", 0, 0)],
@@ -6697,23 +6476,6 @@ def test_isolated_session_turns_transitions_off_once(running_bridge, monkeypatch
     renpy.store._preferences.transitions = 2
     renpy.config.start_interact_callbacks[0]()
     assert renpy.store._preferences.transitions == 2
-
-
-def test_native_skip_checks_a_line_once_unless_its_screens_rebuild(running_bridge, monkeypatch):
-    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
-    calls = []
-    real = running_bridge.globs["_renforge_observe_raw"]
-    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
-                        lambda *a, **k: calls.append(1) or real(*a, **k))
-    assert renpy.config.skipping == "slow"
-    running_bridge.globs["_renforge_progress_tick"]()
-    assert calls == []
-    renpy.display.interface.restart_interaction = True
-    try:
-        running_bridge.globs["_renforge_progress_tick"]()
-    finally:
-        renpy.display.interface.restart_interaction = False
-    assert calls == [1]
 
 
 def test_native_skip_does_not_hold_lines_and_restores_skip_delay(running_bridge, monkeypatch):
@@ -8270,3 +8032,780 @@ def test_nested_interaction_replies_before_the_handler_returns(running_bridge):
     # Only an id the caller sent is echoed.
     assert "interaction_id" not in reply
     assert explicit["nested_interaction"] is True and explicit["interaction_id"] == "menu-1"
+
+
+def _progression_with_restorable_settings(running_bridge, monkeypatch):
+    """Start a progression whose skip delay and periodic timer are observable.
+
+    Returns ``(bridge, renpy, prefs, timer_calls)``; ``timer_calls`` records
+    each ``pygame.time.set_timer(event, ms)``.
+    """
+    renpy = running_bridge.renpy
+    timer_calls = []
+    monkeypatch.setattr(renpy.display, "core", types.SimpleNamespace(PERIODIC=77, PERIODIC_INTERVAL=50),
+                        raising=False)
+    pygame = running_bridge.globs["pygame"]
+    monkeypatch.setattr(pygame, "time", types.SimpleNamespace(
+        set_timer=lambda event, ms: timer_calls.append((event, ms))), raising=False)
+    renpy.config.skip_delay = 150
+    bridge, renpy, _raw = _native_skip_setup(running_bridge, monkeypatch)
+    prefs = renpy.store._preferences
+    # The operation changed all of them.
+    assert renpy.config.skip_delay == 0
+    assert prefs.skip_unseen is True and prefs.skip_after_choices is False
+    assert timer_calls == [(77, 5)]
+    return bridge, renpy, prefs, timer_calls
+
+
+def _assert_restored(bridge, renpy, prefs, timer_calls, stop):
+    """The operation ended with ``stop`` and left nothing of its own behind."""
+    assert bridge.progression["active"] is False
+    assert bridge.progression["stop"] == stop
+    assert renpy.config.skipping is None
+    assert renpy.config.skip_delay == 150
+    assert prefs.skip_unseen is False and prefs.skip_after_choices is True
+    assert timer_calls[-1] == (77, 50)
+
+
+def test_an_exception_during_progression_restores_the_settings(running_bridge, monkeypatch):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    renpy.config.exception_handler("boom", "Traceback ... boom", "traceback.txt")
+    _assert_restored(bridge, renpy, prefs, timer_calls, "crash")
+
+
+@pytest.mark.parametrize("action", ["reload_script", "quit"])
+def test_reload_or_quit_during_progression_restores_the_settings(running_bridge, monkeypatch, action):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    reply = running_bridge.client.control(action)
+    assert reply.get("ok") is True, reply
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_reinstalling_the_callbacks_restores_the_settings(running_bridge, monkeypatch):
+    """A script reload re-runs the bridge's init: the old operation must end first."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.globs["_renforge_install_callbacks"](bridge)
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_a_stopping_bridge_restores_the_settings(running_bridge, monkeypatch):
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+    bridge.stop.set()
+    running_bridge.globs["renforge_drain_bridge"]()
+    _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
+
+
+def test_a_fault_in_the_progression_accounting_ends_it_and_never_reaches_the_game(running_bridge, monkeypatch):
+    """The interaction callback counts progression steps; a fault there restores what it changed."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+    bridge.progression["max_steps"] = None  # the step comparison raises TypeError
+    before = bridge.observe_generation
+
+    renpy.config.start_interact_callbacks[0]()  # must not raise
+
+    assert bridge.observe_generation == before + 1
+    _assert_restored(bridge, renpy, prefs, timer_calls, "error")
+    assert bridge.progression["error"].startswith("TypeError")
+
+
+def test_a_progression_fault_text_is_bounded(running_bridge, monkeypatch):
+    """A check that raises with a huge message leaves at most 300 characters in ``error``."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("x" * 5000)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", broken)
+    renpy.config.start_interact_callbacks[0]()
+    running_bridge.globs["renforge_drain_bridge"]()
+
+    status = running_bridge.globs["_renforge_h_progression"]({"action": "status", "id": "owner"})
+    error = status["progression"]["error"]
+    assert error.startswith("RuntimeError: xxx") and error.endswith("...") and len(error) <= 300
+
+
+def test_a_bridge_fault_in_the_progression_tick_never_reaches_the_game(running_bridge, monkeypatch):
+    """The tick runs on the engine's periodic callback: a fault ends the operation instead."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("inventory walk failed")
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", broken)
+    renpy.config.start_interact_callbacks[0]()  # the next line: the tick looks again
+    running_bridge.globs["renforge_drain_bridge"]()  # must not raise
+
+    _assert_restored(bridge, renpy, prefs, timer_calls, "error")
+    status = running_bridge.globs["_renforge_h_progression"]({"action": "status", "id": "owner"})
+    assert status["progression"]["stop"] == "error"
+    assert status["progression"]["error"] == "RuntimeError: inventory walk failed"
+
+
+def test_progression_keeps_the_rendered_line_in_its_say_event_marked_plain(running_bridge, monkeypatch):
+    """The say event gets the observed, tag-free copy, marked so the host does not strip it again."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    raw["statement"], raw["label"] = {"file": "game/script.rpy", "line": 4}, "start"
+    raw["dialogue"] = {"who": None, "what": "Press {b} now"}
+    bridge.push_event("say", {"what": "Press {{b}} now", "who": None, "say_id": bridge.say_id})
+    renpy.config.start_interact_callbacks[0]()
+    raw["interaction"] = bridge.observe_generation
+    running_bridge.globs["_renforge_progress_tick"]()
+
+    said = [event for event in bridge.events if event["type"] == "say"][-1]
+    assert said["what"] == "Press {b} now" and said["plain_text"] is True
+
+
+def test_the_event_buffer_is_bounded_and_a_poll_from_before_it_says_so(running_bridge):
+    bridge = __import__("sys").modules["_renforge_runtime"].bridge
+    for _ in range(1001):
+        bridge.push_event("label", {"label": "loop"})
+    polled = running_bridge.client.poll_events(0)
+    assert polled["truncated"] is True
+    assert polled["oldest_cursor"] > 1
+
+
+def test_act_key_is_physical_and_refused_when_the_interaction_changed(running_bridge):
+    import sys
+
+    pygame = sys.modules["pygame_sdl2"]
+    pygame.K_a = 97
+    pygame.K_LEFT = 276
+    pygame.K_SPACE = 32
+    _arm_stable_interaction(running_bridge, generation=3)
+
+    stale = running_bridge.client.act(interaction=2, key="a")
+    assert stale.get("ok") is False and stale.get("error") == "stale", stale
+    assert running_bridge.renpy._pygame_events == []
+
+    tap = running_bridge.client.act(interaction=3, key="a")
+    assert tap.get("ok") is True, tap
+    assert tap["operation"] == "key"
+    assert tap["events"] == ["keydown", "keyup"]
+    assert tap["hold"] is None
+    assert [event.type for event in running_bridge.renpy._pygame_events] == [pygame.KEYDOWN, pygame.KEYUP]
+    assert [event.key for event in running_bridge.renpy._pygame_events] == [97, 97]
+    # Key-down types the letter, so a bare `key "a"` binding fires.
+    assert [event.unicode for event in running_bridge.renpy._pygame_events] == ["a", ""]
+    assert running_bridge.renpy._queued_events == []
+
+    running_bridge.renpy._pygame_events.clear()
+    held = running_bridge.client.act(interaction=3, key="left", hold=True)
+    assert held.get("ok") is True, held
+    assert held["hold"] is True
+    assert held["events"] == ["keydown"]
+    assert running_bridge.renpy._pygame_events[0].key == 276
+    assert running_bridge.renpy._pygame_events[0].type == pygame.KEYDOWN
+    assert running_bridge.renpy._pygame_events[0].unicode == ""
+
+    running_bridge.renpy._pygame_events.clear()
+    released = running_bridge.client.act(interaction=3, key="left", hold=False)
+    assert released.get("ok") is True, released
+    assert released["events"] == ["keyup"]
+    assert running_bridge.renpy._pygame_events[0].type == pygame.KEYUP
+
+    unknown = running_bridge.client.act(interaction=3, key="banana")
+    assert unknown.get("ok") is False, unknown
+    assert "accepted keys: a-z, up, down, left, right, escape, return, space" in unknown["error"]
+    assert running_bridge.renpy._queued_events == []
+
+
+def test_bounded_native_skip_lease_restores_state_when_its_deadline_passes(running_bridge, monkeypatch):
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    bridge.progression["deadline"] = 0
+    running_bridge.globs["_renforge_progress_tick"]()
+    assert bridge.progression["stop"] == "timeout"
+    assert renpy.config.skipping is None
+    assert not renpy.store._preferences.skip_unseen
+    assert renpy.store._preferences.skip_after_choices
+
+
+def _pausing_line(running_bridge, monkeypatch):
+    """Serve a say line whose frame is unstable only because a pause is pending."""
+    bridge = __import__("sys").modules["_renforge_runtime"].bridge
+    raw = {"ok": True, "interaction": bridge.observe_generation, "stable": False,
+           "unstable_reason": "pause", "session_id": bridge.session_id, "observation_id": "frame",
+           "screens": [], "elements": [], "say_dismiss": "dismiss",
+           "dialogue": {"who": None, "what": "Wait for it."}}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", lambda *a, **k: dict(raw))
+    running_bridge.renpy._queued_events[:] = []
+    return raw
+
+
+def test_dismiss_if_clicks_a_pending_pause_only_when_asked(running_bridge, monkeypatch):
+    """A `{w=1.0}{nw}` line can stay a pause; the nudge's opt-in clicks it once."""
+    raw = _pausing_line(running_bridge, monkeypatch)
+    client = running_bridge.client
+
+    refused = client.dismiss_if(interaction=raw["interaction"])
+    assert refused == {"ok": False, "error": "unstable", "interaction": raw["interaction"]}
+    assert running_bridge.renpy._queued_events == []
+
+    # Only a literal ``true`` opts in, as with ``past_optional_controls``.
+    truthy = client.request("dismiss_if", {"interaction": raw["interaction"], "allow_pause": "yes"})
+    assert truthy.get("ok") is False and truthy.get("error") == "unstable", truthy
+    assert running_bridge.renpy._queued_events == []
+
+    posted = client.dismiss_if(interaction=raw["interaction"], allow_pause=True)
+    assert posted.get("ok") is True, posted
+    assert running_bridge.renpy._queued_events == ["dismiss"]
+
+
+def _skip_events(running_bridge):
+    return [(event["type"], event.get("reason")) for event in running_bridge.client.poll_events()["events"]
+            if event["type"].startswith("skip.")]
+
+
+def test_a_progression_does_not_report_its_own_skipping_as_skip_events(running_bridge, monkeypatch):
+    bridge, renpy, _raw = _native_skip_setup(running_bridge, monkeypatch)
+    assert renpy.config.skipping == "slow"
+    time.sleep(0.1)  # the bridge's drains run with the progression's skip on
+
+    stopped = running_bridge.client.progression("stop", "owner", reason="cancelled")
+    time.sleep(0.1)
+
+    assert stopped["progression"]["stop"] == "cancelled" and renpy.config.skipping is None
+    assert _skip_events(running_bridge) == []
+    # Skipping the player turns on afterwards is reported again.
+    renpy.config.skipping = "fast"
+    time.sleep(0.1)
+    assert _skip_events(running_bridge) == [("skip.started", None)]
+
+
+class _JumpOut(Exception):
+    pass
+
+
+def _act_board(running_bridge):
+    """A bar and a drag on one screen; each one's callback jumps out."""
+    renpy = running_bridge.renpy
+
+    class Adjustment:
+        value, range, step, page = 2, 10, 1, 10
+
+        def change(self, value):
+            raise _JumpOut()
+
+    class Bar:
+        def __init__(self):
+            self.adjustment = Adjustment()
+            self.mcp_id = "volume"
+
+    class Drag:
+        drag_name, draggable, droppable = "token", True, True
+        clicked, dropped = None, None
+        x, y, w, h = 0, 0, 40, 40
+        child = types.SimpleNamespace(filename="images/token.png")
+
+        def dragged(self, joined, drop):
+            raise _JumpOut()
+
+    class ScreenDisplayable:
+        screen_name, layer, modal, hiding = ("board", None), "screens", False, False
+
+    token = Drag()
+    screen = ScreenDisplayable()
+    screen.widgets, screen.children, screen.child = {}, [token], token
+    _arm_stable_interaction(running_bridge, generation=8)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True, scene_lists=types.SimpleNamespace(
+        layers={"screens": [types.SimpleNamespace(displayable=screen)]}))
+    renpy.game.JumpOutException = _JumpOut
+    focus = _FakeFocus("", 200, 200, 80, 16, widget=Bar())
+    focus.screen_name = "board"
+    renpy.display.focus.focus_list[:] = [focus]
+    renpy.display.behavior.run = lambda action, *args: action(*args)
+
+
+@pytest.mark.parametrize("request_, expected", [
+    ({"id": "board/volume", "value": 4}, {"operation": "value", "id": "board/volume", "screen": "board"}),
+    ({"id": "board/token", "drop": ""}, {"operation": "drop", "id": "board/token", "screen": "board"}),
+])
+def test_act_value_and_drop_keep_their_reply_when_the_action_jumps(running_bridge, request_, expected):
+    _act_board(running_bridge)
+    with pytest.raises(_JumpOut) as raised:
+        running_bridge.globs["_renforge_h_act"](dict(request_, interaction=8))
+
+    result = getattr(raised.value, "renforge_result", None)
+    assert result is not None and result["ok"] is True and result["via"] == "action"
+    assert {key: result[key] for key in expected} == expected
+    assert result["interaction"] == 8
+
+
+def test_drag_target_eligibility_and_target_only_callback(running_bridge):
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    calls = []
+    source = types.SimpleNamespace(draggable=True, dragged=None, clicked=None)
+    target = types.SimpleNamespace(dropped=lambda drop, joined: calls.append((drop, joined)))
+    target.drop_allowable = lambda drop, joined: drop is target and joined == [source]
+    source.drag_group = types.SimpleNamespace(children=[source, target])
+    running_bridge.renpy.display.behavior.run = lambda action, *args: action(*args)
+    focuses = [types.SimpleNamespace(widget=source), types.SimpleNamespace(widget=target)]
+    controls = [{"id": "source", "role": "drag", "draggable": True},
+                {"id": "target", "role": "drag", "droppable": False}]
+    pairs = list(zip(focuses, controls))
+    refused = adapter({"drop": "target"}, focuses[0], {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+    controls[1]["droppable"] = True
+    accepted = adapter({"drop": "target"}, focuses[0], {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert accepted["ok"] and calls == [(target, [source])]
+
+
+def _drop_scene(running_bridge):
+    """A source drag and a droppable target in one drag group, with the drop adapter's inputs."""
+    calls = []
+    source = types.SimpleNamespace(draggable=True, clicked=None,
+                                   dragged=lambda joined, drop: calls.append(("dragged", "source")))
+    target = types.SimpleNamespace(dropped=lambda drop, joined: calls.append(("dropped", "target")))
+    source.drag_group = types.SimpleNamespace(children=[source, target])
+    running_bridge.renpy.display.behavior.run = lambda action, *args: action(*args)
+    focuses = [types.SimpleNamespace(widget=source), types.SimpleNamespace(widget=target)]
+    controls = [{"id": "source", "role": "drag", "draggable": True},
+                {"id": "target", "role": "drag", "droppable": True}]
+    return source, target, calls, focuses[0], list(zip(focuses, controls))
+
+
+def test_drop_refuses_a_target_outside_the_source_drag_group(running_bridge):
+    """Ren'Py searches only the source's drag group for a drop; another group's drag is out of reach."""
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    source.drag_group = types.SimpleNamespace(children=[source])
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+    # A source with no drag group has nowhere to drop.
+    source.drag_group = None
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+    # Dropping on nothing needs no group.
+    released = adapter({"drop": ""}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert released["ok"] and calls == [("dragged", "source")]
+
+
+def test_drop_refuses_a_target_that_moves_with_the_source(running_bridge):
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    source.drag_joined = lambda drag: [(source, 0, 0), (target, 40, 0)]
+    source.get_drag_from_name = lambda name: name
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+
+
+def test_drop_runs_the_first_joined_drags_callback(running_bridge):
+    """A handle joined behind another drag runs that drag's ``dragged``, as Ren'Py does."""
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    lead = types.SimpleNamespace(dragged=lambda joined, drop: calls.append(("dragged", "lead")) or None)
+    source.drag_group.children.append(lead)
+    source.drag_joined = lambda drag: [(lead, 0, 0), (source, 0, 40)]
+    source.get_drag_from_name = lambda name: name
+    accepted = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert accepted["ok"] and calls == [("dragged", "lead"), ("dropped", "target")]
+    # A lead without a callback refuses rather than running the handle's.
+    calls.clear()
+    lead.dragged = None
+    target.dropped = None
+    refused = adapter({"drop": ""}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+
+
+@pytest.mark.parametrize("draggable", [False, True])
+def test_a_drag_click_passes_the_drag_to_its_callback(running_bridge, monkeypatch, draggable):
+    """``clicked(drag)`` gets the Drag on both the click-only and the draggable path."""
+    renpy = running_bridge.renpy
+    clicks = []
+
+    class Drag:
+        drag_name, droppable = "token", False
+        dragged, dropped = None, None
+
+        def clicked(self, drag):
+            clicks.append(drag)
+
+    token = Drag()
+    token.draggable = draggable
+    record = {"id": "board/token", "control_id": "board/token", "screen": "board", "text": None,
+              "role": "drag", "enabled": True, "clickable": True, "covered": False,
+              "operations": ["drop", "click"] if draggable else ["click"],
+              "bounds": None, "click_point": None}
+    pairs = [(types.SimpleNamespace(widget=token), record)]
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id,
+           "observation_id": "o1", "screens": [{"name": "board", "layer": "screens", "modal": False}],
+           "elements": [dict(record, widget_id="token")], "say_dismiss": None}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
+    renpy.display.behavior.run = lambda action, *args: action(*args)
+
+    reply = running_bridge.client.act(interaction=1, control_id="board/token", observation_id="o1")
+
+    assert reply.get("ok") is True and reply["operation"] == "click", reply
+    assert clicks == [token]
+
+
+def test_a_recent_drop_stands_only_while_its_destination_is_unchanged(running_bridge):
+    """A drop names two controls; a new drag behind the destination id keeps the token stale."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    fingerprints = running_bridge.globs["_renforge_control_fingerprints"]
+    accept = running_bridge.globs["_renforge_accept_unchanged_control"]
+    gem, socket, other = object(), object(), object()
+    gem_record = {"id": "vault/gem", "enabled": True, "operations": ["drop"]}
+    before = [(types.SimpleNamespace(widget=gem), gem_record),
+              (types.SimpleNamespace(widget=socket), {"id": "vault/socket", "enabled": True})]
+    bridge.recent_observations = {"old": ("s1", 3, fingerprints(before))}
+    raw = {"observation_id": "new", "session_id": "s1", "interaction": 3}
+
+    assert accept({"id": "vault/gem", "drop": "vault/socket", "observation_id": "old"},
+                  raw, before)["observation_id"] == "new"
+    swapped = [before[0], (types.SimpleNamespace(widget=other), {"id": "vault/socket", "enabled": True})]
+    for request in ({"drop": "vault/socket"}, {"input": "vault/socket"}):
+        stale = accept(dict(request, id="vault/gem", observation_id="old"), raw, swapped)
+        assert stale["observation_id"] == "old", request
+    # A destination the old observation never listed is not proof either.
+    assert accept({"id": "vault/gem", "drop": "vault/new", "observation_id": "old"},
+                  raw, swapped)["observation_id"] == "old"
+    # Dropping on nothing names no second control.
+    assert accept({"id": "vault/gem", "drop": "", "observation_id": "old"},
+                  raw, swapped)["observation_id"] == "new"
+
+
+def test_a_menu_entry_keeps_its_fingerprint_when_its_button_list_is_rebuilt(running_bridge):
+    """A choice button's ``action [SetVariable(...), item.action]`` is a new list on every evaluation."""
+    fingerprints = running_bridge.globs["_renforge_control_fingerprints"]
+    button, item_action = object(), object()
+
+    def entry():
+        focus = types.SimpleNamespace(widget=button, menu_action=[object(), item_action],
+                                      menu_item_action=item_action)
+        return [(focus, {"id": "choice/0", "enabled": True})]
+
+    assert fingerprints(entry()) == fingerprints(entry())
+
+
+def test_act_sets_adjustments_and_drops_a_named_drag(running_bridge):
+    """Bars, viewports, and drags are driven through the objects Ren'Py already calls."""
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Adjustment:
+        def __init__(self, value, span):
+            self.value = value
+            self.range = span
+            self.step = 1
+            self.page = 10
+
+        def change(self, value):
+            if value < 0:
+                value = 0
+            if value > self.range:
+                value = self.range
+            self.value = value
+            return None
+
+    class Preference:
+        def get_selected(self):
+            return True
+
+    class Bar:
+        def __init__(self, adjustment):
+            self.adjustment = adjustment
+            self.action = Preference()
+            self.value = self.action  # bar value Preference("music volume")
+            self.mcp_id = "volume"
+
+    class Viewport:
+        def __init__(self, horizontal, vertical):
+            self.xadjustment = horizontal
+            self.yadjustment = vertical
+
+    class Drag:
+        def __init__(self, name, filename, x):
+            self.drag_name = name
+            self.draggable = name != "slot"
+            self.droppable = True
+            self.child = types.SimpleNamespace(filename=filename)
+            self.x, self.y, self.w, self.h = x, 0, 40, 40
+            self.clicked = None
+            self.dragged = None
+            self.dropped = None
+
+    class ScreenDisplayable:
+        def __init__(self, widgets, children):
+            self.screen_name = ("puzzle", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.widgets = widgets
+            self.children = children
+            self.child = children[0]
+
+    volume = Adjustment(2, 10)
+    horizontal = Adjustment(0, 100)
+    vertical = Adjustment(5, 80)
+    bar = Bar(volume)
+    page = Viewport(horizontal, vertical)
+    ribbon = Drag("ribbon", "images/ribbon.png", 0)
+    slot = Drag("slot", "images/slot.png", 50)
+    calls = []
+
+    def clicked():
+        calls.append("clicked")
+        return None
+
+    def dragged(joined, drop):
+        calls.append(("dragged", None if drop is None else drop.drag_name, joined[0] is ribbon))
+        return None
+
+    def dropped(target, joined):
+        calls.append(("dropped", target.drag_name))
+        return None
+
+    ribbon.clicked = clicked
+    ribbon.dragged = dragged
+    slot.dropped = dropped
+    # Ren'Py looks for a drop target among the source's drag group only.
+    ribbon.drag_group = slot.drag_group = types.SimpleNamespace(children=[ribbon, slot])
+    screen = ScreenDisplayable({"page": page}, [page, ribbon, slot])
+    _arm_stable_interaction(running_bridge, generation=6)
+    renpy.game.context = lambda: types.SimpleNamespace(
+        interacting=True,
+        scene_lists=types.SimpleNamespace(
+            layers={"screens": [types.SimpleNamespace(displayable=screen)]}
+        ),
+    )
+    renpy.display.interface.ongoing_transition = {}
+    focus = _FakeFocus("", 200, 200, 80, 16, widget=bar)
+    focus.screen_name = "puzzle"
+    renpy.display.focus.focus_list[:] = [focus]
+
+    def _run(action, *args):
+        return action(*args)
+
+    renpy.display.behavior.run = _run
+
+    snapshot = classify(running_bridge.client.observe(screenshot=False))
+    by_id = {item["id"]: item for item in snapshot["controls"]}
+    assert set(by_id) == {"puzzle/volume", "puzzle/page", "puzzle/ribbon", "puzzle/slot"}
+    assert by_id["puzzle/volume"]["operations"] == ["value"]
+    assert by_id["puzzle/volume"]["adjustment"] == {"value": 2, "range": 10, "step": 1, "page": 10}
+    assert by_id["puzzle/volume"]["selected"] is True
+    assert by_id["puzzle/volume"]["scroll"] is False  # a slider is input
+    assert by_id["puzzle/page"]["scroll"] is True
+    assert by_id["puzzle/page"]["adjustment"]["x"]["range"] == 100
+    assert by_id["puzzle/page"]["adjustment"]["y"]["value"] == 5
+    assert by_id["puzzle/ribbon"]["image"] == "ribbon.png"
+    assert by_id["puzzle/ribbon"]["operations"] == ["drop", "click"]
+
+    valued = running_bridge.client.act(interaction=6, control_id="puzzle/volume", value=11)
+    assert valued.get("ok") is True, valued
+    assert valued["via"] == "action"
+    assert valued["value"] == 10
+    assert volume.value == 10
+
+    shifted = running_bridge.client.act(interaction=6, control_id="puzzle/page", x=3, y=4)
+    assert shifted.get("ok") is True, shifted
+    assert shifted["x"] == 3
+    assert shifted["y"] == 4
+    assert horizontal.value == 3
+    assert vertical.value == 4
+
+    clicked_reply = running_bridge.client.act(interaction=6, control_id="puzzle/ribbon")
+    assert clicked_reply.get("ok") is True, clicked_reply
+    assert clicked_reply["operation"] == "click"
+    assert calls == ["clicked"]
+
+    dropped_reply = running_bridge.client.act(
+        interaction=6, control_id="puzzle/ribbon", drop="puzzle/slot"
+    )
+    assert dropped_reply.get("ok") is True, dropped_reply
+    assert dropped_reply["operation"] == "drop"
+    assert dropped_reply["drop"] == "puzzle/slot"
+    assert calls == ["clicked", ("dragged", "slot", True), ("dropped", "slot")]
+
+    released = running_bridge.client.act(interaction=6, control_id="puzzle/ribbon", drop="")
+    assert released.get("ok") is True, released
+    assert released["drop"] is None
+    assert calls[-1] == ("dragged", None, True)
+    missing = running_bridge.client.act(interaction=6, control_id="puzzle/ribbon", drop="puzzle/missing")
+    assert missing.get("ok") is False and missing.get("error") == "missing", missing
+
+    # The play tool's single input is read by the control's type.
+    assert running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value=3)["ok"]
+    assert volume.value == 3
+    assert running_bridge.client.act(interaction=6, control_id="puzzle/page", input_value={"x": 7})["ok"]
+    assert horizontal.value == 7 and vertical.value == 4
+    # An axis a viewport does not have is refused before any axis moves.
+    unknown_axis = running_bridge.client.act(interaction=6, control_id="puzzle/page", input_value={"x": 9, "z": 9})
+    assert unknown_axis.get("ok") is False and unknown_axis.get("error") == "unsupported_input", unknown_axis
+    assert horizontal.value == 7 and vertical.value == 4
+    dropped_again = running_bridge.client.act(interaction=6, control_id="puzzle/ribbon", input_value="puzzle/slot")
+    assert dropped_again["ok"] and dropped_again["drop"] == "puzzle/slot"
+    wrong = running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value="loud")
+    assert wrong.get("ok") is False and wrong.get("error") == "unsupported_input", wrong
+    assert volume.value == 3
+    # A control that takes no input refuses one rather than ignoring it.
+    takes_none = running_bridge.client.act(interaction=6, control_id="puzzle/slot", input_value=1)
+    assert takes_none.get("ok") is False and takes_none.get("error") == "unsupported_input", takes_none
+
+
+def test_a_held_key_is_released_by_any_of_its_names(running_bridge):
+    """``esc`` and ``escape`` are one physical key: holding one, releasing the other is the owned release."""
+    import sys
+
+    pygame = sys.modules["pygame_sdl2"]
+    pygame.K_ESCAPE = 27
+    bridge = _arm_stable_interaction(running_bridge, generation=3)
+    held = running_bridge.client.act(interaction=3, key="esc", hold=True,
+                                     session_id=running_bridge.session_id)
+    assert held["ok"]
+    bridge.observe_generation = 4
+    running_bridge.renpy.game.context = lambda: types.SimpleNamespace(interacting=False)
+    released = running_bridge.client.act(interaction=3, key="escape", hold=False,
+                                         session_id=running_bridge.session_id)
+    assert released["ok"] and released["events"] == ["keyup"], released
+    assert bridge.held_keys == set()
+
+
+class _BridgeClock:
+    """A fake clock for the bridge's own ``time`` import; reads that take time move it."""
+
+    def __init__(self):
+        import time as real
+        self._real = real
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return 5000.0 + self.now
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+@pytest.mark.parametrize("observe_cost,expected", [(2.0, "lease"), (6.0, "expired")])
+def test_the_lease_deadline_counts_from_before_the_start_observation(running_bridge, monkeypatch,
+                                                                    observe_cost, expected):
+    """A slow start observation spends the caller's budget; it never extends it past ``expires_at``."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    running_bridge.client.progression("stop", "owner")
+    clock = _BridgeClock()
+    # The injected bridge binds its ``time`` import to a private name.
+    monkeypatch.setitem(running_bridge.globs, "_rfb__renforge_time", clock)
+
+    def slow_observe(*_args, **_kwargs):
+        clock.now += observe_cost
+        return dict(raw)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", slow_observe)
+    start = clock.now
+    result = running_bridge.globs["_renforge_h_progression"]({
+        "action": "start", "id": "late", "interaction": raw["interaction"], "max_steps": 2,
+        "timeout": 10, "expires_at": clock.time() + 5})
+    if expected == "expired":
+        assert result["error"] == "expired"
+        assert not renpy.store._preferences.skip_unseen
+        assert renpy.config.skipping is None
+    else:
+        assert result["ok"], result
+        assert bridge.progression["deadline"] == start + 5
+
+
+def test_native_skip_checks_a_line_once_unless_its_screens_rebuild(running_bridge, monkeypatch):
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    # This test ticks progression by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
+    calls = []
+    real = running_bridge.globs["_renforge_observe_raw"]
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: calls.append(1) or real(*a, **k))
+    assert renpy.config.skipping == "slow"
+    running_bridge.globs["_renforge_progress_tick"]()
+    assert calls == []
+    renpy.display.interface.restart_interaction = True
+    try:
+        running_bridge.globs["_renforge_progress_tick"]()
+    finally:
+        renpy.display.interface.restart_interaction = False
+    assert calls == [1]
+
+
+def _engine_run(action, *args):
+    """Ren'Py's ``behavior.run``: a list runs each item with the arguments, a callable is called."""
+    if isinstance(action, (list, tuple)):
+        rv = None
+        for item in action:
+            result = _engine_run(item, *args)
+            if result is not None:
+                rv = result
+        return rv
+    return action(*args)
+
+
+def _drag_focus(running_bridge, clicked):
+    """A focus on a drag whose ``clicked`` is *clicked*, with the engine's ``run`` installed."""
+    running_bridge.renpy.display.behavior.run = _engine_run
+    token = types.SimpleNamespace(drag_name="token", clicked=clicked)
+    return types.SimpleNamespace(widget=token), token
+
+
+@pytest.mark.parametrize("grabbed", [False, True])
+def test_a_drag_click_keeps_the_games_own_type_error_and_runs_once(running_bridge, grabbed):
+    """A TypeError raised inside ``clicked(drag)`` is the game's: no retry, no replaced message."""
+    calls = []
+
+    def clicked(drag):
+        calls.append(drag)
+        raise TypeError("the card has no suit")
+
+    focus, token = _drag_focus(running_bridge, clicked)
+    with pytest.raises(TypeError, match="the card has no suit"):
+        running_bridge.globs["_renforge_click_drag"](focus, grabbed=grabbed)
+    assert calls == [token]
+
+
+def test_a_drag_click_that_takes_either_form_runs_once(running_bridge):
+    calls = []
+
+    def clicked(drag=None):
+        calls.append(drag)
+        raise TypeError("the card has no suit")
+
+    focus, token = _drag_focus(running_bridge, clicked)
+    with pytest.raises(TypeError, match="the card has no suit"):
+        running_bridge.globs["_renforge_click_drag"](focus)
+    assert calls == [token]
+
+
+def test_a_grabbed_drag_click_runs_an_action_list_once_without_the_drag(running_bridge):
+    """The engine calls a draggable drag's ``clicked`` directly; a list is not callable, so it runs with no argument."""
+    calls = []
+
+    def note(drag=None):
+        calls.append(("note", drag))
+
+    def finish():
+        calls.append(("finish", None))
+
+    focus, _token = _drag_focus(running_bridge, [note, finish])
+    assert running_bridge.globs["_renforge_click_drag"](focus, grabbed=True) is True
+    assert calls == [("note", None), ("finish", None)]
+
+
+def test_a_drag_click_with_an_unreadable_signature_follows_the_engine(running_bridge):
+    """No signature to read: try with the drag, then without it, as Drag.event does."""
+    calls = []
+
+    class Opaque:
+        __signature__ = "unreadable"
+
+        def __call__(self):
+            calls.append("ran")
+
+    focus, _token = _drag_focus(running_bridge, Opaque())
+    assert running_bridge.globs["_renforge_click_drag"](focus) is True
+    assert calls == ["ran"]

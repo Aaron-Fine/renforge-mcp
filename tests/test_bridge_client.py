@@ -813,3 +813,18 @@ def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypa
     assert sent == []
     # A hash alone still works.
     assert client.click_at(10, 10, **hash_guard) == {"ok": True}
+
+
+def test_bridge_client_act_keeps_submit_for_a_string_input():
+    """A string ``input_value`` may become text on the bridge, so ``submit=False`` goes with it."""
+    requests = []
+
+    def handler(line, conn):
+        requests.append(json.loads(line))
+        conn.sendall(b'{"ok": true, "operation": "text"}\n')
+
+    thread, port, _sock = _start_test_server(handler)
+    BridgeClient(BridgeConfig(port=port, token="act-token")).act(
+        control_id="form/name", observation_id="o1", input_value="Jun", submit=False)
+    thread.join(timeout=1.0)
+    assert requests[0]["payload"] == {"observation_id": "o1", "id": "form/name", "input": "Jun", "submit": False}

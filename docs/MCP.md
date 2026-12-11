@@ -711,6 +711,9 @@ menu screen outside the game menu), the tool replies early with
 A refusal that carries the current `observation` returns it classified and
 compact, as `renforge_observe` would. With text that several controls share,
 `renforge_select_choice` takes the listed `index` as well to pick among them.
+`renforge_click_element` takes no `observation_id`: guard it with
+`expected_frame_id` (the `frame_id` from `renforge_list_ui_elements`) and
+`interaction_id`.
 The interaction number alone does not identify the session (it starts again
 with each launch): pass `observation_id` or `session_id` with it.
 
@@ -797,13 +800,36 @@ result = renforge_act(project_path=project,
 snapshot = result["observation"]
 ```
 
+Acting on a control in a changed game refuses with `error="stale"`; an
+unsettled screen refuses with `unstable`, an id the screen does not list with
+`missing`. An action chosen from a recent observation still stands when only
+unrelated parts of the screen changed (the same session and interaction, and
+the same widget with the same action and availability; a drop's target must be
+unchanged too). Other refusals: `disabled`, `covered`, `value_required`,
+`text_required`, `unsupported`, `unsupported_input` (a `value` the control
+cannot take, or any `value` for a control that takes none), and
+`key_or_control`. An unknown key is refused with the list of accepted keys.
+
 `ok` describes whether the action succeeded and `action_outcome` is
-`succeeded`, `refused`, `unknown`, or `none` (when continuing). The follow-up is
-reported separately in `observation_status`: `ready`, `timeout`,
-`transport_error`, `exited`, or `crash`. `action_outcome=unknown` with
+`succeeded`, `refused`, `unknown`, or `none` (when continuing). When continuing
+(no `id`), `ok` is `progress.ok`, except that a fault in RenForge's progression
+check leaves `ok` true, with `progress.ok: false`, `stop: "error"` and the text
+in `progress.error`. `progress.ok` is false when the game or its bridge was lost
+(`stop` `exited`, `crash` or `transport_error`), when the bridge answered an
+observation during progression with an error (`stop: "bridge_error"`; the game
+is still running, and the same reply while settling leaves `progress.ok` true
+with `observation_status: "bridge_error"`), when a request timed out with no
+budget left to ask again, and when progression could not start or be polled
+(`stop: "unsupported"` with the bridge's reason, such as `already_skipping` or
+`progression_busy`, in `progress.error`). The follow-up is reported separately
+in `observation_status`: `ready`, `timeout`, `transport_error` (the connection
+was lost), `bridge_error` (the bridge answered with an error, or a screenshot
+that does not decode), `exited`, or `crash`. `action_outcome=unknown` with
 `retry_safe=false` marks a lost input reply: observe before deciding whether to
 retry. A successful action must not be repeated merely because its follow-up
-failed. `timeout` (default 30 seconds) budgets the action and its progression.
+failed. `timeout` (default 30 seconds, 0.1 to 120) budgets the action and its
+progression. Without a running game the reply is `code="NO_RUNNING_GAME"`, or
+`GAME_STARTING` while it starts.
 
 Coordinate clicks on unfocused creator-defined displayables hold a synthetic
 cursor through a short hover/render interval before mouse-down/up. The bridge
@@ -818,8 +844,11 @@ empty control list does not prove that no clickable content exists.
 Controls advertise the `operations` they support: `click`, `text`, `value`
 (bars and viewports), and `drop`. A button runs its action in its screen
 context, or receives a pointer click when it has no action. Inputs respect
-allow/exclude/length filters. Drops check eligibility and run drag callbacks;
-they do not simulate a pointer trajectory. The `live` toolset keeps
+allow/exclude/length filters. A drop checks the target as Ren'Py would (a
+droppable in the source's drag group, not one that moves with it, that accepts
+the drop) and runs the callbacks Ren'Py runs (the first joined drag's
+`dragged`, then the target's `dropped`); it does not move a pointer along a
+trajectory. A drag's `clicked` callback gets the drag. The `live` toolset keeps
 `renforge_send_input` for semantic key names that follow the game's keymap.
 
 `renforge_act` progresses with bounded native Ren’Py skip, including unread
@@ -827,26 +856,41 @@ narrative. The bridge
 pauses skip at every new interaction and resumes only after inspecting a known
 narrative interaction. It stops before choices, inputs, custom actionable UI,
 or unknown interactions. It never chooses a control automatically. Hard pauses
-are allowed to elapse without forced input.
+are allowed to elapse without forced input. A line that stays a short pause for
+more than six seconds is clicked once (a refused click is tried again, at most
+three times).
 
-Skip-unseen, skip-after-choices, text-speed, and transition preferences are
-changed only for this operation and restored when it stops. An in-engine lease
+Skip-unseen, skip-after-choices, text-speed, and transition preferences, and
+the game's `config.skip_delay` (set to 0), are changed only for this operation
+and restored when it stops, including when the game quits, reloads its
+scripts, or raises an exception. An in-engine lease
 enforces time and step bounds even if the host disconnects. A stalled main
 thread cannot perform cleanup until it resumes; a lost connection reports
 `cleanup="lease_expiry_pending"` rather than claiming cleanup succeeded. A
 concurrent progression operation or pre-existing manual skip is refused. It
 stops at actionable UI, even when dialogue is also visible. The time budget
 includes cleanup, final observation, and transcript retrieval; `progress`
-reports `stop`, `steps`, `elapsed_ms`, and the crossed dialogue.
+reports `ok` (whether progression itself succeeded), `error` (what failed,
+when it did), `stop`, `steps`, `elapsed_ms`, and the crossed dialogue. The
+lease's clock starts before the start observation, so that read spends the
+budget rather than extending it.
 Timeouts and transport failures are distinct from verified runtime exceptions.
 If the final frame cannot settle, `observation` is null; `last_observation` is
 explicitly historical. Stale `act` refusals include a fresh observation when
 available, which may itself still be unstable.
+Every observation `renforge_act` returns to the agent, a refusal's current
+state included, advances the transcript cursor (never backwards for one
+bridge process); observations read only inside progression or settling do
+not. `progress.stop` is `bridge_error` when the bridge answered an
+observation with an error during progression, and `cancelled` when the
+operation was stopped.
 
 When the game raises an exception, Ren'Py shows its error screen. The
 observation then carries `game_error` (`message`, the exception line, and
 `traceback_file`), progression stops with `stop="error"`, and the screen's
-Rollback, Ignore, and Quit buttons are its controls.
+Rollback, Ignore, and Quit buttons are its controls. A fault in RenForge's own
+progression check also stops with `error`, with `progress.ok: false` and the
+fault text in `progress.error`; it never reaches the game's error screen.
 
 Ending detection uses engine evidence. Observations include `lifecycle` with
 `phase` (`playing`, `main_menu`, `ended`, or `unknown`) and `ending` (an evidence

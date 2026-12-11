@@ -642,17 +642,20 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             'Look at the running game: one compact snapshot of the current interaction. Read forward first. '
             'dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause '
-            'that ends by itself; act with no id waits it out. choose: the game waits for a decision; act on one '
-            'of controls (or a key from keys). none: nothing known moves it on; check omitted, input_candidates, '
+            'that normally ends by itself; act with no id waits it out (a hard pause with no delay does not end by '
+            'itself). choose: the game waits for a decision; act on one '
+            'of controls (or a key from keys). none: nothing known moves it on; check omitted, keys, input_candidates, '
             'and the screenshot. dialogue is the current line (who, what). controls are the gameplay buttons, '
             'choices, inputs, bars, and drags, each with the id to pass to renforge_act, its text, action, '
             'operations (click, text, value, drop), and source (file:line). chrome is the game\'s interface '
             '(quick menu, and buttons whose only actions open menus, save, skip, or roll back), reduced to id and '
             'text; it becomes controls only when nothing else moves the game on (a disclaimer\'s Continue). '
-            'Buttons on screens kept up across lines (a phone or codex HUD) stay controls, but never stop a line '
-            'from being continued. keys lists the screens\' own key bindings ("Press SPACE to continue") with '
-            'the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason) means '
-            'the screen is still changing: observe again before acting on a control. seen=true means this line, '
+            'Buttons on screens kept up across lines (kept_up, such as a phone or codex HUD) stay controls, but '
+            'never stop a line from being continued. keys lists the screens\' own key bindings ("Press SPACE to '
+            'go on") with the binding, its action, and the key/<name> to send. readout is other text on screen. '
+            'stable=false (with unstable_reason transition, pause, or not_ready) means the screen is still '
+            'changing: observe again before acting on a control. label is the label holding the running '
+            'statement. seen=true means this line, '
             'menu, or hub already finished once since launch, so the playthrough is going in circles. '
             'lifecycle.phase is playing, main_menu, ended, or unknown; ended needs a confirmed root script '
             'return, so a main menu alone is not an ending. game_error is set while Ren\'Py\'s exception screen '
@@ -660,7 +663,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             'SHA-256; frame describes the capture). Fields that are empty or at their default are left out; '
             'renforge_explain(id=...) returns a control\'s full record and the code behind it. Text tags are '
             'removed from dialogue and readout. input_candidates are custom displayables that handle input '
-            'themselves; their action is unknown.'
+            'themselves; their action is unknown. Without a running game the reply is ok=false with code '
+            'NO_RUNNING_GAME, or GAME_STARTING while it starts.'
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -685,7 +689,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "observation's keys say which ones a screen binds). "
             "value is the control's input: text for an input field (submitted with Enter), a number for a bar, "
             "{x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or "
-            "true/false to hold/release a key; a control that takes none ignores it. Omit id to continue from "
+            "true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from "
             "the observed state: narration and pauses are skipped, and a line that only has optional buttons "
             "beside it is clicked past as a reader would. After the input the game progresses with bounded "
             "native skip (preferences restored) until a choice, input, custom screen, ending, a line already "
@@ -694,8 +698,11 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "unknown, or none), the next compact observation, observation_status, and progress (stop, steps, "
             "crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue "
             "(a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; "
-            "main_menu is a menu without ending evidence. Never repeat a successful or uncertain action only "
-            "because the follow-up observation failed."
+            "main_menu is a menu without ending evidence; error means the game raised an exception "
+            "(observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own "
+            "progression check failed (the top-level ok is the action). Never repeat a successful or uncertain "
+            "action only because the follow-up observation failed. Without a running game the reply is ok=false "
+            "with code NO_RUNNING_GAME, or GAME_STARTING while it starts."
         ),
         annotations=_ann(
             readOnlyHint=False,
