@@ -1035,6 +1035,7 @@ def _clipped_menu_project(tmp_path: Path) -> Path:
 define config.layers = ["master", "transient", "screens", "overlay", "branch_layer"]
 define config.choice_layer = "branch_layer"
 default rf_selected = 0
+default rf_picked = None
 screen branch_picker(items):
     viewport id "scroller":
         xpos 100 ypos 80 xsize 600 ysize 100
@@ -1042,7 +1043,7 @@ screen branch_picker(items):
         at Transform(zoom=0.5)
         vbox:
             for item in items:
-                textbutton item.caption action item.action ysize 90
+                textbutton item.caption action [SetVariable("rf_picked", item.caption), item.action] ysize 90
 label main_menu:
     jump start
 label start:
@@ -1060,52 +1061,214 @@ label start:
     return project
 
 
+def _add_modal_hide_fixture(demo_copy: Path) -> None:
+    """Add a full-screen button and a modal image button that hides its own screen."""
+    _add_hover_fixtures(demo_copy)
+    fixture = demo_copy / "game" / "renforge_sdk_fixtures.rpy"
+    existing = fixture.read_text(encoding="utf-8")
+    if "renforge_sdk_modal_hide" in existing:
+        return
+    fixture.write_text(
+        existing
+        + """
+default renforge_sdk_under_clicks = 0
+
+screen renforge_sdk_underlay():
+    button:
+        xpos 0
+        ypos 0
+        xsize 1920
+        ysize 1080
+        action SetVariable("renforge_sdk_under_clicks", renforge_sdk_under_clicks + 1)
+        text "Under"
+
+screen renforge_sdk_modal_hide():
+    modal True
+    zorder 300
+    imagebutton:
+        xalign 0.5
+        yalign 0.5
+        idle "renforge_sdk_idle"
+        hover "renforge_sdk_hover"
+        action Hide()
+""",
+        encoding="utf-8",
+    )
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
+def test_live_modal_hide_is_clickable_and_dismisses_its_screen(sdk, demo_copy: Path) -> None:
+    """observe marks the control under a modal screen covered; click_element runs Hide() in its screen."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools import live
+
+    _add_modal_hide_fixture(demo_copy)
+
+    with launch_with_bridge(sdk, RenpyProject(demo_copy), startup_timeout=90, editor=False) as session:
+        client = session.client
+        client.eval_expr('renpy.show_screen("renforge_sdk_underlay")')
+        client.eval_expr('renpy.show_screen("renforge_sdk_modal_hide")')
+        client.eval_expr("renpy.restart_interaction()")
+
+        snapshot = None
+        for _ in range(40):
+            snapshot = live.observe(str(demo_copy), screenshot=False)
+            if snapshot.get("stable") is True and any(
+                    control.get("screen") == "renforge_sdk_modal_hide" for control in snapshot.get("controls", [])):
+                break
+            time.sleep(0.25)
+        assert snapshot is not None and snapshot.get("stable") is True, snapshot
+        hide = [control for control in snapshot["controls"] if control.get("screen") == "renforge_sdk_modal_hide"]
+        assert hide, snapshot["controls"]
+        assert hide[0]["covered"] is False and hide[0]["clickable"] is True, hide[0]
+        assert snapshot["forward"] == "choose", snapshot
+        under = [control for control in snapshot["controls"]
+                 if control.get("screen") == "renforge_sdk_underlay" and control.get("text") == "Under"]
+        assert len(under) == 1, snapshot["controls"]
+        assert under[0]["covered"] is True, under[0]
+        reply = live.click_element(str(demo_copy), id=hide[0]["id"])
+        assert reply.get("ok") is True, reply
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline and not client.eval_expr(
+                'renpy.get_screen("renforge_sdk_modal_hide") is None'):
+            time.sleep(0.1)
+        assert client.eval_expr('renpy.get_screen("renforge_sdk_modal_hide") is None') is True
+        assert client.get_var("renforge_sdk_under_clicks") == 0
+
+
+def _observe_until(project: Path, predicate, *, timeout: float = 15.0) -> dict:
+    """Observe (advancing past lines) until ``predicate(snapshot)`` holds; return that snapshot."""
+    from renforge.tools import live
+
+    deadline = time.monotonic() + timeout
+    snapshot: dict = {}
+    while time.monotonic() < deadline:
+        # The deadline bounds the bridge request too; a reply after it is not used.
+        snapshot = live.observe(str(project), screenshot=False, deadline=deadline)
+        if time.monotonic() >= deadline:
+            break
+        if snapshot.get("stable") is True and predicate(snapshot):
+            return snapshot
+        if snapshot.get("stable") is True and snapshot.get("forward") == "dismiss":
+            live.advance(str(project))
+        time.sleep(0.2)
+    raise AssertionError("observe never matched: %r" % snapshot)
+
+
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display")
+@pytest.mark.parametrize("terminal", ["return", "$ renpy.full_restart()"])
+def test_live_ending_detection_distinguishes_script_end_from_menu_restart(sdk, tmp_path, terminal):
+    """A root script return is an ending; a restart to the main menu is not; a new run clears it."""
+    from renforge.bridge.launcher import launch_with_bridge
+    from renforge.project import RenpyProject
+    from renforge.tools import live
+
+    project = tmp_path / "ending_detection"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('''
+screen main_menu():
+    textbutton "Begin" action Start("chapter")
+screen say(who, what):
+    text what id "what"
+label main_menu:
+    call screen main_menu
+    return
+label start:
+    jump chapter
+label chapter:
+    call helper
+    "Final line."
+    %s
+label helper:
+    "A called scene."
+    return
+''' % terminal, encoding="utf-8")
+
+    def begin(snapshot):
+        return next((control for control in snapshot.get("controls", []) if control.get("text") == "Begin"), None)
+
+    with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False):
+        menu = _observe_until(project, begin)
+        assert menu["lifecycle"]["phase"] == "main_menu", menu
+        assert menu["lifecycle"].get("ending") is None
+        for run in range(2):
+            clicked = live.click_element(str(project), id=begin(menu)["id"])
+            assert clicked["ok"] is True, clicked
+            # The story plays (the called scene, then the final line) before it ends.
+            _observe_until(project, lambda s: (s.get("dialogue") or {}).get("what") == "Final line.")
+            if terminal == "return":
+                ended = _observe_until(project, lambda s: s["lifecycle"]["phase"] == "ended")
+                ending = ended["lifecycle"]["ending"]
+                assert ending["reason"] == "script_return", ended
+                assert ending["statement"]["file"].endswith("script.rpy")
+                assert ending["statement"]["line"] == 14
+                # The evidence stays until a new run starts.
+                assert live.observe(str(project), screenshot=False)["lifecycle"]["ending"] == ending
+                menu = ended
+            else:
+                menu = _observe_until(project, lambda s: begin(s) is not None)
+                assert menu["lifecycle"]["phase"] == "main_menu", menu
+                assert menu["lifecycle"].get("ending") is None, menu
+
+
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
 def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
-    """Entries a scaled viewport clips are listed as controls; the choice tools keep to the visible one."""
+    """Entries a scaled viewport clips are listed everywhere, and the choice tools run their action."""
     from renforge.bridge.launcher import launch_with_bridge
+    from renforge.interaction import classify
     from renforge.project import RenpyProject
 
     project = _clipped_menu_project(tmp_path)
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
         deadline = time.monotonic() + 15
-        choices = []
+        snapshot, choices = None, []
         while time.monotonic() < deadline:
+            snapshot = classify(session.client.observe(screenshot=False))
             choices = session.client.list_menu_choices()
-            if choices:
+            if snapshot["stable"] and len(choices) == 3:
                 break
             time.sleep(0.1)
         # The 50-pixel viewport shows the first entry and the top of the second;
         # "Last" is clipped out of view and has no focus rectangle.
-        assert [choice["text"] for choice in choices] == ["Repeat", "Repeat"]
-        listed = session.client.list_ui_elements()
-        menu = [item for item in listed
-                if item["screen"] == "branch_picker" and item["role"] == "button" and item.get("semantic")]
-        assert len(menu) == 3, listed
+        assert [choice["text"] for choice in choices] == ["Repeat", "Repeat", "Last"]
+        assert snapshot["forward"] == "choose", snapshot
+        menu = [item for item in snapshot["controls"]
+                if item["screen"] == "branch_picker" and item["role"] == "button" and item["semantic"]]
+        assert len(menu) == 3, snapshot
         assert all(item["enabled"] and item["clickable"] for item in menu)
-        # list_ui_elements keeps its own ids; control_id is the engine menu item.
-        assert {item["control_id"] for item in menu} == {
+        assert {item["id"] for item in menu} == {
             "branch_picker/item/0", "branch_picker/item/1", "branch_picker/item/2"}
         # Clipped entries have no focus rectangle but still name their source line.
         assert all(item["source"] and item["source"].startswith("game/") for item in menu), menu
-        viewport = next(item for item in listed if item["role"] == "viewport")
+        viewport = next(item for item in snapshot["controls"] if item["role"] == "viewport")
         assert viewport["bounds"] == {"x": 100, "y": 80, "width": 300, "height": 50}, viewport
-        assert session.client.request("select_choice", {"text": "Last", "index": None}) == {
-            "ok": False, "error": "no choice matching 'Last'/None"}
-        for command in ("click_element", "hover_element"):
-            reply = session.client.request(command, {"id": "branch_picker/item/2"})
-            assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+        listed = session.client.list_ui_elements()
+        # list_ui_elements keeps its own ids; control_id links each to observe.
+        assert {item["control_id"] for item in listed} == {item["id"] for item in snapshot["controls"]}
+        # A caption two entries share needs its index; a stale observation is refused.
+        assert session.client.select_choice(text="Repeat")["ok"] is False
+        refused = session.client.select_choice(index=choices[-1]["index"], interaction=snapshot["interaction"],
+                                               observation_id="stale")
+        assert refused["ok"] is False and refused["error"] == "stale", refused
+        reply = session.client.request("hover_element", {"id": "branch_picker/item/2"})
+        assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
         assert session.client.get_var("rf_selected") == 0
-        assert session.client.select_choice(text="Repeat")["ok"] is True
+        selected = session.client.select_choice(
+            index=choices[-1]["index"], interaction=snapshot["interaction"],
+            session_id=snapshot["session_id"], observation_id=snapshot["observation_id"])
+        assert selected["ok"] and selected["via"] == "action", selected
         deadline = time.monotonic() + 10
-        while time.monotonic() < deadline and session.client.get_var("rf_selected") != 1:
+        while time.monotonic() < deadline and session.client.get_var("rf_selected") != 3:
             time.sleep(0.1)
-        assert session.client.get_var("rf_selected") == 1
+        assert session.client.get_var("rf_selected") == 3
+        # The button's other action ran too, as a click on it would run it.
+        assert session.client.get_var("rf_picked") == "Last"
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="autopilot needs a display (set DISPLAY, or run under xvfb)")
 def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path) -> None:
-    """Autopilot explores the entries the pointer can reach and does not abort on clipped ones."""
+    """Autopilot reaches a clipped entry and tells two entries with one caption apart by index."""
     from renforge.autopilot import autopilot
     from renforge.project import RenpyProject
 
@@ -1115,6 +1278,8 @@ def test_autopilot_finishes_past_a_menu_with_clipped_entries(sdk, tmp_path: Path
     assert report["crashes"] == []
     assert report["labels_unreached"] == []
     assert report["choices_explored"] >= 1
+    # Two entries share the caption "Repeat": autopilot selects by the listed index.
+    assert report["choice_errors"] == []
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
