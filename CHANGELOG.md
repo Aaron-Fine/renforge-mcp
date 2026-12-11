@@ -35,10 +35,11 @@ versioning.
   caller's `interaction_id` when one was sent; observe to see it.
 - `renforge_poll_events` reports an `ending` event (`reason:
   "script_return"`) once a root script return reaches the main menu, and a
-  `bridge.error` event (`where`, `error` cut to 300 characters) when the
-  bridge faults in its per-interaction callback; the fault no longer reaches
-  the game, and a fault repeated on the following interactions is reported once
-  (again if it returns after a clean interaction). A fault while stamping
+  `bridge.error` event (`where`, `error` cut to 300 characters), which
+  `renforge_get_errors` also returns, when the bridge faults in its
+  per-interaction callback; the fault no longer reaches the game, and a fault
+  repeated on the following interactions is reported once (again if it
+  returns after a clean interaction). A fault while stamping
   screens no longer hides an ending.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
