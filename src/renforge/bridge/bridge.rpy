@@ -3341,8 +3341,9 @@ init python:
         refused as ambiguous, and a disabled or covered control, or one with
         neither an action to run nor a point to click, is refused.
         When the caller sends interaction/session/observation ids, a stale
-        observation is refused. A semantic control (a menu item, a known
-        action) runs its action; anything else is clicked at its center.
+        observation is refused. A semantic control with a click operation (a
+        menu item, a known action) runs its action; anything else is clicked
+        at its center.
         """
         payload = payload or {}
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
@@ -3371,13 +3372,16 @@ init python:
             return {"ok": False, "error": "disabled"}
         if record.get("covered") or record.get("clickable") is False:
             return {"ok": False, "error": "covered"}
-        if not record.get("semantic") and not _renforge_has_pointer_target(focus, record):
+        # The same rule as click_element: only a semantic control with a
+        # click operation runs its action.
+        runs_action = bool(record.get("semantic")) and "click" in record.get("operations", ())
+        if not runs_action and not _renforge_has_pointer_target(focus, record):
             # Neither an action to run nor a point to click (a clipped entry
             # of a screen that is not a menu).
             return {"ok": False, "error": "no pointer target"}
         result = {"ok": True, "text": record["text"], "id": record["id"], "interaction": raw["interaction"]}
         try:
-            if record.get("semantic"):
+            if runs_action:
                 refusal = contract.guard_identity(raw, raw["interaction"])
                 if refusal:
                     return {"ok": False, "error": refusal, "observation": raw}
@@ -3390,7 +3394,7 @@ init python:
         except Exception as exc:
             if not _renforge_is_script_control_flow(exc):
                 raise
-            result["via"] = "action" if record.get("semantic") else "pointer"
+            result["via"] = "action" if runs_action else "pointer"
             pointer = getattr(exc, "renforge_pointer", None)
             if pointer:
                 result.update(x=pointer[0], y=pointer[1])
