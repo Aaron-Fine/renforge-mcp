@@ -542,12 +542,15 @@ hits nothing, and null with `unlisted_receiver: true` when the engine hit a
 widget the control list does not hold. Alpha inspection rasterizes completed
 renders; it does not re-render game widgets.
 
-Coordinate clicks on unfocused creator-defined displayables hold a synthetic
-cursor through a short hover/render interval before mouse-down/up. The bridge
-serializes this fallback and replies after clearing its cursor/button state;
-a 0.75-second lease and an interaction-generation guard prevent delayed clicks
-from starting in a different interaction. Ordinary focused controls keep their
-immediate dispatch path. Custom displayables may still have no semantic control
+Coordinate clicks on unfocused creator-defined displayables rest a synthetic
+cursor on the point for 0.1 seconds before mouse-down/up; a displayable whose
+hover updates later than that may miss the click. The bridge serializes this
+fallback and replies after clearing its cursor/button state; a 0.75-second
+lease and an interaction-generation guard prevent delayed clicks from starting
+in a different interaction. `expected_frame_id` and `expected_screenshot` are
+checked when the request arrives; frame changes within the same interaction
+before the delayed press are not re-checked. Ordinary focused controls keep
+their immediate dispatch path. Custom displayables may still have no semantic control
 ID; an empty control list does not prove that no clickable content exists.
 
 `renforge_scene_tree` reports on-screen custom event handlers whose semantics
