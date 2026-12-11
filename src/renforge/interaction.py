@@ -136,13 +136,20 @@ def assign_control_ids(elements: list[Mapping[str, Any]]) -> list[dict[str, Any]
         drafts.append((base, source, image, screen, role, synthetic, element))
 
     used: dict[str, int] = {}
+    emitted: set[str] = set()
     assigned: list[dict[str, Any]] = []
     for base, source, image, screen, role, synthetic, element in drafts:
         if source in {"action", "drag"} and split_counts.get(base, 0) > 1 and image:
             base = f"{base}/{image}"
-        count = used.get(base, 0)
-        used[base] = count + 1
-        control_id = base if count == 0 else f"{base}#{count + 1}"
+        # A repeat takes the next number no earlier control already holds: a
+        # widget may be named like a numbered repeat ("GameAction#2").
+        count = used.get(base, 0) + 1
+        control_id = base if count == 1 else f"{base}#{count}"
+        while control_id in emitted:
+            count += 1
+            control_id = f"{base}#{count}"
+        used[base] = count
+        emitted.add(control_id)
         record = dict(element)
         record["id"] = control_id
         record["role"] = role
