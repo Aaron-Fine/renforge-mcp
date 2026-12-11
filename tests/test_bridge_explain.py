@@ -47,9 +47,10 @@ def test_explain_rejects_a_query_or_variables_of_the_wrong_type(running_bridge):
     request = running_bridge.client.request
 
     assert request("explain", {"query": 5}) == {"ok": False, "error": "query must be a string"}
-    for variables in ("score", [], {"score": 1}):
+    for variables in ("score", {"score": 1}):
         assert request("explain", {"variables": variables}) == {
             "ok": False, "error": "variables must be a list of names"}
+    assert request("explain", {"variables": []}) == {"ok": False, "error": "variables must not be empty"}
 
 
 # --- index ---------------------------------------------------------------
@@ -760,3 +761,18 @@ def test_explain_control_with_no_widget_and_no_source_has_no_statement(running_b
 
     assert reply["statement"] is None
     assert reply["reason"] == "built in Python; no screen-language location"
+
+
+def test_explain_search_finds_a_screen_loop_header(running_bridge):
+    f = "game/list.rpy"
+    unpack = _script_node("SLPython", f, 2, code=types.SimpleNamespace(source="key, item = _sl2_i"))
+    tuple_loop = _script_node("SLFor", f, 2, variable="_sl2_i", expression="rf_stock.items()", children=[unpack])
+    single = _script_node("SLFor", f, 4, variable="rf_slot", expression="rf_slots", children=[])
+    _set_script(running_bridge, {})
+    running_bridge.renpy.game.script.all_stmts = []
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[
+        tuple_loop, single]))})
+
+    assert [m["line"] for m in running_bridge.client.explain(search="item")["matches"]] == [2]
+    assert [m["line"] for m in running_bridge.client.explain(search="rf_slot")["matches"]] == [4]
+    assert running_bridge.client.explain(search="rf_stock")["matches"][0]["text"] == "key, item in rf_stock.items()"

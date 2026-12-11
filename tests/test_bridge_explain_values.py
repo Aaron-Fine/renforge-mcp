@@ -713,3 +713,18 @@ def test_a_name_asked_for_twice_is_not_a_cut_reply(running_bridge):
     reply = running_bridge.client.explain(variables=["score", "score"])
 
     assert reply["variables"] == {"score": {"value": 7}} and reply["truncated"] is False
+
+
+def test_names_a_screen_assigns_in_python_are_not_read_from_the_store(running_bridge):
+    f = "game/panel.rpy"
+    store = running_bridge.renpy.store
+    store.total, store.label_text, store.gold = 0, "stale", 4
+    ast = _node("SLScreen", children=[
+        _script_node("SLPython", f, 2, code=types.SimpleNamespace(source="total = gold * 2")),
+        _script_node("SLPython", f, 3, code=types.SimpleNamespace(source="label_text, _ = ('a', 1)\nif total:\n    pass")),
+        _script_node("SLPython", f, 4, code=types.SimpleNamespace(source="not python (")),
+        _script_node("SLIf", f, 5, entries=[("total > 3 and label_text and gold", _node("SLBlock", children=[]))]),
+    ])
+    _set_screens(running_bridge, {("panel", None): _screen((f, 1), ast=ast)})
+
+    assert running_bridge.client.explain(screen="panel")["values"] == {"gold": 4}
