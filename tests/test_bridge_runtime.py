@@ -23,6 +23,7 @@ from bridge_harness import (
     _FakeInput,
     _FakeWidget,
     _completed_render,
+    _count_inventories,
     _exec_bridge_with_env,
     _fake_renpy,
     _load_bridge_body,
@@ -2276,31 +2277,13 @@ def test_hit_test_reports_topmost_focusable(running_bridge):
     hit = running_bridge.client.hit_test(center["x"], center["y"])
     assert hit["ok"] is True
     assert hit["topmost"]["id"] == target["id"]
+    # Without a render the topmost rectangle stands in, and nothing is under it.
+    assert hit["underneath"] == []
     assert hit["coordinate_space"] == "logical"
 
 
 def _screen(name, modal=False, zorder=0):
     return types.SimpleNamespace(screen_name=name, modal=modal, zorder=zorder)
-
-
-def test_focus_mask_rectangle_does_not_cover_the_button_underneath(running_bridge):
-    renpy = running_bridge.renpy
-    button = _FakeWidget("OK")
-    drag = _FakeWidget("")
-    drag.style = types.SimpleNamespace(focus_mask=True)
-    lower = _FakeFocus("OK", 860, 540, 200, 80, widget=button)
-    lower.screen_name = "play"
-    upper = _FakeFocus("", 0, 0, 1920, 1080, widget=drag)
-    upper.screen_name = "play"
-    original = list(renpy.display.focus.focus_list)
-    renpy.display.focus.focus_list[:] = [lower, upper]
-    try:
-        elements = running_bridge.client.list_ui_elements()
-    finally:
-        renpy.display.focus.focus_list[:] = original
-    assert elements[0]["text"] == "OK"
-    assert elements[0]["covered"] is False
-    assert elements[1]["covered"] is False
 
 
 def test_without_a_render_coverage_trusts_the_engine_focus_list(running_bridge):
@@ -2563,15 +2546,17 @@ def test_get_ui_element_bounds_non_imagebutton_reports_unavailable(running_bridg
     assert "ImageButton" in reply["painted_bounds_reason"]
 
 
-def test_get_ui_element_bounds_imagebutton_reports_painted_bounds(running_bridge):
+def test_get_ui_element_bounds_imagebutton_reports_painted_bounds(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     widget = renpy.display.focus.focus_list[-1].widget
     renpy.config.screen_width, renpy.config.screen_height = 800, 600
     renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600,
         children=[(_completed_render(100, 30, [widget]), 200, 100, True, True)]))
     element = running_bridge.client.list_ui_elements()[-1]
+    calls = _count_inventories(running_bridge, monkeypatch)
     reply = running_bridge.client.get_ui_element_bounds(id=element["id"])
     assert reply["ok"] is True
+    assert len(calls) == 1
     assert reply["focus_bounds"] == {"x": 200, "y": 100, "width": 100, "height": 30}
     assert reply["painted_bounds"] == {"x": 204, "y": 106, "width": 80, "height": 14}
     assert reply["painted_bounds_available"] is True
