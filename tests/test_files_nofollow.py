@@ -780,3 +780,15 @@ def test_a_file_swapped_for_a_fifo_before_the_open_is_refused_without_waiting(
     with pytest.raises(OSError):
         files_module._open_regular_nofollow(target)
     assert swapped
+
+def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+    # A truncated bridge file fails its digest check and blocks later launches.
+    target = tmp_path / "zzrenforge_bridge_x.rpy"
+
+    def interrupted(_fd: int) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(files_module.os, "fsync", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(target, b"payload")
+    assert not target.exists()
