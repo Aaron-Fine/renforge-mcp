@@ -170,21 +170,30 @@ def strip_text_tags(value: str) -> str:
     """
     if not isinstance(value, str) or not value:
         return ""
-    protected = value.replace("{{", "\ue000").replace("}}", "\ue001")
     out: list[str] = []
     index = 0
-    length = len(protected)
+    length = len(value)
     while index < length:
-        start = protected.find("{", index)
+        start = value.find("{", index)
+        close = value.find("}}", index)
+        if close >= 0 and (start < 0 or close < start):
+            # A doubled closing brace outside a tag is one literal brace.
+            out.append(value[index:close] + "}")
+            index = close + 2
+            continue
         if start < 0:
-            out.append(protected[index:])
+            out.append(value[index:])
             break
-        out.append(protected[index:start])
-        end = protected.find("}", start + 1)
+        out.append(value[index:start])
+        if value.startswith("{{", start):
+            out.append("{")
+            index = start + 2
+            continue
+        end = value.find("}", start + 1)
         if end < 0:
-            out.append(protected[start:])
+            out.append(value[start:])
             break
-        body = protected[start + 1 : end]
+        body = value[start + 1 : end]
         kind = body[1:] if body.startswith("/") else body
         if kind.startswith("="):
             kind = ""
@@ -197,7 +206,7 @@ def strip_text_tags(value: str) -> str:
             probe = kind[1:] if kind.startswith("#") else kind
             tag = bool(probe) and probe.replace("_", "a").isalnum() and not probe[0].isdigit()
         if not tag:
-            out.append(protected[start : end + 1])
+            out.append(value[start : end + 1])
         elif body.startswith("/"):
             pass
         elif kind in ("p", "vspace"):
@@ -205,6 +214,6 @@ def strip_text_tags(value: str) -> str:
         elif kind == "space":
             out.append(" ")
         index = end + 1
-    return "".join(out).replace("\ue000", "{").replace("\ue001", "}").strip()
+    return "".join(out).strip()
 
 
