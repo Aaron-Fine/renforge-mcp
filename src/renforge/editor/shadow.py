@@ -154,9 +154,23 @@ class _LinkedScanBudget:
 def _scan_linked_directory(
     link: Path, budget: _LinkedScanBudget | None = None
 ) -> _LinkedDirectoryScan:
-    """Inspect a linked directory's target without reading or copying bytes."""
+    """Inspect a linked directory's target without reading or copying bytes.
+
+    ``budget`` is the entry and time allowance shared by every scan of one
+    plan; ``None`` gives this call a fresh allowance of its own. A scan that
+    starts with nothing left is uninspectable before it resolves or lists
+    the target, even when the target would turn out to be empty: knowing it
+    is empty would itself cost a listing. Time spent after the last entry
+    check is charged before the scan returns, and a source-free result that
+    the charge leaves over budget is uninspectable too.
+    """
     if budget is None:
         budget = _LinkedScanBudget()
+    if budget.entries <= 0 or budget.seconds <= 0:
+        return _UNINSPECTABLE_LINKED_DIRECTORY
+    # Resolving the link and checking its target can be slow too (a network
+    # mount), so the clock starts before them.
+    last_check = time.monotonic()
     try:
         target = link.resolve(strict=True)
     except (OSError, RuntimeError):
@@ -164,7 +178,6 @@ def _scan_linked_directory(
     if not target.is_dir():
         return _UNINSPECTABLE_LINKED_DIRECTORY
 
-    last_check = time.monotonic()
     directories: list[str] = []
     files: list[str] = []
     complete = True
@@ -173,15 +186,19 @@ def _scan_linked_directory(
         nonlocal complete
         complete = False
 
-    def _budget_exceeded() -> bool:
-        # Charge one entry and the time since the last check, so the time
-        # between scans of different links is not counted.
+    def _time_exceeded() -> bool:
+        # Charge the time since the last check, so the time between scans of
+        # different links is not counted.
         nonlocal last_check
         now = time.monotonic()
-        budget.entries -= 1
         budget.seconds -= now - last_check
         last_check = now
-        return budget.entries < 0 or budget.seconds < 0
+        return budget.seconds < 0
+
+    def _budget_exceeded() -> bool:
+        # Charge one entry and the time since the last check.
+        budget.entries -= 1
+        return _time_exceeded() or budget.entries < 0
 
     for current, dirs, filenames in os.walk(
         target, topdown=True, followlinks=False, onerror=_record_error
@@ -228,12 +245,15 @@ def _scan_linked_directory(
             if suffix in _LOADABLE_SCRIPT_SUFFIXES or filename.casefold().endswith(
                 _REN_PY_SUFFIX
             ):
+                # Source already fails closed; the charge is for later links.
+                _time_exceeded()
                 return _LinkedDirectoryScan(source_found=True)
             if suffix in _EXCLUDED_SUFFIXES:
                 continue
             files.append((relative_current / filename).as_posix())
 
-    if not complete:
+    # The last entry's lstat and the walk after it are not charged yet.
+    if _time_exceeded() or not complete:
         return _UNINSPECTABLE_LINKED_DIRECTORY
     return _LinkedDirectoryScan(
         source_found=False,
@@ -800,7 +820,8 @@ def _build_shadow_from_plan(plan: ShadowPlan, *, shadow_root: Path) -> tuple[int
         # puts it somewhere other than a 0700 temp parent. Only a root this
         # call created is cleaned up on failure: an existing one is not ours.
         shadow_root.mkdir(mode=0o700, parents=True, exist_ok=False)
-    except OSError as exc:
+    except (OSError, ValueError) as exc:
+        # ValueError: a path the OS cannot take at all, such as one with NUL.
         raise EditorError(
             "SHADOW_COPY_FAILED",
             "could not create the shadow project",
@@ -1073,6 +1094,10 @@ def validate_shadow_project(
                 "truncated": result.truncated,
                 "stdout": result.stdout,
                 "stderr": result.stderr,
+                "complete": result.complete,
+                "degraded": result.degraded,
+                "placeholders": result.placeholders,
+                "skipped_links": [dict(item) for item in result.skipped_links],
             }
             raise
     return result

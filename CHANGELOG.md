@@ -526,6 +526,13 @@ versioning.
 
 ### Fixed
 
+- `renforge_validate`: the linked-folder scan budget is charged for every
+  interval (link resolution, the last entry), and a scan that starts with
+  nothing left is uninspectable before it lists anything.
+  `SHADOW_CLEANUP_FAILED`'s `details.lint` also carries `complete`,
+  `degraded`, `placeholders` and `skipped_links`; a shadow root the OS cannot
+  name is `SHADOW_COPY_FAILED`; the placeholder `hint` is left out when
+  `RENFORGE_SHADOW_MEDIA=copy` is already set.
 - A save location or HOME a game reports counts as a session root only when
   its path names the root itself: one that reaches it through a link, or is
   spelled with `..`, is the player's. A session root must be a real folder

@@ -1099,9 +1099,10 @@ The result reports `placeholders`, the number of files materialized by name
 only. Lint runs the project's `init` code before it checks anything, so a
 project whose `init` code reads an image or font can fail in the shadow and not
 in the game; a failed result with placeholders therefore carries a `hint`
-naming `RENFORGE_SHADOW_MEDIA=copy`. Override the limits with positive integers in the server's environment,
-for example by exporting them in the shell that then runs `renforge serve` (or
-in the MCP client's `env` for the server):
+naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is already set. Override
+the limits with positive integers in the server's environment, for example by
+exporting them in the shell that then runs `renforge serve` (or in the MCP
+client's `env` for the server):
 
 ```bash
 export RENFORGE_SHADOW_MAX_FILES=25000
@@ -1127,8 +1128,9 @@ loads (`.rpy`/`.rpym` source, an orphan `.rpyc`/`.rpymc`, or `*_ren.py`): the
 scan never reads file contents, and all linked directories of one shadow share
 a cap of 50,000 entries and a 5-second budget checked between entries. The cap is
 fixed (the `RENFORGE_SHADOW_MAX_*` quotas do not raise it): a link scanned after
-it runs out reports `linked_directory_uninspectable`, so a project whose linked
-folders hold more cannot pass the source-complete gate. A hung network/UNC
+it runs out reports `linked_directory_uninspectable`, even one whose target is
+empty, so a project whose linked folders hold more cannot pass the
+source-complete gate. A hung network/UNC
 operation may still block until the OS call returns. If any
 source is found the reason is `linked_directory_with_source` and
 `complete=false` (and `ok=false`). If the target cannot be fully scanned (broken
