@@ -6938,10 +6938,17 @@ init python:
 
     # Paths to one statement that explain(id) reports; the rest are flagged.
     _RENFORGE_EXPLAIN_PATHS = 8
+    # Screen searches one explain(id) makes; a cyclic ``use`` graph can have
+    # factorially many paths, and past this the paths are flagged as cut.
+    _RENFORGE_EXPLAIN_SEARCHES = 256
 
 
     def _renforge_explain_add_path(found, item, ctx):
-        """Append ``item`` to ``found``, or flag ``ctx["more"]`` once it holds ``_RENFORGE_EXPLAIN_PATHS``."""
+        """Append ``item`` to ``found`` unless an identical path is there; flag
+        ``ctx["more"]`` instead once it holds ``_RENFORGE_EXPLAIN_PATHS``."""
+        for node, conditions, _screens in found:
+            if node is item[0] and conditions == item[1]:
+                return
         if len(found) >= _RENFORGE_EXPLAIN_PATHS:
             ctx["more"] = True
         else:
@@ -6950,40 +6957,52 @@ init python:
 
     def _renforge_explain_paths(name, wanted, ctx):
         """Every path to the SLDisplayable at ``wanted`` in screen ``name``
-        and the screens it uses: ``(node, conditions, screens)`` items, the
-        ``screens`` entered on the way (this one first) as
-        ``(name, variant, screen)``.
+        and the screens it uses.
+
+        Returns ``(items, cuts)``: ``items`` are ``(node, conditions,
+        screens)``, the ``screens`` entered on the way (this one first) as
+        ``(name, variant, screen)``; ``cuts`` names the screens, open further
+        up, that this search did not re-enter.
 
         Ren'Py keeps a used screen's tree apart from the ``use`` statement's
         inline (transcluded) block, so a plain ``use name`` is followed into
         that screen; ``use expression`` names its screen only when it runs,
-        so it is not. ``ctx`` lives for one request: ``memo`` holds each
-        screen's paths, so a screen shared by many paths is searched once;
-        ``open`` holds the screens being searched, and a ``use`` back into
-        one of them (a cycle) is not followed. In a cyclic ``use`` graph, a
-        screen memoised while a cycle was cut lacks the paths through that
-        cut; Ren'Py cannot show such a cycle unconditionally anyway."""
+        so it is not. ``ctx`` lives for one request. ``open`` holds the
+        screens being searched; a ``use`` back into one of them (a cycle) is
+        not followed. ``memo`` holds a screen's paths when they did not
+        depend on such a cut, so a screen shared by many paths is searched
+        once, while a screen on a conditional cycle (which Ren'Py does
+        render) is searched again from each entry, until
+        ``_RENFORGE_EXPLAIN_SEARCHES`` searches."""
         if name in ctx["memo"]:
-            return ctx["memo"][name]
+            return ctx["memo"][name], builtins.set()
         if name in ctx["open"]:
-            return []
+            return [], builtins.set([name])
+        if ctx["searches"] >= _RENFORGE_EXPLAIN_SEARCHES:
+            ctx["more"] = True
+            return [], builtins.set()
+        ctx["searches"] += 1
         match = _renforge_explain_screen_named(name)
         ast = getattr(match[2], "ast", None) if match is not None else None
         found = []
+        cuts = builtins.set()
         if ast is not None:
             ctx["open"].add(name)
             try:
-                _renforge_explain_collect(getattr(ast, "children", None), wanted, [], ctx, found)
+                _renforge_explain_collect(getattr(ast, "children", None), wanted, [], ctx, found, cuts)
             finally:
                 ctx["open"].discard(name)
+        cuts.discard(name)
         result = [(node, conditions, [match] + screens) for node, conditions, screens in found]
-        ctx["memo"][name] = result
-        return result
+        if not cuts:
+            ctx["memo"][name] = result
+        return result, cuts
 
 
-    def _renforge_explain_collect(nodes, wanted, path, ctx, found):
+    def _renforge_explain_collect(nodes, wanted, path, ctx, found, cuts):
         """Add to ``found`` each path under ``nodes`` to the SLDisplayable at
-        ``wanted``, following ``use`` as ``_renforge_explain_paths`` says."""
+        ``wanted``, following ``use`` as ``_renforge_explain_paths`` says, and
+        to ``cuts`` the open screens a ``use`` was not followed into."""
         for node in nodes or ():
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
@@ -6991,10 +7010,12 @@ init python:
                     _renforge_explain_add_path(found, (node, path, []), ctx)
                     continue
                 for label, children in _renforge_explain_branches(node):
-                    _renforge_explain_collect(children, wanted, path + [label] if label else path, ctx, found)
+                    _renforge_explain_collect(children, wanted, path + [label] if label else path, ctx, found, cuts)
                 target = getattr(node, "target", None)
                 if node.__class__.__name__ == "SLUse" and type(target) is builtins.str:
-                    for inner, conditions, screens in _renforge_explain_paths(target, wanted, ctx):
+                    inner_paths, inner_cuts = _renforge_explain_paths(target, wanted, ctx)
+                    cuts |= inner_cuts
+                    for inner, conditions, screens in inner_paths:
                         _renforge_explain_add_path(found, (inner, path + ["use " + target] + conditions, screens), ctx)
             except Exception:
                 continue
@@ -7015,8 +7036,11 @@ init python:
         """The reply for a statement found in ``screen_name``; ``screens`` are
         the screens on its paths, whose parameters and defaults ``values`` skips."""
         bound = builtins.set()
+        seen = builtins.set()
         for screen in screens:
-            bound |= _renforge_explain_screen_locals(screen)
+            if id(screen) not in seen:
+                seen.add(id(screen))
+                bound |= _renforge_explain_screen_locals(screen)
         where = _renforge_explain_loc(node) or {}
         return {
             "defined_in_screen": screen_name,
@@ -7041,18 +7065,21 @@ init python:
         With ``host``, the screen a control is shown in, the search starts
         there and follows its ``use`` statements, so the conditions include
         the host's. When several paths lead to the statement (one screen used
-        under ``if`` and ``else``), none is claimed: ``conditions`` are those
-        they all share and ``paths`` lists each (``paths_truncated`` past
-        ``_RENFORGE_EXPLAIN_PATHS``). Without a host, or when that finds
-        nothing, each screen's own tree is searched."""
+        under ``if`` and ``else``), none is claimed: ``conditions`` are the
+        leading conditions they all share and ``paths`` lists each. When paths
+        were left out (``paths_truncated``, past ``_RENFORGE_EXPLAIN_PATHS``
+        or ``_RENFORGE_EXPLAIN_SEARCHES``), an unseen path may share none, so
+        ``conditions`` is empty. Without a host, or when that finds nothing,
+        each screen's own tree is searched."""
         if isinstance(host, builtins.str):
-            ctx = {"memo": {}, "open": builtins.set(), "more": False}
-            found = _renforge_explain_paths(host, wanted, ctx)
+            ctx = {"memo": {}, "open": builtins.set(), "more": False, "searches": 0}
+            found, _cuts = _renforge_explain_paths(host, wanted, ctx)
             if found:
                 node, _conditions, screens = found[0]
                 paths = [builtins.list(item[1]) for item in found]
+                shared = [] if ctx["more"] else _renforge_explain_common(paths)
                 reply = _renforge_explain_statement_reply(
-                    node, screens[-1][0], _renforge_explain_common(paths),
+                    node, screens[-1][0], shared,
                     [screen[2] for item in found for screen in item[2]])
                 if len(paths) > 1:
                     reply["paths"] = paths
