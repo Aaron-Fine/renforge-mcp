@@ -9,6 +9,7 @@ from ..compact import compact_observation
 TOOL_NAMES = (
     "renforge_advance",
     "renforge_observe",
+    "renforge_act",
     "renforge_control",
     "renforge_send_input",
     "renforge_saves",
@@ -27,7 +28,7 @@ TOOL_NAMES = (
 
 
 def build_wrappers(context):
-    """Build the MCP wrappers for control, input, saves, choices, clicks and observe."""
+    """Build the MCP wrappers for control, input, saves, choices, clicks, observe and act."""
     live = context.live
     _log_tool_call = context.log_tool_call
     _png_content = context.png_content
@@ -43,11 +44,16 @@ def build_wrappers(context):
         """Observations are always compact, a nested one included."""
         if not isinstance(result, dict):
             return result
-        if "observation" not in result:
+        if "observation" not in result and "progress" not in result:
             return compact_observation(result)  # observe returns the snapshot itself
-        if not isinstance(result["observation"], dict):
-            return result
-        return dict(result, observation=compact_observation(result["observation"]))
+        out = dict(result)
+        for key in ("observation", "last_observation"):
+            if isinstance(out.get(key), dict):
+                out[key] = compact_observation(out[key])
+        progress = out.get("progress")
+        if isinstance(progress, dict) and isinstance(progress.get("last_observation"), dict):
+            out["progress"] = dict(progress, last_observation=compact_observation(progress["last_observation"]))
+        return out
 
     def _with_compact_observation(fn):
         """``fn`` with an observation its reply carries made compact."""
@@ -82,6 +88,28 @@ def build_wrappers(context):
             fn=_tool,
             args=(),
             kwargs={},
+        )
+
+    def renforge_act(
+        project_path: str,
+        observation_id: str,
+        id: str | None = None,
+        value: str | float | bool | dict[str, float] | None = None,
+        screenshot: bool = True,
+        timeout: float = 30.0,
+    ):
+        """Act on one control, a key, or nothing, then continue to the next decision."""
+        params = {"project_path": project_path, "observation_id": observation_id, "id": id,
+                  "value": value, "screenshot": screenshot, "timeout": timeout}
+
+        def _tool():
+            """Run the play step and return its compact result, with the PNG as an image."""
+            return _image_result(_compact(live.play(
+                project_path, observation_id, id, value, screenshot=screenshot, timeout=timeout)))
+
+        return _log_tool_call(
+            name="renforge_act", params=params, project_root=project_path,
+            fn=_tool, args=(), kwargs={},
         )
 
 

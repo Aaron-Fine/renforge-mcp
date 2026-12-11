@@ -29,6 +29,7 @@ Covered tools:
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
+- `renforge_act` — `mutating`. The policy classifies the call, not the button behind an `id`: acting on a `chrome` id (the game's own quick-menu or game-menu buttons) can save, load, return to the main menu, or quit the way `renforge_control quick_load`/`quit` do, still at `mutating` risk
 
 ## Authorization
 

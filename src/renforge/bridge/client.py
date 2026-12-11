@@ -6,6 +6,7 @@ import base64
 import hashlib
 import socket
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -112,6 +113,11 @@ class BridgeClient:
     def __init__(self, config: BridgeConfig):
         self._config = config
 
+    @property
+    def config(self) -> BridgeConfig:
+        """The bridge endpoint and token this client talks to."""
+        return self._config
+
     @classmethod
     def from_project(cls, project_root: str | Path, *, timeout: float = 5.0) -> "BridgeClient":
         """Build a client from private control-directory bridge metadata.
@@ -188,8 +194,9 @@ class BridgeClient:
 
         return response
 
-    def _checked(self, command: str, payload: dict[str, Any] | None = None) -> dict:
-        reply = self.request(command, payload)
+    def _checked(self, command: str, payload: dict[str, Any] | None = None, *, deadline: float | None = None) -> dict:
+        """``request`` that raises :class:`BridgeError` when the reply carries an error."""
+        reply = self.request(command, payload, deadline=deadline)
         if reply.get("error") is not None:
             raise BridgeError(f"bridge error on '{command}': {reply['error']}")
         return reply
@@ -303,6 +310,98 @@ class BridgeClient:
         )
         return self._normalize_error_reply(reply)
 
+    def progression(self, action: str, operation_id: str, *, deadline: float | None = None, **options) -> dict:
+        """Start or stop an owned, leased native-skip operation."""
+        return self._normalize_error_reply(self.request("progression", {
+            "action": action, "id": operation_id, **options,
+        }, deadline=deadline))
+
+    def act(
+        self,
+        *,
+        interaction: int | None = None,
+        control_id: str | None = None,
+        text: str | None = None,
+        key: str | None = None,
+        hold: bool | None = None,
+        value: int | float | None = None,
+        x: int | float | None = None,
+        y: int | float | None = None,
+        drop: str | None = None,
+        session_id: str | None = None,
+        observation_id: str | None = None,
+        submit: bool = True,
+        input_value: Any = None,
+        deadline: float | None = None,
+    ) -> dict:
+        """Activate one control id, or post one physical key, on this interaction.
+
+        ``input_value`` is the single value the bridge interprets by control
+        type (text, bar value, viewport ``{"x", "y"}``, or drop target id).
+        """
+        payload: dict[str, Any] = {} if interaction is None else {"interaction": interaction}
+        if session_id is not None:
+            payload["session_id"] = session_id
+        if observation_id is not None:
+            payload["observation_id"] = observation_id
+        # A string input may become text on the bridge, so it carries submit too.
+        if text is not None or isinstance(input_value, str):
+            payload["submit"] = submit
+        if control_id is not None:
+            payload["id"] = control_id
+        if text is not None:
+            payload["text"] = text
+        if key is not None:
+            payload["key"] = key
+        # Omitted hold is a tap. False is key-up only, so it must stay on the wire.
+        if hold is not None:
+            payload["hold"] = hold
+        if value is not None:
+            payload["value"] = value
+        if x is not None:
+            payload["x"] = x
+        if y is not None:
+            payload["y"] = y
+        # Empty drop is a release onto nothing, so it has to stay on the wire.
+        if drop is not None:
+            payload["drop"] = drop
+        if input_value is not None:
+            payload["input"] = input_value
+        return self.send_act(payload, deadline=deadline)
+
+    def send_act(self, payload: Mapping[str, Any], *, deadline: float | None = None) -> dict:
+        """Send one act request with *payload* exactly as given.
+
+        For a caller that built and validated the payload itself; the keys are
+        the bridge's (``id``, ``input``, ``submit`` and so on, as :meth:`act`
+        builds them). The reply follows :meth:`act`'s contract: an error the
+        bridge did not mark ``ok: false`` leaves the outcome unknown.
+        """
+        reply = self.request("act", dict(payload), deadline=deadline)
+        if reply.get("error") is not None and reply.get("ok") is not False:
+            return {**reply, "ok": False, "action_outcome": "unknown", "retry_safe": False}
+        return self._normalize_error_reply(reply)
+
+    def dismiss_if(self, *, interaction: int, session_id: str | None = None, observation_id: str | None = None,
+                   past_optional_controls: bool = False, allow_pause: bool = False,
+                   deadline: float | None = None) -> dict:
+        """Post dismiss only when this interaction still listens for it.
+
+        ``past_optional_controls`` dismisses a line even when buttons are shown
+        beside it, as a reader clicking the line would. ``allow_pause`` also
+        accepts a frame that is unstable only because a pause is pending.
+        """
+        payload: dict[str, Any] = {"interaction": interaction}
+        if past_optional_controls:
+            payload["past_optional_controls"] = True
+        if allow_pause:
+            payload["allow_pause"] = True
+        if session_id is not None:
+            payload["session_id"] = session_id
+        if observation_id is not None:
+            payload["observation_id"] = observation_id
+        return self._normalize_error_reply(self.request("dismiss_if", payload, deadline=deadline))
+
     def control(
         self,
         action: str,
@@ -361,12 +460,14 @@ class BridgeClient:
         """Return named save slots with compact metadata and no screenshots."""
         return self._normalize_error_reply(self.request("list_slots", {"regexp": regexp}))
 
-    def poll_events(self, since: int = 0) -> dict:
+    def poll_events(self, since: int = 0, *, deadline: float | None = None) -> dict:
         """Return pushed events with ``seq > since`` plus the current cursor.
 
-        Reply shape: ``{"events": [...], "cursor": <int>}``.
+        Reply shape: ``{"events": [...], "cursor": <int>, "oldest_cursor":
+        <int>, "truncated": <bool>}``; ``truncated`` is true when events after
+        ``since`` already left the bridge's bounded buffer.
         """
-        return self._checked("poll_events", {"since": since})
+        return self._checked("poll_events", {"since": since}, deadline=deadline)
 
     def list_choices(self) -> list[dict[str, Any]]:
         """Return textual focusables as ``index``, ``text``, and ``screen``."""

@@ -45,9 +45,49 @@ versioning.
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session or of another
   capture size is refused.
+- `renforge_act(project_path, observation_id, id, value, screenshot, timeout)`
+  acts on one control from an observation (with a `value`: text, a number,
+  `{x, y}` for a viewport, or a drop target id), presses a `key/<name>`, or
+  just continues, then progresses with bounded native skip to the next
+  decision. It returns `action_outcome` (`succeeded`, `refused`, `unknown` or
+  `none`), the next observation with `observation_status`, and `progress` with
+  `stop` (`choose`, `none`, `unsupported`, `loop`, `end`, `main_menu`,
+  `error`, `timeout`, `max_steps`, `exited`, `crash`, `transport_error`,
+  `bridge_error` or `cancelled`), `steps`,
+  `ending`, and `crossed`, the labels and lines passed (`seen: true` on
+  repeats). Refusals: `stale`, `unstable`, `missing`, `disabled`, `covered`,
+  `value_required`, `text_required`, `unsupported`, `unsupported_input`,
+  `key_or_control`, `no_pointer_target`, and an unknown key. A request that
+  times out while the game is busy is asked again while the budget remains.
+- Bridge commands `act`, `progression` (start, poll or stop a leased native
+  skip) and `dismiss_if` (dismiss only while a given line is still current).
+- The bridge's `observe` reply carries a running progression's
+  `progression` record, and each key binding in an observation's `keys` names
+  the `key/<name>` that `renforge_act` sends to fire it (`act`).
+- `RENFORGE_VSYNC=on` keeps vsync for launched games, and
+  `RENFORGE_TRANSITIONS=on` keeps transitions in sessions with isolated
+  preferences.
 
 ### Changed
 
+- Launched games run with vsync off unless `RENFORGE_VSYNC=on` or
+  `RENPY_GL_VSYNC` is set, and sessions with isolated preferences start with
+  transitions off. The launch default never changes the player's own
+  preferences; `renforge_act` changes skip, text-speed and transition
+  preferences only while it progresses and restores them (see below).
+- While `renforge_act` progresses, the game's skip preferences, text speed,
+  transitions, and `config.skip_delay` (set to 0) are changed and restored
+  when it stops, including when the game quits, reloads, or raises an
+  exception. The end of `renforge_act`'s own skipping is not reported as a
+  `skip.stopped` event. A fault in the bridge's own progression check ends
+  the progression with stop `error`, `progress.ok: false` and the fault text
+  in `progress.error` (cut to 300 characters), restored the same way, instead
+  of reaching the game's error screen; the top-level `ok` is the action's.
+- `renforge_observe`'s `forward` hints point at `renforge_act`: no `id` for
+  `dismiss` and `wait`, a control `id` or key for `choose`.
+- `renforge_poll_events` replies carry `oldest_cursor` and `truncated`, which
+  is true when events after `since` already left the bounded buffer. Say
+  events carry `say_id` and `seen`.
 - The UI tools share one control collector built from Ren'Py's own render and
   focus data. Bounds come from the completed frame, with transforms and
   clipping; `covered` and `clickable` follow the engine's own hit test,

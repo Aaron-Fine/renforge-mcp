@@ -222,9 +222,9 @@ def _bool(value: Any, default: bool) -> bool:
 def is_real_number(value: Any) -> bool:
     """True for a finite int or float that is not a bool.
 
-    The one number check the host and the injected bridge share (a
-    control's adjustment values). An int of any size passes; a caller that
-    turns it into a float checks the size.
+    The one number check for act payloads, adjustment values and time
+    budgets: the host and the injected bridge both call it. An int of any
+    size passes; a caller that turns it into a float checks the size.
     """
     return not isinstance(value, bool) and (isinstance(value, int) or isinstance(value, float) and math.isfinite(value))
 
@@ -432,6 +432,97 @@ def _plain(raw: Mapping[str, Any], text: str) -> str:
     return text if raw.get("plain_text") is True else strip_text_tags(text)
 
 
+def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, Any]]:
+    """Label changes and say lines, in the order the player reached them.
+
+    ``events`` are bridge label and say records with ``seq``. ``frames`` are
+    the stable snapshots ``advance_until`` already read, each stamped with
+    ``event_seq``. A say event and a frame that show the same line are one
+    entry. The label is recorded only when it changes. Text tags are removed,
+    except from a frame or event marked ``plain_text`` (the bridge removed
+    them already; a second pass would drop an escaped brace).
+    """
+    ordered = [
+        event
+        for event in events
+        if isinstance(event, Mapping) and event.get("type") in {"label", "say"}
+    ]
+    ordered.sort(key=lambda event: event.get("seq") if isinstance(event.get("seq"), int) and not isinstance(event.get("seq"), bool) else 0)
+    notes: list[dict[str, Any]] = []
+    last_label: str | None = None
+    last_say: tuple[str | None, str] | None = None
+    seen_occurrences: dict[Any, int] = {}
+    index = 0
+
+    def emit_label(name: Any) -> None:
+        nonlocal last_label
+        # Ren'Py's own labels (_start, _main_menu, _gl_test) are not sections
+        # the player entered. A game label may still be named main_menu.
+        if not isinstance(name, str) or not name or name.startswith("_") or name == last_label:
+            return
+        last_label = name
+        notes.append({"type": "label", "label": name})
+
+    def emit_say(who: Any, what: Any, *, occurrence: Any = None, event: bool = False,
+                 seen: Any = None, plain: bool = False) -> None:
+        nonlocal last_say
+        if not isinstance(what, str):
+            return
+        text = what if plain else strip_text_tags(what)
+        if not text:
+            return
+        # Speaker names carry text tags too ({noalt}{/noalt} for a nameless voice).
+        if isinstance(who, str):
+            speaker = (who if plain else strip_text_tags(who)).strip() or None
+        else:
+            speaker = None
+        key = (speaker, text)
+        if occurrence is not None:
+            if occurrence in seen_occurrences:
+                # Older engines queue the un-interpolated source line. The
+                # rendered snapshot is authoritative for that same occurrence.
+                if not event:
+                    notes[seen_occurrences[occurrence]].update({"who": speaker, "what": text})
+                    last_say = key
+                return
+            seen_occurrences[occurrence] = len(notes)
+        elif not event and key == last_say:
+            return
+        last_say = key
+        note = {"type": "say", "who": speaker, "what": text}
+        if seen is True:
+            note["seen"] = True  # already read once since launch: a repeat
+        notes.append(note)
+
+    def drain(through: int) -> None:
+        nonlocal index
+        while index < len(ordered):
+            event = ordered[index]
+            seq = event.get("seq")
+            if isinstance(seq, bool) or not isinstance(seq, int) or seq > through:
+                break
+            index += 1
+            if event.get("type") == "label":
+                emit_label(event.get("label"))
+            else:
+                emit_say(event.get("who"), event.get("what"), occurrence=event.get("say_id"), event=True,
+                         seen=event.get("seen"), plain=event.get("plain_text") is True)
+
+    for frame in frames:
+        if not isinstance(frame, Mapping):
+            continue
+        seq = frame.get("event_seq")
+        if isinstance(seq, int) and not isinstance(seq, bool):
+            drain(seq)
+        emit_label(frame.get("label"))
+        dialogue = frame.get("dialogue")
+        if isinstance(dialogue, Mapping):
+            emit_say(dialogue.get("who"), dialogue.get("what"), occurrence=frame.get("say_id"),
+                     plain=frame.get("plain_text") is True)
+    drain(2**31 - 1)
+    return notes
+
+
 def _dialogue(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     """The say window's ``who`` and ``what`` with text tags removed; None when neither is set."""
     dialogue = raw.get("dialogue")
@@ -627,7 +718,7 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         "readout": _without_dialogue(_readout(raw), dialogue, raw),
         "input_candidates": list(raw.get("input_candidates") or []),
         # Key bindings of the screens shown: a screen may continue only on a
-        # key ("Press SPACE to go on").
+        # key ("Press SPACE to go on"); `act` sends the given key/<name>.
         "keys": [dict(item) for item in raw.get("keys") or () if isinstance(item, Mapping)],
         "frame_hash": frame_hash or None,
         "frame_id": raw.get("frame_id"),
@@ -639,6 +730,71 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
             "readout_truncated": bool(omitted.get("readout_truncated")),
         },
     }
+
+
+def progression_boundary(snapshot: Mapping[str, Any]) -> str | None:
+    """A menu is always a boundary; only engine evidence establishes an end."""
+    if snapshot.get("game_error"):
+        return "error"
+    lifecycle = snapshot.get("lifecycle") or {}
+    if lifecycle.get("phase") == "ended":
+        return "end"
+    if lifecycle.get("phase") == "main_menu":
+        return "main_menu"
+    omitted = snapshot.get("omitted") or {}
+    if omitted.get("unclassified") or omitted.get("focus_truncated"):
+        return "unsupported"
+    forward = snapshot.get("forward")
+    return forward if forward in ("choose", "none") else None
+
+
+def _find_control(snapshot: Mapping[str, Any], control_id: str) -> dict[str, Any] | None:
+    """A copy of the control or chrome entry with this id, or None."""
+    for bucket in ("controls", "chrome"):
+        for item in snapshot.get(bucket) or []:
+            if isinstance(item, Mapping) and item.get("id") == control_id:
+                return dict(item)
+    return None
+
+
+def validate_act_payload(payload: Mapping[str, Any]) -> str | None:
+    """Validate every supplied field before the bridge can mutate anything."""
+    # observation_id alone is enough: it already covers interaction and session.
+    if payload.get("interaction") is None:
+        if payload.get("observation_id") is None:
+            return "stale"
+    elif _int_or_none(payload.get("interaction")) is None:
+        return "stale"
+    has_id = isinstance(payload.get("id"), str) and bool(payload.get("id"))
+    has_key = payload.get("key") is not None
+    if "input" in payload:
+        # One value for any control type; the bridge expands it per control.
+        if has_key or any(payload.get(name) is not None for name in ("text", "value", "x", "y", "drop")):
+            return "unsupported"
+        item = payload["input"]
+        if not (item is None or isinstance(item, (str, bool)) or is_real_number(item)
+                or (isinstance(item, Mapping) and set(item) <= {"x", "y"}
+                    and all(v is None or is_real_number(v) for v in item.values()))):
+            return "unsupported_input"
+    if has_key and (has_id or any(payload.get(name) is not None for name in ("text", "value", "x", "y", "drop"))):
+        return "key_or_control"
+    if not has_id and not has_key:
+        return "missing"
+    if payload.get("text") is not None and not isinstance(payload["text"], str):
+        return "text_required"
+    for name in ("value", "x", "y"):
+        if payload.get(name) is not None and not is_real_number(payload[name]):
+            return "value_required"
+    if payload.get("drop") is not None and not isinstance(payload["drop"], str):
+        return "unsupported"
+    if payload.get("hold") is not None and (not isinstance(payload["hold"], bool) or not has_key):
+        return "unsupported"
+    if "submit" in payload and not isinstance(payload["submit"], bool):
+        return "unsupported"
+    for name in ("session_id", "observation_id"):
+        if payload.get(name) is not None and (not isinstance(payload[name], str) or not payload[name]):
+            return "stale"
+    return None
 
 
 def guard_identity(snapshot: Mapping[str, Any], interaction: Any, *,
@@ -662,4 +818,88 @@ def guard_identity(snapshot: Mapping[str, Any], interaction: Any, *,
         return None
     if _int_or_none(interaction) is None or snapshot.get("interaction") != interaction:
         return "stale"
+    return None
+
+
+def guard_act(
+    snapshot: Mapping[str, Any],
+    interaction: Any,
+    control_id: str,
+    *,
+    text: str | None = None,
+    value: Any = None,
+    x: Any = None,
+    y: Any = None,
+    drop: str | None = None,
+    session_id: str | None = None,
+    observation_id: str | None = None,
+) -> str | None:
+    """Return a refusal, or None when the bridge may post this control's input.
+
+    ``stable`` false is never a legal token, even when ``interaction`` matches.
+    """
+    refusal = guard_identity(snapshot, interaction, session_id=session_id, observation_id=observation_id)
+    if refusal:
+        return refusal
+    found = _find_control(snapshot, control_id)
+    if found is None:
+        return "missing"
+    if not found.get("enabled", True):
+        return "disabled"
+    if found.get("covered") or found.get("clickable") is False:
+        return "covered"
+    operations = found.get("operations") or []
+    if "click" in operations and drop is None:
+        return None
+    if "text" in operations:
+        if not isinstance(text, str):
+            return "text_required"
+        return None
+    if "value" in operations:
+        if found.get("role") == "viewport":
+            if x is None and y is None:
+                return "value_required"
+            if x is not None and not is_real_number(x):
+                return "value_required"
+            if y is not None and not is_real_number(y):
+                return "value_required"
+            return None
+        if not is_real_number(value):
+            return "value_required"
+        return None
+    if "drop" in operations:
+        if drop is not None and not isinstance(drop, str):
+            return "unsupported"
+        return None
+    return "unsupported"
+
+
+def guard_dismiss(snapshot: Mapping[str, Any], interaction: Any, *,
+                  session_id: str | None = None, observation_id: str | None = None,
+                  past_optional_controls: bool = False, allow_pause: bool = False) -> str | None:
+    """Return a refusal, or None when ``queue_event('dismiss')`` is legal.
+
+    ``allow_pause`` lets a line whose pause never ends (``{w=1.0}{nw}`` that
+    stays a pause) be clicked once; every other check still applies.
+    """
+    refusal = guard_identity(snapshot, interaction, session_id=session_id, observation_id=observation_id,
+                             allow_pause=allow_pause)
+    if refusal:
+        return refusal
+    omitted = snapshot.get("omitted") or {}
+    if omitted.get("unclassified") or omitted.get("focus_truncated"):
+        return "unsupported"
+    modal = any(
+        isinstance(screen, Mapping) and screen.get("modal") is True
+        for screen in snapshot.get("screens") or []
+    )
+    if snapshot.get("say_dismiss") != "dismiss" or modal:
+        return "not_dismiss"
+    if past_optional_controls:
+        # The line accepts a plain click; menus and inputs never do.
+        return None
+    # classify already weighed the controls (buttons on a HUD kept up from
+    # earlier lines do not hold a line), so the guard follows its verdict.
+    if snapshot.get("forward") != "dismiss":
+        return "not_dismiss"
     return None

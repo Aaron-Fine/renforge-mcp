@@ -6,7 +6,7 @@
 src/renforge/
   cli.py            # argparse entrypoint (inspect / serve / ui)
   server.py         # MCP app bootstrap + FastMCP/fallback; delegates tool registration
-  tool_definitions.py # canonical 57-tool public contract (names, schemas, annotations)
+  tool_definitions.py # canonical 58-tool public contract (names, schemas, annotations)
   tool_schema.py    # shared JSON Schema fragments used by the contract catalog
   tool_registration/
     registry.py     # backend-aware ToolRegistrar; clones wrappers before annotating
@@ -20,6 +20,7 @@ src/renforge/
     content_build.py # assets, translations, builds, docs
   interaction.py    # control ids, operations and observation classifier shared with the injected bridge
   observe.py        # host decoding of delivered screenshots
+  progression.py    # native skip, stuck-pause nudge, settling, process failures
   compact.py        # compact public form of an observation
   bridge/           # in-game .rpy bridge, launcher, and client
   tools/
@@ -58,7 +59,7 @@ never mutates shared `__annotations__` or `__doc__`, then applies description,
 unknown names, parameter drift, duplicate registrations, and backends that
 cannot accept required metadata raise instead of shipping a partial catalog.
 
-The public 57-tool contract is snapshotted in
+The public 58-tool contract is snapshotted in
 `tests/snapshots/mcp_public_tool_contract.json`. Intentional API changes must
 update that file; accidental ones fail CI.
 
@@ -216,6 +217,35 @@ with an empty return stack. Arrival at the engine menu confirms and latches the
 ending on the non-rollback bridge object and exposes its return location;
 start, load, warp, or replay clears it. The say callback records each line,
 repeats included, with its speaker's display name.
+
+The host composes action, observation, and bounded progression with one
+client. `renforge_act` (`live.play`) acts, or continues with no control, then
+always runs bounded progression to the next decision. The bridge's `act`
+command validates the payload with `validate_act_payload`, then guards it with
+`guard_act` against a fresh observation; an action chosen from a recent
+observation stands while its control is the same widget with the same action.
+Input success and observation/progression failure stay separate. Say callbacks
+assign occurrence ids, so repeated words remain distinct and frame/event copies
+merge in the `crossed` transcript; event polling reports bounded-buffer gaps.
+Every observation `renforge_act` returns to the agent, a refusal's current
+state included, advances the transcript cursor (never backwards for one
+bridge process); observations read only inside progression or settling do
+not.
+
+`progression.py` orchestrates an owned `progression` bridge lease that enables
+native slow skip rather than issuing one request per dismiss; fast skip is
+excluded because Ren'Py can bypass interactions in that mode. At every new
+interaction the bridge stops skipping before the screens are built; a periodic
+check on the bridge pump resumes it only for a known line and stops at
+`progression_boundary`, at a line already passed (`loop`), or when the lease's
+time or step budget runs out inside the game. Every stop restores the saved
+preferences and `config.skip_delay`; a quit callback and the exception handler
+stop it too. A line that stays a pause past any short pause gets one guarded
+`dismiss_if` that accepts the pending pause. The host polls events during
+progression and reserves part of the budget for cleanup, two matching stable
+final observations, image capture, and final event retrieval. Lost input
+replies carry an unknown action outcome; frame timeouts and transport failures
+do not imply a game crash.
 
 Gameplay PNGs are bounded to 384 KiB by `util/images.py`, and `observe.py`
 decodes them. `frame_hash` hashes the exact delivered PNG; the `frame`

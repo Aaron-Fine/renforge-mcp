@@ -25,6 +25,7 @@ init python:
     import collections
     import hashlib
     import hmac as _hmac
+    import inspect
     import json
     import math
     import os
@@ -105,8 +106,14 @@ init python:
             # interaction_counter, which is only a correlation id for business events.
             self.observe_generation = 0
             self.last_who = None
+            # Keys renforge_act holds down, so a release is accepted after the interaction changed.
+            self.held_keys = builtins.set()
+            # Counts say statements; a line shown again by the same run of its statement keeps its id.
+            self.say_id = 0
             self.say_recorded = False
             self._skip_reason_hint = None
+            # The native-skip operation the host started (see _renforge_h_progression), or None.
+            self.progression = None
             self.pointer_click = None
             self.current_request = None
             self.nested_reply_request = None
@@ -658,6 +665,48 @@ init python:
         "f11": "K_F11",
         "f12": "K_F12",
     }
+
+    def _renforge_act_key_attrs():
+        """The physical keys renforge_act can press: name to pygame key attribute.
+
+        Semantic keymap names are the wrong events here: "left" would move
+        focus, and "space" would dismiss.
+        """
+        attrs = {
+            "up": "K_UP",
+            "down": "K_DOWN",
+            "left": "K_LEFT",
+            "right": "K_RIGHT",
+            "escape": "K_ESCAPE",
+            "esc": "K_ESCAPE",
+            "return": "K_RETURN",
+            "enter": "K_RETURN",
+            "space": "K_SPACE",
+            "tab": "K_TAB",
+        }
+        for letter in _RENFORGE_ACT_KEY_LETTERS:
+            attrs[letter] = "K_" + letter
+        return attrs
+
+    _RENFORGE_ACT_KEY_LETTERS = "abcdefghijklmnopqrstuvwxyz"
+    _RENFORGE_ACT_KEY_ATTRS = _renforge_act_key_attrs()
+
+    def _renforge_act_key_list():
+        """The act keys an error lists, built from the key table so they never drift.
+
+        Letters collapse to "a-z"; an alias of a listed key ("esc", "enter")
+        is left out.
+        """
+        names = ["a-z"]
+        listed = set()
+        for name, attr in _RENFORGE_ACT_KEY_ATTRS.items():
+            if (len(name) == 1 and name in _RENFORGE_ACT_KEY_LETTERS) or attr in listed:
+                continue
+            listed.add(attr)
+            names.append(name)
+        return ", ".join(names)
+
+    _RENFORGE_ACT_KEY_LIST = _renforge_act_key_list()
 
     def _renforge_focused_input():
         """Return the focused Ren'Py Input, or an explicit diagnostic."""
@@ -1302,12 +1351,14 @@ init python:
                 }
             return result
         if action == "reload_script":
+            _renforge_progress_finish("cancelled")
             _renforge_invoke(renpy.reload_script)
             return {"ok": True, "action": action}
         if action == "restart_interaction":
             _renforge_invoke(renpy.restart_interaction)
             return {"ok": True, "action": action}
         if action == "quit":
+            _renforge_progress_finish("cancelled")
             _renforge_invoke(renpy.quit)
             return {"ok": True, "action": action}
         return {"ok": False, "error": "unknown control action: %s" % action}
@@ -1488,7 +1539,10 @@ init python:
             return {"events": [], "cursor": 0}
         events = [e for e in list(bridge.events) if e["seq"] > since]
         cursor = bridge.event_seq
-        return {"events": events, "cursor": cursor}
+        # The buffer is bounded: say so when events after ``since`` already left it.
+        oldest = bridge.events[0]["seq"] if bridge.events else cursor + 1
+        return {"events": events, "cursor": cursor, "oldest_cursor": oldest,
+                "truncated": since < oldest - 1}
 
     def _renforge_screen_name(focus):
         scr = getattr(focus, "screen", None)
@@ -5482,18 +5536,43 @@ init python:
         return pairs, truncated
 
 
+    # Keysym modifiers a plain key press satisfies.
+    _RENFORGE_PLAIN_KEY_MODIFIERS = ("keydown", "any", "anyrepeat", "anymod", "noshift", "nocaps", "nonum")
+
+    def _renforge_binding_act_key(binding, act_names):
+        """The renforge_act key name that fires a keysym, or None.
+
+        `K_SPACE` and `keydown_K_d` name physical keys; a bare `d` matches the
+        typed character. Bindings that need a modifier, a release or a
+        repeat cannot be sent.
+        """
+        parts = binding.split("_")
+        while len(parts) > 1 and parts[0] in _RENFORGE_PLAIN_KEY_MODIFIERS:
+            parts.pop(0)
+        key = "_".join(parts)
+        if key in act_names:
+            return act_names[key]
+        if len(key) == 1 and key in _RENFORGE_ACT_KEY_LETTERS:
+            return key
+        return None
+
+
     def _renforge_key_bindings(inventory, limit=20):
         """A screen's own key bindings (`key "K_SPACE" action Return()`).
 
         Such a screen often continues only on that key, and the only hint
         is text such as "Press SPACE to go on". Each binding names its
-        screen, keysym and action. Interface actions (menus, rollback) and
-        actions that do nothing are left out, and bindings never count as
-        decisions.
+        screen, keysym and action and, when renforge_act can press the key,
+        the `key/<name>` to send (``act``). Interface actions (menus,
+        rollback) and actions that do nothing are left out, and bindings
+        never count as decisions.
         """
         keymap_type = getattr(getattr(renpy.display, "behavior", None), "Keymap", None)
         if not isinstance(keymap_type, type):
             return []
+        act_names = builtins.dict()
+        for name, attr in _RENFORGE_ACT_KEY_ATTRS.items():
+            act_names.setdefault(attr, name)
         found = []
         seen = builtins.set()
         for widget, _layer, name, screen, _parents in inventory["nodes"]:
@@ -5512,7 +5591,9 @@ init python:
                 if key in seen:
                     continue
                 seen.add(key)
+                act = _renforge_binding_act_key(binding, act_names)
                 found.append({"screen": name, "binding": binding,
+                              "act": "key/" + act if act else None,
                               "action": _renforge_observe_format_action(action)})
                 if len(found) >= limit:
                     return found
@@ -6062,6 +6143,14 @@ init python:
                     return line.strip()
         return None
 
+    def _renforge_call_sites():
+        """The return points of the running context's calls, innermost last."""
+        try:
+            stack = renpy.game.context().return_stack
+            return builtins.tuple(builtins.repr(name) for name in stack)
+        except Exception:
+            return ()
+
     def _renforge_seen_current():
         """Whether the current statement already finished once since launch.
 
@@ -6271,8 +6360,12 @@ init python:
             # Dialogue and readout text has its tags stripped here; the host
             # must not strip it again (an escaped brace would be lost).
             "plain_text": True,
+            # The last event pushed before this frame: the host's transcript
+            # puts each event before or after the frames it saw.
+            "event_seq": int(getattr(bridge, "event_seq", 0) or 0) if bridge is not None else 0,
         }
         reply["session_id"] = bridge.session_id if bridge is not None else None
+        reply["say_id"] = getattr(bridge, "say_id", None)
         reply["seen"] = _renforge_seen_current()
         # Ren'Py's own error screen: the game raised an exception and waits
         # for Rollback, Ignore, or Quit.
@@ -6282,6 +6375,8 @@ init python:
         elif "_parse_errors" in shown:
             # The scripts do not parse; Ren'Py lists why in errors.txt.
             reply["game_error"] = {"message": _renforge_first_parse_error(), "traceback_file": "errors.txt"}
+        if bridge is not None and bridge.progression is not None:
+            reply["progression"] = _renforge_progress_public(bridge.progression)
         identity = {
             "session_id": reply["session_id"], "interaction": interaction,
             "screens": screens, "elements": elements, "say_dismiss": say_dismiss,
@@ -6295,6 +6390,15 @@ init python:
         reply["observation_id"] = hashlib.sha256(
             json.dumps(identity, sort_keys=True, default=lambda value: None).encode("utf-8")
         ).hexdigest()
+        if bridge is not None:
+            # act accepts an id from one of these while its control is unchanged.
+            recent = getattr(bridge, "recent_observations", None) or builtins.dict()
+            recent.pop(reply["observation_id"], None)
+            recent[reply["observation_id"]] = (reply["session_id"], interaction,
+                                               _renforge_control_fingerprints(pairs))
+            while len(recent) > 16:
+                recent.pop(next(iter(recent)))
+            bridge.recent_observations = recent
         if screenshot:
             try:
                 data = renpy.screenshot_to_bytes(None)
@@ -6440,6 +6544,294 @@ init python:
         return _renforge_observe_raw(bool(payload.get("screenshot")))
 
 
+    def _renforge_h_dismiss_if(payload):
+        """Queue ``dismiss`` only when ``guard_dismiss`` accepts a fresh frame.
+
+        ``past_optional_controls`` and ``allow_pause`` opt in only when they are
+        literally true; ``allow_pause`` lets a line held by a pending pause be
+        clicked once (the stuck-pause nudge)."""
+        payload = payload or {}
+        raw = _renforge_observe_raw(False, include_readout=False)
+        snapshot = _renforge_runtime.interaction.classify(raw)
+        refusal = _renforge_runtime.interaction.guard_dismiss(
+            snapshot, payload.get("interaction"), session_id=payload.get("session_id"),
+            observation_id=payload.get("observation_id"),
+            past_optional_controls=payload.get("past_optional_controls") is True,
+            allow_pause=payload.get("allow_pause") is True)
+        if refusal:
+            return {"ok": False, "error": refusal, "interaction": raw["interaction"]}
+        renpy.exports.queue_event("dismiss")
+        return {"ok": True, "interaction": raw["interaction"]}
+
+    def _renforge_progress_public(operation):
+        """The operation as observe and the progression command report it.
+
+        ``id``, ``active``, ``stop`` and ``steps``, plus ``error`` (the fault
+        text) when a bridge fault ended it with stop ``error``.
+        """
+        public = {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        if operation.get("error"):
+            public["error"] = operation["error"]
+        return public
+
+    _RENFORGE_PROGRESS_PERIODIC_MS = 5
+    _RENFORGE_PROGRESS_RECLICK_S = 0.3
+
+
+    def _renforge_periodic_interval(ms=None):
+        """Set the engine's periodic timer; None restores its own interval."""
+        core = getattr(renpy.display, "core", None)
+        event = getattr(core, "PERIODIC", None)
+        timer = getattr(getattr(pygame, "time", None), "set_timer", None)
+        if event is None or not callable(timer):
+            return
+        try:
+            timer(event, int(ms if ms is not None else getattr(core, "PERIODIC_INTERVAL", 50)))
+        except Exception:
+            pass
+
+
+    def _renforge_progress_finish(reason):
+        """End the active progression with stop ``reason``, restoring the skip
+        state, skip delay, periodic timer and preferences it changed."""
+        bridge = _renforge_runtime.bridge
+        operation = bridge.progression if bridge is not None else None
+        if operation is None or not operation["active"]:
+            return
+        operation["active"] = False
+        operation["stop"] = reason
+        _renforge_periodic_interval(None)
+        # Owned skip never leaks beyond the operation. Native fast mode can
+        # bypass interaction checks, so only native slow skip is used here.
+        renpy.config.skipping = None
+        # The operation's skipping was its own, not the player's: the skip
+        # watcher reports no skip.stopped for it.
+        bridge.prev_skipping = None
+        if operation.get("skip_delay") is not None:
+            renpy.config.skip_delay = operation["skip_delay"]
+        prefs = operation["preferences"]
+        for name, value in operation["saved_preferences"].items():
+            setattr(prefs, name, value)
+
+    def _renforge_progress_tick():
+        """Run one progression check; a bridge fault in it never reaches the game.
+
+        The check runs on the engine's periodic callback, outside any request.
+        A fault there (an observation or classification that raises) would
+        show the game's error screen, so it ends the progression instead, with
+        the settings restored, stop ``error`` and the fault text in
+        ``error``. Script control flow passes through.
+        """
+        try:
+            _renforge_progress_check()
+        except Exception as exc:
+            if _renforge_is_script_control_flow(exc):
+                raise
+            bridge = _renforge_runtime.bridge
+            operation = bridge.progression if bridge is not None else None
+            if operation is not None and operation["active"]:
+                operation["error"] = _renforge_fault_text(exc)
+            _renforge_progress_finish("error")
+
+    def _renforge_fault_text(exc):
+        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        return text
+
+    def _renforge_progress_check():
+        """Advance the active progression by one check; runs on every drain.
+
+        Stops it (``timeout``, ``max_steps``, ``loop``, ``unsupported`` or a
+        decision boundary from the interaction contract) or lets the engine
+        skip the current line with native slow skip, clicking instead when
+        the game has turned skipping off. Pauses and transitions are skipped
+        without judging the screens behind them."""
+        bridge = _renforge_runtime.bridge
+        operation = bridge.progression if bridge is not None else None
+        if operation is None or not operation["active"]:
+            return
+        if time.monotonic() >= operation["deadline"]:
+            _renforge_progress_finish("timeout")
+            return
+        if operation["steps"] >= operation["max_steps"]:
+            _renforge_progress_finish("max_steps")
+            return
+        # This line was already checked and is skipping; the engine ends it
+        # after its skip delay. Another full check would only repeat it,
+        # unless the screens are being rebuilt within the same interaction.
+        if (operation["enabled_generation"] == bridge.observe_generation
+                and (renpy.config.skipping == "slow"
+                     or time.monotonic() - (operation.get("clicked") or 0) < _RENFORGE_PROGRESS_RECLICK_S)
+                and not getattr(renpy.display.interface, "restart_interaction", False)):
+            return
+        operation["clicked"] = None
+        raw = _renforge_observe_raw(False, include_readout=False)
+        if not raw["stable"]:
+            if (raw.get("unstable_reason") in ("pause", "transition")
+                    and getattr(renpy.config, "allow_skipping", True)
+                    and getattr(renpy.store, "_skipping", True)):
+                # The game moves on by itself, and skipping ends pauses and
+                # transitions as Ren'Py's own skip does. Never judge the
+                # screens behind it: they may be about to go (a
+                # "show black; pause 0.5; jump" leaves the old hub up).
+                renpy.config.skipping = "slow"
+                operation["enabled_generation"] = bridge.observe_generation
+                schedule = getattr(renpy.display.interface, "timeout", None)
+                if callable(schedule):
+                    schedule(0)
+                return
+            renpy.config.skipping = None
+            return
+        snapshot = _renforge_runtime.interaction.classify(raw)
+        boundary = _renforge_runtime.interaction.progression_boundary(snapshot)
+        if boundary is not None:
+            _renforge_progress_finish(boundary)
+            return
+        if snapshot["omitted"]["unclassified"] or snapshot["omitted"]["focus_truncated"]:
+            _renforge_progress_finish("unsupported")
+            return
+        if snapshot["forward"] == "dismiss":
+            # Reaching a line already passed in this operation is a loop the
+            # player must break (a prompt over a map, a retry after a bad
+            # ending): hand control back instead of going round again.
+            # The same statement showing the same words, run again; a scripted
+            # loop that counts ("Line [n].") moves on by itself and is not one.
+            # A line paused with {w} shows again from the same run of its say
+            # statement (same say_id), so it is not one either.
+            # A subroutine called from different places (a shared voice label each
+            # scene line calls) runs its line again as the story moves on, so
+            # where it was called from is part of the spot.
+            where = raw.get("statement") or {}
+            words = raw.get("dialogue") or {}
+            spot = (where.get("file"), where.get("line"), raw.get("label"), words.get("who"), words.get("what"),
+                    _renforge_call_sites())
+            if where.get("file") is not None:
+                said = operation["visited"].get(spot)
+                if said is not None and said != bridge.say_id:
+                    _renforge_progress_finish("loop")
+                    return
+                operation["visited"][spot] = bridge.say_id
+            operation["enabled_generation"] = bridge.observe_generation
+            # Save the rendered copy before the engine moves to another line.
+            dialogue = raw.get("dialogue")
+            if dialogue:
+                for event in reversed(bridge.events):
+                    if event.get("type") == "say" and event.get("say_id") == bridge.say_id:
+                        event.update(dialogue)
+                        # The observed copy has its text tags removed already.
+                        event["plain_text"] = True
+                        break
+            if not getattr(renpy.config, "allow_skipping", True) or not getattr(renpy.store, "_skipping", True):
+                # The game turned skipping off (in a battle, say): click
+                # through the line as a player would.
+                # A click in the line's first frames can be dropped; the
+                # line still being up later means it was, so click again.
+                renpy.config.skipping = None
+                operation["clicked"] = time.monotonic()
+                renpy.exports.queue_event("dismiss")
+                return
+            renpy.config.skipping = "slow"
+            schedule = getattr(renpy.display.interface, "timeout", None)
+            if callable(schedule):
+                # Turning skip on programmatically must schedule the engine's
+                # TIMEEVENT, as its keymap toggle normally restarts interaction.
+                schedule(0)
+        else:
+            # Hard/timed pauses are allowed to elapse without forcing input.
+            renpy.config.skipping = None
+
+    def _renforge_h_progression(payload):
+        """Start, poll or stop a bounded skip through dialogue the bridge owns.
+
+        ``action: "start"`` takes an ``id``, the observation's
+        ``interaction``/``session_id``/``observation_id``, ``max_steps``
+        (1-200), ``timeout`` (0.05-120 s) and optional ``expires_at`` (epoch
+        seconds); ``"status"`` and ``"stop"`` (optional ``reason``, default
+        ``cancelled``) take the same ``id``. Replies ``{"ok": True,
+        "progression": {"id", "active", "stop", "steps"}}``. Errors:
+        ``stale_operation``, ``invalid_operation``, ``progression_busy``,
+        ``invalid_budget``, ``expired``, ``already_skipping``,
+        ``unsupported`` and the interaction contract's identity guards."""
+        payload = payload or {}
+        bridge = _renforge_runtime.bridge
+        operation = bridge.progression
+        operation_id = payload.get("id")
+        if payload.get("action") == "status":
+            # Cheap poll while an operation runs: no observation is built.
+            if operation is None or operation["id"] != operation_id:
+                return {"ok": False, "error": "stale_operation"}
+            return {"ok": True, "progression": _renforge_progress_public(operation)}
+        if payload.get("action") == "stop":
+            if operation is None or operation["id"] != operation_id:
+                return {"ok": False, "error": "stale_operation"}
+            _renforge_progress_finish(payload.get("reason", "cancelled"))
+            return {"ok": True, "progression": _renforge_progress_public(operation)}
+        if payload.get("action") != "start" or not isinstance(operation_id, builtins.str) or not operation_id:
+            return {"ok": False, "error": "invalid_operation"}
+        if operation is not None and operation["active"]:
+            return {"ok": False, "error": "progression_busy"}
+        max_steps, timeout = payload.get("max_steps"), payload.get("timeout")
+        if type(max_steps) is not builtins.int or not 1 <= max_steps <= 200:
+            return {"ok": False, "error": "invalid_budget"}
+        if not _renforge_runtime.interaction.is_real_number(timeout) or not 0.05 <= timeout <= 120:
+            return {"ok": False, "error": "invalid_budget"}
+        expires_at = payload.get("expires_at")
+        # The lease ends a fixed time after this reading of the clock, so the
+        # observation below spends the budget rather than extending it.
+        started = time.monotonic()
+        if expires_at is not None:
+            if not _renforge_runtime.interaction.is_real_number(expires_at):
+                return {"ok": False, "error": "invalid_budget"}
+            timeout = min(timeout, expires_at - time.time())
+            if timeout <= 0:
+                return {"ok": False, "error": "expired"}
+        deadline = started + timeout
+        raw = _renforge_observe_raw(False, include_readout=False)
+        refusal = _renforge_runtime.interaction.guard_identity(raw, payload.get("interaction"),
+            session_id=payload.get("session_id"), observation_id=payload.get("observation_id"))
+        if refusal:
+            return {"ok": False, "error": refusal}
+        if getattr(renpy.config, "skipping", None):
+            return {"ok": False, "error": "already_skipping"}
+        prefs = getattr(renpy.store, "_preferences", None)
+        if prefs is None:
+            return {"ok": False, "error": "unsupported"}
+        saved = {name: getattr(prefs, name) for name in ("skip_unseen", "skip_after_choices", "transitions", "text_cps") if hasattr(prefs, name)}
+        if "skip_unseen" not in saved or "skip_after_choices" not in saved:
+            return {"ok": False, "error": "unsupported"}
+        if time.monotonic() >= deadline:
+            # The budget (``timeout``, or the caller's ``expires_at``) ended
+            # while the frame was read: nothing has changed yet.
+            return {"ok": False, "error": "expired"}
+        bridge.progression = {
+            "id": operation_id, "active": True, "stop": None, "steps": 0,
+            "deadline": deadline, "max_steps": max_steps,
+            "preferences": prefs, "saved_preferences": saved, "enabled_generation": None,
+            "skip_delay": getattr(renpy.config, "skip_delay", None),
+            "visited": builtins.dict(), "clicked": None,
+        }
+        # Games may hold each skipped line on screen (one uses
+        # 150 ms); each line is already checked after it draws.
+        if bridge.progression["skip_delay"] is not None:
+            renpy.config.skip_delay = 0
+        prefs.skip_unseen = True
+        prefs.skip_after_choices = False
+        if "transitions" in saved:
+            prefs.transitions = 0
+        if "text_cps" in saved:
+            prefs.text_cps = 0
+        # Check each new line within milliseconds instead of at the engine's
+        # 20 Hz periodic rate, which otherwise caps skipping at ~19 lines/s.
+        _renforge_periodic_interval(_RENFORGE_PROGRESS_PERIODIC_MS)
+        _renforge_progress_tick()
+        return {"ok": True, "progression": _renforge_progress_public(bridge.progression)}
+
+
     def _renforge_observe_apply_facts(record, widget):
         """Add a widget's facts, current value, and supported operations to its control record."""
         facts = _renforge_observe_control_facts(widget)
@@ -6538,6 +6930,569 @@ init python:
             records.append((types.SimpleNamespace(widget=widget, screen=screen_node), record))
         return records
 
+    def _renforge_call_action(action, args):
+        """Run a screen action the engine way; ``(ran, return value)``, ran False when the engine has no runner."""
+        behavior = getattr(getattr(renpy, "display", None), "behavior", None)
+        run = getattr(behavior, "run", None)
+        if not callable(run):
+            run = getattr(renpy, "run", None)
+        if not callable(run):
+            return False, None
+        if args:
+            return True, run(action, *args)
+        return True, run(action)
+
+
+    def _renforge_end_action_result(rv):
+        """End the interaction with an action's return value, as a button that returns one does."""
+        if rv is None:
+            return
+        end_interaction = getattr(renpy, "end_interaction", None)
+        if callable(end_interaction):
+            end_interaction(rv)
+
+
+    def _renforge_change_adjustment(adjustment, number):
+        """Set an adjustment to ``number`` (rounded the engine way); ``(changed, stored value)``."""
+        if adjustment is None:
+            return False, None
+        round_value = getattr(adjustment, "round_value", None)
+        if callable(round_value):
+            try:
+                number = round_value(number, release=True)
+            except TypeError:
+                try:
+                    number = round_value(number)
+                except Exception:
+                    pass
+            except Exception:
+                pass
+        change = getattr(adjustment, "change", None)
+        if not callable(change):
+            return False, None
+        rv = change(number)
+        _renforge_end_action_result(rv)
+        stored = getattr(adjustment, "value", number)
+        if _renforge_observe_number(stored) is None:
+            stored = number
+        return True, stored
+
+
+    def _renforge_act_refusal(error, interaction, control_id=None):
+        """act's refusal: the error, the interaction, and the control id when known."""
+        reply = {"ok": False, "error": error, "interaction": interaction}
+        if control_id is not None:
+            reply["id"] = control_id
+        return reply
+
+
+    def _renforge_act_value(payload, focus, result, control):
+        """Set a bar's ``value``, or a viewport's ``x``/``y`` scroll, through its adjustment.
+
+        ``result`` is act's success reply (operation, id, interaction, screen,
+        via); the stored values are added to it and it is returned. A
+        viewport changes no axis unless every requested axis can change; when
+        one axis's change ends the interaction, the reply says which axes
+        never ran (``interrupted``, ``skipped_axes``).
+        Refusals: ``value_required`` (no finite number given) and
+        ``unsupported`` (the adjustment cannot change)."""
+        widget = getattr(focus, "widget", None)
+        refuse = lambda error: _renforge_act_refusal(error, result["interaction"], result["id"])
+        real_number = _renforge_runtime.interaction.is_real_number
+        if control.get("role") == "viewport":
+            axes = [(axis, field) for axis, field in (("x", "xadjustment"), ("y", "yadjustment")) if axis in payload]
+            if not axes:
+                return refuse("value_required")
+            for axis, field in axes:
+                if not real_number(payload[axis]):
+                    return refuse("value_required")
+                if not callable(getattr(getattr(widget, field, None), "change", None)):
+                    return refuse("unsupported")
+            for index, (axis, field) in enumerate(axes):
+                adjustment = getattr(widget, field, None)
+                try:
+                    changed, stored = _renforge_change_adjustment(adjustment, payload[axis])
+                except Exception as exc:
+                    if _renforge_is_script_control_flow(exc):
+                        # This axis changed and ended the interaction; any
+                        # later axis never ran. The reply rides on exc.
+                        stored = _renforge_observe_number(getattr(adjustment, "value", None))
+                        if stored is not None:
+                            result[axis] = stored
+                        skipped = [name for name, _field in axes[index + 1:]]
+                        if skipped:
+                            result["interrupted"] = True
+                            result["skipped_axes"] = skipped
+                    raise
+                if not changed:
+                    return refuse("unsupported")
+                result[axis] = stored
+            return result
+        number = payload.get("value")
+        if not real_number(number):
+            return refuse("value_required")
+        changed, stored = _renforge_change_adjustment(getattr(widget, "adjustment", None), number)
+        if not changed:
+            return refuse("unsupported")
+        result["value"] = stored
+        return result
+
+
+    def _renforge_drag_joined(widget):
+        """The drags that move with ``widget`` (its drag group's joined drags), as widgets."""
+        joined = [widget]
+        drag_joined = getattr(widget, "drag_joined", None)
+        if not callable(drag_joined):
+            return joined
+        try:
+            offsets = drag_joined(widget)
+        except Exception:
+            return joined
+        if not _renforge_observe_is_sequence(offsets):
+            return joined
+        built = []
+        for item in offsets:
+            member = None
+            if _renforge_observe_is_sequence(item) and item:
+                member = item[0]
+            elif item is not None:
+                member = item
+            resolver = getattr(widget, "get_drag_from_name", None)
+            if member is not None and callable(resolver):
+                member = resolver(member)
+            if member is not None:
+                built.append(member)
+        if not built:
+            return joined
+        return built
+
+
+    def _renforge_drag_click_args(clicked, widget):
+        """The arguments ``clicked`` takes: ``(widget,)``, ``()``, or None when unknown.
+
+        Read from the callable's signature, so the call form is chosen before
+        anything runs. None (no readable signature, or neither form binds)
+        leaves the choice to the engine's own try-and-retry.
+        """
+        signature = getattr(inspect, "signature", None)
+        if signature is None or not callable(clicked):
+            return None
+        try:
+            bound = signature(clicked)
+        except (TypeError, ValueError):
+            return None
+        for args in ((widget,), ()):
+            try:
+                bound.bind(*args)
+            except TypeError:
+                continue
+            return args
+        return None
+
+    def _renforge_click_drag(focus, grabbed=False):
+        """Run a Drag's ``clicked`` callback as Ren'Py's ``Drag.event`` does.
+
+        The callback gets the Drag when its signature takes one argument,
+        nothing when it takes none, so it runs once and a ``TypeError`` it
+        raises itself reaches the caller unchanged. Only when the signature
+        cannot be read does the engine's own rule apply: try with the Drag,
+        then without it on ``TypeError``. ``grabbed`` is the click on a
+        draggable drag, which the engine calls directly, so a list of actions
+        (not callable) runs once with no argument. Returns True when a
+        callback ran; a returned value ends the interaction. The callback
+        runs with the focus's screen pushed.
+        """
+        widget = getattr(focus, "widget", None)
+        clicked = getattr(widget, "clicked", None)
+        if clicked is None:
+            return False
+
+        def _run():
+            if grabbed and not callable(clicked):
+                called, rv = _renforge_call_action(clicked, ())
+            else:
+                args = _renforge_drag_click_args(clicked, widget)
+                if args is not None:
+                    called, rv = _renforge_call_action(clicked, args)
+                else:
+                    try:
+                        called, rv = _renforge_call_action(clicked, (widget,))
+                    except TypeError:
+                        called, rv = _renforge_call_action(clicked, ())
+            if not called:
+                return False
+            _renforge_end_action_result(rv)
+            return True
+
+        return _renforge_with_focus_screen(focus, _run)
+
+
+    def _renforge_drop_reachable(widget, target, joined):
+        """Whether Ren'Py could drop ``widget``'s drag on ``target``.
+
+        The engine looks for a drop only among the children of the source's
+        own drag group, and never among the drags that move with it.
+        """
+        group = getattr(widget, "drag_group", None)
+        members = getattr(group, "children", None) if group is not None else None
+        if not _renforge_observe_is_sequence(members):
+            return False
+        if not any(member is target for member in members):
+            return False
+        return not any(member is target for member in joined)
+
+
+    def _renforge_act_drop(payload, focus, result, pairs):
+        """Drop a drag on the drag ``drop`` names (``""`` releases it on nothing).
+
+        Runs the ``dragged`` callback of the first drag that moves with the
+        source (the source itself when it moves alone), then the target's
+        ``dropped`` when ``dragged`` returned nothing, as Ren'Py does. With
+        no ``drop`` key a drag that has a ``clicked`` callback is clicked
+        instead. ``result`` is act's success reply; it gains ``drop`` (or
+        operation ``click``) and is returned. Refusals: ``missing`` (no such
+        target), ``unsupported`` (a target that is not droppable, outside the
+        source's drag group, moving with it, or refusing, or no callback to
+        run)."""
+        widget = getattr(focus, "widget", None)
+        wanted, interaction = result["id"], result["interaction"]
+        if "drop" not in payload:
+            clicked = getattr(widget, "clicked", None)
+            if clicked is not None:
+                if not _renforge_click_drag(focus, grabbed=True):
+                    return _renforge_act_refusal("unsupported", interaction, wanted)
+                result["operation"] = "click"
+                return result
+            payload = dict(payload)
+            payload["drop"] = ""
+        drop_name = payload.get("drop")
+        joined = _renforge_drag_joined(widget)
+        target = None
+        if isinstance(drop_name, builtins.str) and drop_name:
+            match = next(((other_focus, other) for other_focus, other in pairs if other.get("id") == drop_name), None)
+            if match is None:
+                return _renforge_act_refusal("missing", interaction, drop_name)
+            other_focus, other = match
+            target = getattr(other_focus, "widget", None)
+            if other.get("role") != "drag" or not other.get("droppable") or not other.get("enabled", True) or other.get("covered"):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
+            if not _renforge_drop_reachable(widget, target, joined):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
+            drop_allowable = getattr(target, "drop_allowable", None)
+            if callable(drop_allowable) and not drop_allowable(target, joined):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
+            result["drop"] = drop_name
+        else:
+            result["drop"] = None
+        # Ren'Py runs the first joined drag's callback, not the handle's.
+        lead = joined[0] if joined else widget
+        dragged = getattr(lead, "dragged", None)
+        dropped = getattr(target, "dropped", None) if target is not None else None
+        if dragged is None and dropped is None:
+            return _renforge_act_refusal("unsupported", interaction, wanted)
+        rv = None
+        if dragged is not None:
+            called, rv = _renforge_call_action(dragged, (joined, target))
+            if not called:
+                return _renforge_act_refusal("unsupported", interaction, wanted)
+        if rv is None and target is not None:
+            dropped = getattr(target, "dropped", None)
+            if dropped is not None:
+                called, rv = _renforge_call_action(dropped, (target, joined))
+                if not called:
+                    return _renforge_act_refusal("unsupported", interaction, wanted)
+        _renforge_end_action_result(rv)
+        return result
+
+
+    def _renforge_control_fingerprints(pairs):
+        """What makes a control the same one: widget, identifying action, and availability.
+
+        A matched menu entry is identified by its own item action, as its
+        ``observation_id`` is, not by the button's whole action list (a
+        screen may rebuild an equal list on every evaluation).
+        """
+        return builtins.dict(
+            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_identity_action(focus)),
+                                bool(record.get("enabled", True))))
+            for focus, record in pairs if record.get("id"))
+
+    def _renforge_drop_destination(payload, pairs):
+        """The drop target id an act request names, or None.
+
+        Either ``drop`` itself, or the play tool's single ``input`` when the
+        control it acts on takes a drop.
+        """
+        drop = payload.get("drop")
+        if isinstance(drop, builtins.str):
+            return drop or None
+        value = payload.get("input")
+        if not isinstance(value, builtins.str) or not value:
+            return None
+        record = next((record for _focus, record in pairs if record.get("id") == payload.get("id")), None)
+        if record is None or "drop" not in (record.get("operations") or ()):
+            return None
+        return value
+
+    def _renforge_accept_unchanged_control(payload, raw, pairs):
+        """Let an action chosen from a recent observation through when only
+        unrelated parts of the screen changed since (a notification closing,
+        a HUD animating). Same session and interaction, and the target
+        control (and a drop's destination) is the same widget with the same
+        action and availability. Anything else stays stale."""
+        wanted = payload.get("observation_id")
+        control = payload.get("id")
+        if not wanted or not control or wanted == raw.get("observation_id"):
+            return payload
+        bridge = _renforge_runtime.bridge
+        old = (getattr(bridge, "recent_observations", None) or {}).get(wanted)
+        if old is None or old[0] != raw.get("session_id") or old[1] != raw.get("interaction"):
+            return payload
+        current = _renforge_control_fingerprints(pairs)
+        before = old[2].get(control)
+        if before is None or before != current.get(control):
+            return payload
+        # A drop names a second control: it must be unchanged too.
+        destination = _renforge_drop_destination(payload, pairs)
+        if destination is not None:
+            target = old[2].get(destination)
+            if target is None or target != current.get(destination):
+                return payload
+        payload = builtins.dict(payload)
+        payload["observation_id"] = raw["observation_id"]
+        return payload
+
+    def _renforge_expand_act_input(payload, pairs):
+        """Turn act's single ``input`` into what the control takes.
+
+        Text for an input, a number for a bar, ``{"x", "y"}`` for a viewport,
+        and a control id for a drag's drop target. The control's own
+        operations decide; anything else is refused before any input.
+        """
+        if "input" not in payload:
+            return payload, None
+        payload = builtins.dict(payload)
+        value = payload.pop("input")
+        if value is None:
+            return payload, None
+        record = next((record for _focus, record in pairs if record.get("id") == payload.get("id")), None)
+        if record is None:
+            return payload, None  # the normal lookup reports the missing control
+        operations = record.get("operations") or ()
+        role = _renforge_observe_normalize_role(record.get("role"))
+        number = _renforge_runtime.interaction.is_real_number(value)
+        if "text" in operations and isinstance(value, builtins.str):
+            payload["text"] = value
+        elif "drop" in operations and isinstance(value, builtins.str):
+            payload["drop"] = value
+        elif role == "viewport" and isinstance(value, builtins.dict):
+            for axis in ("x", "y"):
+                if value.get(axis) is not None:
+                    payload[axis] = value[axis]
+        elif "value" in operations and number:
+            payload["value"] = value
+        else:
+            return payload, "unsupported_input"
+        return payload, None
+
+    def _renforge_act_key(payload, interaction, bridge):
+        """Press, hold (``hold: true``) or release (``hold: false``) the physical key ``key``.
+
+        Replies with the key's folded name, ``hold`` and the posted
+        ``events``; refuses an unknown key (listing the accepted ones) and a
+        ``hold`` that is not a boolean (``unsupported``)."""
+        key_value = payload.get("key")
+        if not isinstance(key_value, builtins.str) or not key_value.strip():
+            return {
+                "ok": False,
+                "error": "unknown key %r; accepted keys: %s" % (key_value, _RENFORGE_ACT_KEY_LIST),
+                "interaction": interaction,
+            }
+        folded = key_value.strip().casefold()
+        attr_name = _RENFORGE_ACT_KEY_ATTRS.get(folded)
+        keycode = (
+            getattr(pygame, attr_name, None)
+            if pygame is not None and attr_name is not None
+            else None
+        )
+        if attr_name is None or isinstance(keycode, bool) or not isinstance(keycode, builtins.int):
+            if attr_name is not None and pygame is None:
+                return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
+            return {
+                "ok": False,
+                "error": "unknown key %r; accepted keys: %s" % (folded, _RENFORGE_ACT_KEY_LIST),
+                "interaction": interaction,
+            }
+        if "hold" in payload:
+            hold = payload.get("hold")
+            if not isinstance(hold, bool):
+                return _renforge_act_refusal("unsupported", interaction)
+        else:
+            hold = None
+        event_names = _renforge_post_key(keycode, hold, folded if folded in _RENFORGE_ACT_KEY_LETTERS else "")
+        if bridge is not None:
+            # By the key's pygame attribute: aliases ("esc", "escape") are one key.
+            if hold is True:
+                bridge.held_keys.add(attr_name)
+            else:
+                bridge.held_keys.discard(attr_name)
+        return {
+            "ok": True,
+            "operation": "key",
+            "key": folded,
+            "interaction": interaction,
+            "hold": hold,
+            "events": event_names,
+        }
+
+    def _renforge_h_act(payload):
+        """Operate one control from a recent observe, or press a key.
+
+        Payload: ``interaction``, ``session_id`` and ``observation_id`` from
+        the observation, then either ``key`` (with optional ``hold``) or a
+        control ``id`` with what it takes: ``text`` (and ``submit``),
+        ``value``, ``x``/``y``, ``drop``, or the play tool's single ``input``.
+        The control's operations decide: value, drop, click (its action, or
+        a pointer click), or text. Replies ``{"ok": True, "operation", "id",
+        "interaction", ...}``; refusals carry ``error`` (``stale``,
+        ``missing``, ``unsupported``, ``value_required``, ``text_required``,
+        ``unsupported_input``, ``no_pointer_target`` and the interaction
+        contract's guards). When
+        the action steers the script (a Jump), the success reply rides on
+        the exception as ``renforge_result``."""
+        payload = payload or {}
+        contract = _renforge_runtime.interaction
+        raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
+        payload = _renforge_accept_unchanged_control(payload, raw, pairs)
+        # Validate what the caller sent (an ``input`` with an unknown axis,
+        # say) before expansion drops it, then what expansion produced.
+        refusal = contract.validate_act_payload(payload)
+        if refusal is None:
+            payload, refusal = _renforge_expand_act_input(payload, pairs)
+        if refusal is None:
+            refusal = contract.validate_act_payload(payload)
+        if refusal:
+            return {"ok": False, "error": refusal}
+        interaction = raw["interaction"]
+        bridge = _renforge_runtime.bridge
+        key = payload.get("key")
+        # Held keys are tracked by physical key, so "esc" releases "escape".
+        releasing = (payload.get("hold") is False and isinstance(key, builtins.str)
+                     and _RENFORGE_ACT_KEY_ATTRS.get(key.strip().casefold()) in getattr(bridge, "held_keys", set()))
+        # A key we hold must be releasable after it changes the interaction.
+        # Session ownership still applies; unrelated key-up requests are guarded.
+        if releasing:
+            if payload.get("session_id") is not None and payload["session_id"] != raw["session_id"]:
+                return _renforge_act_refusal("stale", interaction)
+        else:
+            refusal = contract.guard_identity(
+                raw, payload.get("interaction"), session_id=payload.get("session_id"),
+                observation_id=payload.get("observation_id"))
+            if refusal:
+                return {"ok": False, "error": refusal, "interaction": interaction, "observation": raw}
+        if payload.get("key") is not None:
+            return _renforge_act_key(payload, interaction, bridge)
+        wanted = payload.get("id")
+        if not isinstance(wanted, builtins.str) or not wanted:
+            return _renforge_act_refusal("missing", interaction)
+        match = next(((focus, control) for focus, control in pairs if control.get("id") == wanted), None)
+        if match is None:
+            return _renforge_act_refusal("missing", interaction, wanted)
+        focus, control = match
+        snapshot = contract.classify(raw)
+        refusal = contract.guard_act(
+            snapshot, payload.get("interaction"), wanted,
+            text=payload.get("text"), value=payload.get("value"),
+            x=payload.get("x"), y=payload.get("y"), drop=payload.get("drop"),
+            session_id=payload.get("session_id"), observation_id=payload.get("observation_id"))
+        if refusal:
+            return {"ok": False, "error": refusal, "interaction": interaction, "id": wanted, "observation": raw}
+        operations = control.get("operations") or []
+        if "value" in operations or "drop" in operations:
+            result = {
+                "ok": True,
+                "operation": "value" if "value" in operations else "drop",
+                "id": wanted,
+                "interaction": interaction,
+                "screen": control.get("screen"),
+                "via": "action",
+            }
+            if result["operation"] == "value":
+                run = lambda: _renforge_act_value(payload, focus, result, control)
+            else:
+                result["action"] = control.get("action")
+                run = lambda: _renforge_act_drop(payload, focus, result, pairs)
+            try:
+                return _renforge_with_focus_screen(focus, run)
+            except Exception as exc:
+                if _renforge_is_script_control_flow(exc):
+                    setattr(exc, "renforge_result", result)
+                raise
+        if "click" in operations:
+            result = {
+                "ok": True,
+                "operation": "click",
+                "id": wanted,
+                "interaction": interaction,
+                "screen": control.get("screen"),
+                "action": control.get("action"),
+            }
+            # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
+            is_drag = _renforge_observe_normalize_role(control.get("role")) == "drag"
+            invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
+            try:
+                if invoke(focus):
+                    result["via"] = "action"
+                    return result
+            except Exception as exc:
+                if not _renforge_is_script_control_flow(exc):
+                    raise
+                result["via"] = "action"
+                setattr(exc, "renforge_result", result)
+                raise
+            if not _renforge_has_pointer_target(focus, control):
+                # No action ran and there is no point to click (a clipped
+                # entry or a click-anywhere binding without an action).
+                return _renforge_act_refusal("no_pointer_target", interaction, wanted)
+            result["via"] = "pointer"
+            try:
+                x, y = _renforge_click_focus(focus, control)
+            except Exception as exc:
+                if not _renforge_is_script_control_flow(exc):
+                    raise
+                pointer = getattr(exc, "renforge_pointer", None)
+                if pointer:
+                    result["x"], result["y"] = pointer
+                setattr(exc, "renforge_result", result)
+                raise
+            result["x"] = x
+            result["y"] = y
+            return result
+        if "text" in operations:
+            text = payload.get("text")
+            if not isinstance(text, str):
+                return _renforge_act_refusal("text_required", interaction, wanted)
+            if pygame is None:
+                return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
+            widget = getattr(focus, "widget", None)
+            force_focus = getattr(renpy.display.focus, "force_focus", None)
+            if widget is not None and callable(force_focus):
+                try:
+                    force_focus(widget)
+                except Exception:
+                    pass
+            else:
+                change_focus = getattr(renpy.display.focus, "change_focus", None)
+                if callable(change_focus):
+                    try:
+                        change_focus(focus)
+                    except Exception:
+                        pass
+            result = _renforge_type_input(widget, text, payload.get("submit", True))
+            result.update({"operation": "text", "id": wanted, "interaction": interaction})
+            return result
+        return _renforge_act_refusal("unsupported", interaction, wanted)
+
     _RENFORGE_HANDLERS = {
         "ping": _renforge_h_ping,
         "get_state": _renforge_h_get_state,
@@ -6550,6 +7505,9 @@ init python:
         "set_var": _renforge_h_set_var,
         "screenshot": _renforge_h_screenshot,
         "observe": _renforge_h_observe,
+        "act": _renforge_h_act,
+        "dismiss_if": _renforge_h_dismiss_if,
+        "progression": _renforge_h_progression,
         "advance": _renforge_h_advance,
         "send_input": _renforge_h_send_input,
         "control": _renforge_h_control,
@@ -6607,7 +7565,11 @@ init python:
         except Exception:
             skipping = None
         prev_skip = bridge.prev_skipping
-        if prev_skip and not skipping:
+        progression = getattr(bridge, "progression", None)
+        if progression is not None and progression.get("active"):
+            # A progression's own skipping is not the player's: no skip.stopped.
+            pass
+        elif prev_skip and not skipping:
             screen = None
             try:
                 if renpy.get_screen("choice") is not None:
@@ -6655,10 +7617,12 @@ init python:
             return
         if bridge.stop.is_set():
             _renforge_pointer_tick(cancel=True)
+            _renforge_progress_finish("cancelled")
             _renforge_reset_testmouse_state()
             return
         if _renforge_pointer_tick():
             return
+        _renforge_progress_tick()
         _renforge_watch_runtime_effects()
         while True:
             try:
@@ -7830,12 +8794,7 @@ init python:
         alternates with it; after an interaction that starts cleanly it is
         reported again.
         """
-        try:
-            text = "%s: %s" % (type(exc).__name__, exc)
-        except Exception:
-            text = type(exc).__name__
-        if len(text) > 300:
-            text = text[:297] + "..."
+        text = _renforge_fault_text(exc)
         reported = getattr(bridge, "callback_faults", None)
         if not isinstance(reported, builtins.set):
             reported = bridge.callback_faults = builtins.set()
@@ -7848,7 +8807,12 @@ init python:
         bridge.push_event("bridge.error", {"where": where, "error": text})
 
     def _renforge_install_callbacks(bridge):
-        """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
+        """Register the bridge's label, statement, say, exception, drain, interaction-start, quit and after-load callbacks."""
+        # A reload or a fresh start ends any progression the old callbacks ran.
+        _renforge_progress_finish("cancelled")
+        def _renforge_on_quit():
+            """Restore what a running progression changed before the game quits."""
+            _renforge_progress_finish("cancelled")
         def _renforge_on_label(name, abnormal):
             """Record the label reached as a ``label`` event; a new start or a load clears any ending."""
             bridge.current_label = name
@@ -7893,6 +8857,7 @@ init python:
                 # 8.3+ pass ``what``; 8.0-8.2 call the same hook without it.
                 what = _renforge_older_engine_line()
             if event == "begin":
+                bridge.say_id += 1
                 bridge.say_recorded = False
                 # last_say stays this interaction's dialogue until the line
                 # is over; say_stale_from is the first generation that is not.
@@ -7919,7 +8884,8 @@ init python:
                 if not isinstance(who, builtins.str):
                     who = None
                 bridge.last_who = who
-                bridge.push_event("say", {"what": what, "who": who})
+                bridge.push_event("say", {"what": what, "who": who, "say_id": bridge.say_id,
+                                          "seen": _renforge_seen_current()})
                 try:
                     prefs = getattr(renpy.store, "_preferences", None)
                     afm = bool(getattr(prefs, "afm_enable", False)) if prefs is not None else False
@@ -7938,6 +8904,7 @@ init python:
         def _renforge_exception_handler(short_msg, full_msg, traceback_fn):
             """Report a game exception as an ``exception`` event, then defer to the previous handler."""
             bridge.pending_ending = None
+            _renforge_progress_finish("crash")
             bridge.push_event("exception", {"short": short_msg, "full": full_msg})
             lines = [line.strip() for line in builtins.str(short_msg or "").splitlines() if line.strip()]
             bridge.last_exception = {"message": lines[-1] if lines else None,
@@ -7956,11 +8923,48 @@ init python:
             """
             # Once per ui.interact, before the redraw loop. restart_interaction
             # stays inside that call and must not change the generation.
-            bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
+            previous_generation = int(getattr(bridge, "observe_generation", 0))
+            bridge.observe_generation = previous_generation + 1
+
+            def advance_progression():
+                """Count the line renforge_act skipped past; finish at its step limit."""
+                operation = bridge.progression
+                if operation is not None and operation["active"]:
+                    try:
+                        # Skipping ends with the line it was turned on for; the next
+                        # check turns it on again for the next one.
+                        renpy.config.skipping = None
+                        if operation["enabled_generation"] == previous_generation:
+                            operation["steps"] += 1
+                            operation["enabled_generation"] = None
+                        if operation["steps"] >= operation["max_steps"]:
+                            _renforge_progress_finish("max_steps")
+                    except Exception as exc:
+                        # As in _renforge_progress_tick: end the progression,
+                        # restoring what it changed, with the fault text.
+                        if _renforge_is_script_control_flow(exc):
+                            raise
+                        if operation["active"]:
+                            operation["error"] = _renforge_fault_text(exc)
+                        _renforge_progress_finish("error")
+
+            def apply_transitions_off():
+                """Once per launch, turn transitions off when the launcher asks for it."""
+                if not getattr(bridge, "transitions_applied", False):
+                    # Once per launch: the launcher asks for it only when the
+                    # session's preferences are its own, never the player's.
+                    bridge.transitions_applied = True
+                    import os as _os  # a reload_script store wipe removes module globals
+                    if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
+                        prefs = getattr(renpy.store, "_preferences", None)
+                        if prefs is not None and hasattr(prefs, "transitions"):
+                            prefs.transitions = 0
+
             # Each step on its own: a screen-stamping fault must not keep a
             # root return from being confirmed as an ending.
             faulted = False
-            for step in (_renforge_ensure_after_load_hook, _renforge_stamp_screens, _renforge_commit_ending):
+            for step in (_renforge_ensure_after_load_hook, advance_progression, _renforge_stamp_screens,
+                         _renforge_commit_ending, apply_transitions_off):
                 try:
                     step()
                 except Exception as exc:
@@ -8026,6 +9030,12 @@ init python:
         )
         if not already_observing:
             start_callbacks.append(_renforge_on_start_interact)
+        quit_callbacks = getattr(renpy.config, "quit_callbacks", None)
+        if quit_callbacks is None:
+            quit_callbacks = []
+            renpy.config.quit_callbacks = quit_callbacks
+        if not any(getattr(callback, "__name__", "") == "_renforge_on_quit" for callback in quit_callbacks):
+            quit_callbacks.append(_renforge_on_quit)
         _renforge_ensure_after_load_hook()
 
     def renforge_start_bridge():

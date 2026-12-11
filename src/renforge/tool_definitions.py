@@ -488,23 +488,24 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_observe": ToolDefinition(
         description=(
             'Look at the running game: one compact snapshot of the current interaction. Read forward first. '
-            'dismiss: a line or pause the player clicks past; renforge_advance continues it. wait: a pause that '
-            'normally ends by itself (a hard pause with no delay does not); observe again. choose: the game waits for a decision; pick one of controls with '
-            'renforge_select_choice or renforge_click_element (by id). none: nothing known moves it on; check '
-            'omitted, keys, input_candidates, and the screenshot. dialogue is the current line (who, what). controls '
-            'are the gameplay buttons, choices, inputs, bars, and drags, each with its id, text, action, operations '
-            '(click, text, value, drop), and source (file:line). chrome is the game\'s interface (quick menu, and '
+            'dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause '
+            'that normally ends by itself; act with no id waits it out (a hard pause with no delay does not end by '
+            'itself). choose: the game waits for a decision; act on one '
+            'of controls (or a key from keys). none: nothing known moves it on; check omitted, keys, '
+            'input_candidates, and the screenshot. dialogue is the current line (who, what). controls are the '
+            'gameplay buttons, choices, inputs, bars, and drags, each with the id to pass to renforge_act, its '
+            'text, action, operations (click, text, value, drop), and source (file:line). chrome is the game\'s interface (quick menu, and '
             'buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes '
             'controls only when nothing else moves the game on (a disclaimer\'s Continue). Buttons on screens kept '
             'up across lines (kept_up, such as a phone or codex HUD) stay controls, but never stop a line from being '
-            'continued. keys lists the screens\' own key bindings ("Press SPACE to go on") with the binding and '
-            'its action. readout is other text on screen. stable=false (with unstable_reason transition, pause, or '
+            'continued. keys lists the screens\' own key bindings ("Press SPACE to go on") with the binding, its '
+            'action, and the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason transition, pause, or '
             'not_ready) means the screen is still changing: observe again before acting on a control. label is the '
             'label holding the running statement. seen=true means this line, menu, or hub already finished once '
             'since launch, so the playthrough is going in circles. lifecycle.phase is playing, main_menu, ended, or '
             'unknown; ended needs a confirmed root script return, so a main menu alone is not an ending. game_error '
-            'is set while Ren\'Py\'s exception screen is up. Pass interaction, session_id, and observation_id to '
-            'renforge_select_choice to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large '
+            'is set while Ren\'Py\'s exception screen is up. Pass observation_id to renforge_act (or interaction, '
+            'session_id, and observation_id to renforge_select_choice) to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large '
             '(frame_hash is its SHA-256; frame describes the capture, and renforge_click_at accepts it as '
             'expected_frame_id). Fields that are empty or at their default are left out; renforge_list_ui_elements '
             'gives every control\'s full record. Text tags are removed from dialogue and readout. input_candidates '
@@ -522,6 +523,53 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "screenshot": "Attach the current PNG when true. The snapshot is still returned when false.",
         },
         parameter_schemas={"screenshot": {"type": "boolean"}},
+    ),
+    "renforge_act": ToolDefinition(
+        description=(
+            "The one play step: act on a control, a key, or nothing, then continue to the next decision. "
+            "Pass observation_id from the renforge_observe (or previous renforge_act) snapshot you decided on; "
+            "acting on a control in a changed game refuses with error=stale and returns the current observation, "
+            "while continuing (no id) proceeds from the current state. id is a control or chrome id "
+            "from that snapshot (an id it does not list is refused with error=missing and the current observation), "
+            "or key/<name> for a physical key (a-z, up, down, left, right, escape, return, space, tab; the "
+            "observation's keys say which ones a screen binds). "
+            "value is the control's input: text for an input field (submitted with Enter), a number for a bar, "
+            "{x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or "
+            "true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from "
+            "the observed state: narration and pauses are skipped, and a line that only has optional buttons "
+            "beside it is clicked past as a reader would. After the input the game progresses with bounded "
+            "native skip (preferences restored) until a choice, input, custom screen, ending, a line already "
+            "passed in this call (stop=loop), or the time budget; it never selects a control on its own. "
+            "Buttons on screens kept up across lines (a phone or codex HUD) do not stop a clickable line. Returns ok, action_outcome (succeeded, refused, "
+            "unknown, or none), the next compact observation, observation_status, and progress (stop, steps, "
+            "crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue "
+            "(a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; "
+            "main_menu is a menu without ending evidence; error means the game raised an exception "
+            "(observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own progression check failed (the top-level ok is the action). Never repeat a successful or uncertain action only "
+            "because the follow-up observation failed. Without a running game the reply is ok=false with code "
+            "NO_RUNNING_GAME, or GAME_STARTING while it starts."
+        ),
+        annotations=_ann(
+            readOnlyHint=False,
+            idempotentHint=False,
+            destructiveHint=True,
+            openWorldHint=True,
+        ),
+        parameters={
+            "project_path": "Project root of the running live session.",
+            "observation_id": "observation_id of the snapshot this action was chosen from.",
+            "id": (
+                "Control id from that snapshot (from controls or chrome; a chrome id can open menus, save, load, or "
+                "quit like the game's own buttons), or key/<name>. Omit to just continue."
+            ),
+            "value": "Input for the control: text, a number, {x, y}, a drop target id, or true/false for a key.",
+            "screenshot": "Attach a size-bounded PNG of the resulting observation (default true).",
+            "timeout": "Budget in seconds for the action and progression, from 0.1 to 120 (default 30).",
+        },
+        parameter_schemas={
+            "screenshot": {"type": "boolean"},
+            "timeout": {"minimum": 0.1, "maximum": 120},
+        },
     ),
     "renforge_control": ToolDefinition(
         description=(

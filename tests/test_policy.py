@@ -306,3 +306,10 @@ def test_observe_only_observes() -> None:
         RISK_OBSERVATIONAL,
     )
 
+
+def test_classify_act_as_mutating() -> None:
+    """act can run any control, chrome included, so it is mutating, unlike observe."""
+    assert classify(
+        "renforge_act",
+        {"project_path": "/tmp/game", "observation_id": "o", "id": "choice/item/0"},
+    ) == ("renforge_act", RISK_MUTATING)
