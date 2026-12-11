@@ -2514,6 +2514,24 @@ def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge
     assert error is None and element is door, error
 
 
+def test_explain_resolves_an_observed_control_id_before_a_published_id(running_bridge, monkeypatch):
+    """explain takes observe's control id: a widget published as ``hub/door`` does not take ``hub/door``."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(types.SimpleNamespace(widget=None), door), (types.SimpleNamespace(widget=None), named)]
+    order = running_bridge.globs["_RENFORGE_EXPLAIN_ID_ORDER"]
+    _focus, element, error = resolve({"id": "hub/door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # A published id or widget name no control id matches still resolves.
+    _focus, element, error = resolve({"id": "door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # The explain handler uses that order.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_focusable_elements", lambda *a, **k: list(elements))
+    reply = running_bridge.client.explain(id="hub/door")
+    assert reply["control"]["id"] == "hub/door" and reply["control"]["widget_id"] == "door", reply
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
@@ -7114,3 +7132,70 @@ def test_overlay_input_is_chrome_and_the_line_is_still_dismissed(running_bridge)
     assert snapshot["controls"] == []
     assert len(snapshot["chrome"]) == 1
     assert snapshot["chrome"][0]["role"] == "input"
+
+
+def test_explain_writes_old_screen_parameters_as_source(running_bridge):
+    """Ren'Py 8.1: ParameterInfo has no readable str()."""
+    fmt = running_bridge.globs["_renforge_explain_parameters"]
+
+    class ParameterInfo:
+        def __init__(self):
+            self.parameters = [("items", None), ("title", '""')]
+            self.extrapos, self.extrakw = None, "properties"
+
+    assert fmt(ParameterInfo()) == '(items, title="", **properties)'
+    assert fmt(None) is None
+
+
+def test_explain_reads_state_as_data_without_running_game_code(running_bridge):
+    store = running_bridge.renpy.store
+
+    class Planner:
+        def __init__(self):
+            self.day_count, self.phase, self._secret = 3, "Morning", "hidden"
+
+        def is_late(self):
+            raise AssertionError("explain must not call game code")
+
+    Planner.viewed = False  # a class default the instance never set
+    Planner.week = property(lambda self: (_ for _ in ()).throw(AssertionError("no code may run")))
+    store.planner, store.trust_points, store.unlocked = Planner(), 12, {"garden"}
+    store.advance_clock = lambda: None
+    reply = running_bridge.client.explain(variables=["trust_points", "planner.day_count", "planner",
+                                                     "advance_clock", "missing", "1bad"])
+    got = reply["variables"]
+    assert got["trust_points"] == {"value": 12}
+    assert got["planner.day_count"] == {"value": 3}
+    assert got["planner"]["value"]["fields"] == {"day_count": 3, "phase": "Morning"}
+    assert "not data" in got["advance_clock"]["error"]
+    assert got["missing"] == {"error": "not defined"}
+    assert got["1bad"] == {"error": "not a variable name"}
+    more = running_bridge.client.explain(variables=["planner.viewed", "planner.week"])["variables"]
+    assert more["planner.viewed"] == {"value": False}
+    assert more["planner.week"] == {"error": "no field week"}
+    # A long dict lists its first entries and says so; any key reads by path.
+    store.visits = {"stop_%02d" % n: n for n in range(60)}
+    visits = running_bridge.client.explain(variables=["visits", "visits.stop_59"])["variables"]
+    assert visits["visits"]["size"] == 60 and visits["visits"]["truncated"] is True
+    assert len(visits["visits"]["value"]) < 60
+    assert visits["visits.stop_59"] == {"value": 59}
+
+    names = running_bridge.globs["_renforge_condition_names"]
+    assert set(names("if planner.day_count > 7 and not planner.is_late() and trust_points >= 10")) == {
+        "planner.day_count", "trust_points"}
+    assert names("persistent.hints_on and _pick_log") == ["persistent.hints_on", "_pick_log"]
+    values = running_bridge.globs["_renforge_explain_condition_values"](
+        {"conditions": ["if trust_points >= 10", "if event_ready('chat', 'plaza')"]})
+    assert values == {"trust_points": 12}
+    # A loop variable is the loop's own; an enum reads as its member.
+    import enum
+
+    class Day(enum.Enum):
+        MONDAY = 1
+
+    store.member, store.day = Planner(), Day.MONDAY
+    # member.day_count is readable, so only the binding keeps it out.
+    loop = running_bridge.globs["_renforge_explain_condition_values"]({
+        "_bound": ["member"],
+        "_conditions": ["member.day_count == 3", "day == Day.MONDAY"]})
+    assert loop == {"day": "Day.MONDAY"}

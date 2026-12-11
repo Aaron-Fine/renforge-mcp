@@ -253,6 +253,44 @@ class BridgeClient:
             return result
         return reply
 
+    def explain(
+        self,
+        *,
+        label: str | None = None,
+        screen: str | None = None,
+        id: str | None = None,
+        source: str | None = None,
+        query: str | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        variables: list[str] | None = None,
+    ) -> dict:
+        """Explain game content from the loaded syntax trees, without evaluating its code.
+
+        With no selector this indexes labels and screens, filtered by ``query``.
+        ``label`` and ``screen`` name one definition; ``id`` names a control
+        from observe; ``source`` is a ``file:line`` from observe.
+        """
+        payload: dict[str, Any] = {}
+        if label is not None:
+            payload["label"] = label
+        if screen is not None:
+            payload["screen"] = screen
+        if id is not None:
+            payload["id"] = id
+        if source is not None:
+            payload["source"] = source
+        if query is not None:
+            payload["query"] = query
+        if search is not None:
+            payload["search"] = search
+        if limit is not None:
+            payload["limit"] = limit
+        if variables is not None:
+            # An explicit empty list is sent so the bridge can refuse it.
+            payload["variables"] = list(variables)
+        return self._normalize_error_reply(self.request("explain", payload))
+
     def eval_expr(self, expr: str) -> Any:
         return self._checked("eval", {"expr": expr})["value"]
 

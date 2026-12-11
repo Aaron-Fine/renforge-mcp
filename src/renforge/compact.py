@@ -2,7 +2,8 @@
 
 ``renforge_observe`` always returns this form, and so does an observation a
 refused click or choice carries; ``renforge_list_ui_elements`` gives a
-control's full record. It keeps every fact an agent acts on and drops fields
+control's full record, and ``renforge_explain(id=...)`` adds the code behind
+a control. It keeps every fact an agent acts on and drops fields
 that only restate defaults (``null``, ``false``, empty lists), per-occurrence
 render paths, and data repeated elsewhere. Chrome (the game's menu and
 quick-menu buttons) is reduced to ids and labels.

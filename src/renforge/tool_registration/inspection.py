@@ -11,6 +11,7 @@ from ..bridge.client import BridgeNotRunningError
 TOOL_NAMES = (
     "renforge_diff_screenshots",
     "renforge_scene_tree",
+    "renforge_explain",
     "renforge_measure",
     "renforge_screenshot",
     "renforge_capture_screenshot",
@@ -141,6 +142,65 @@ def build_wrappers(context):
                 "max_items": max_items,
                 "max_output_depth": max_output_depth,
                 "max_output_bytes": max_output_bytes,
+            },
+        )
+
+
+    def renforge_explain(
+        project_path: str,
+        label: str = "",
+        screen: str = "",
+        id: str = "",
+        limit: int = 200,
+        source: str = "",
+        query: str = "",
+        search: str = "",
+        variables: list[str] | None = None,
+    ) -> dict:
+        """Explain where game content is defined and what it does, without evaluating its code.
+
+        Reads the running game's loaded syntax trees, so it also works for
+        games that ship only ``.rpa``/``.rpyc``. With no selector it indexes
+        labels and screens, filtered by ``query``. ``label`` lists a label's
+        statements, ``screen`` its displayable tree, and ``id`` (a control id
+        from ``renforge_observe``) or ``source`` (a ``file:line`` from observe or
+        an input candidate) the statement there with its enclosing conditions;
+        ``id`` finds the control as observe does, which asks each button's
+        action whether it is selected or sensitive.
+        ``search`` finds case-insensitive text in every loaded statement
+        (dialogue, Python source, conditions, menu choices, jump targets).
+        ``variables`` reads named store variables or dotted fields as data
+        (the one selector that returns game state rather than code); nothing
+        is called or evaluated. ``limit`` (1-2000) bounds the statements,
+        nodes, or index entries returned.
+        """
+        return _log_tool_call(
+            name="renforge_explain",
+            params={
+                "project_path": project_path,
+                "label": label,
+                "screen": screen,
+                "id": id,
+                "limit": limit,
+                "source": source,
+                "query": query,
+                "search": search,
+                "variables": variables,
+            },
+            project_root=project_path,
+            fn=live.explain,
+            args=(project_path,),
+            kwargs={
+                "label": label or None,
+                "screen": screen or None,
+                "id": id or None,
+                "source": source or None,
+                "query": query or None,
+                "search": search or None,
+                "limit": limit,
+                # An explicit [] reaches the bridge, which refuses it;
+                # only an omitted list means "not given".
+                "variables": variables,
             },
         )
 

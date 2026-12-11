@@ -36,7 +36,7 @@ def test_tool_definitions_cover_all_registered_tools_and_parameters() -> None:
 
     expected = set(TOOL_DEFINITIONS)
     assert set(registered) == expected
-    assert len(registered) == 57
+    assert len(registered) == 58
 
     for name, definition in TOOL_DEFINITIONS.items():
         tool = registered[name]
@@ -654,3 +654,18 @@ def test_validate_tool_documents_the_clean_shadow_contract() -> None:
     assert "game-relative" in definition.parameters["staged"].lower()
     assert "shadow_path" in definition.parameters["keep_shadow"]
     assert definition.parameter_schemas["timeout"] == {"minimum": 0, "maximum": 600}
+
+
+def test_explain_variables_schema_accepts_null_an_array_or_nothing() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+
+    tools = asyncio.run(create_app().list_tools())
+    schema = next(tool.parameters for tool in tools if tool.name == "renforge_explain")
+    validator = Draft202012Validator(schema)
+
+    assert validator.is_valid({"project_path": "/tmp/game"})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": ["day"]})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": None})
+    assert not validator.is_valid({"project_path": "/tmp/game", "variables": [1]})

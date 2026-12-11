@@ -45,6 +45,28 @@ versioning.
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session or of another
   capture size is refused.
+- `renforge_explain` (read-only) says where game content is defined and what
+  it does, from the running game's loaded syntax trees, without evaluating
+  their code (`id` finds the control as `renforge_observe` does, asking each
+  button's action whether it is selected or sensitive), so it works for
+  games that ship only `.rpa`/`.rpyc`. With no selector it indexes labels
+  and screens (`query` filters by name); `label`, `screen`, `id` (a control
+  from `renforge_observe`), `source` (`file:line`) and `search` explain one
+  item, with the enclosing `if`/`for`/`use` conditions and, for menus, `if`
+  and `while`, what each branch does. When several `use` paths lead to an
+  `id` control, `paths` lists each and `conditions` keeps only their shared
+  leading conditions (`paths_truncated` when some were left out, and then no
+  condition is claimed). Results carry `values`, the current values of the
+  variables their conditions read (left out when none could be read);
+  `variables=[...]` reads up to 100 store variables or dotted fields as data
+  (passed alone, and never through a module or a `_`-private field). Values
+  are read without running game code (no function, method, property or
+  `__getattr__` of the game's own classes), are bounded (40 entries per
+  container, 3 levels, 200 characters per string or dict key, 400 values, an
+  int wider than 1024 bits as a marker, 16 MiB of encoded values per reply;
+  `truncated` and `cut` say what was left out) and cycle-safe, and a name
+  that cannot be read is an error entry of its own. Output is bounded by
+  `limit` (1-2000, default 200).
 
 ### Changed
 

@@ -472,6 +472,68 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "name": "Screen name to inspect in the live bridge state.",
         },
     ),
+    "renforge_explain": ToolDefinition(
+        description=(
+            "Explain where game content is defined and what it does, read from the running game's loaded syntax "
+            "trees without evaluating their code; only `id` runs game code, because it finds the control as "
+            "renforge_observe does, which asks each button's action whether it is selected or sensitive, as Ren'Py "
+            "itself does on every interaction. Works for games that ship only .rpa/.rpyc files. With no selector "
+            "it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, "
+            "plus file counts showing how many sources exist on disk. `label` returns the statements of a label, "
+            "flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. "
+            "`id` (a control id from renforge_observe) or `source` (a file:line from a control or input candidate) "
+            "returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it; "
+            "when several `use` paths lead to an `id` control, `conditions` keeps only their shared leading "
+            "conditions and `paths` lists each (`paths_truncated` when some were left out). "
+            "`search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, "
+            "jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. "
+            "Results for a label, screen, id, or source also carry `values` when any could be read: the current "
+            "values of the plain variables their conditions read (`values_truncated` names those cut short). "
+            "`variables` reads named "
+            "store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen "
+            "can be checked against the state of the playthrough. Values are read without running game code: "
+            "attributes come from the instance and class namespaces, so no function, method, property or "
+            "`__getattr__` of the game runs; a list, dict or set class the game defines shows its `type` and the "
+            "`entries` its base type holds; the variable's own game object comes back as its simple public instance "
+            "fields, and objects inside it as `<type>`; a dict key other than a plain string, number, bool or None "
+            "shows as `<type>`. Each value lists at most 40 entries per "
+            "container, 3 levels deep, 200 characters per string or dict key, and 400 values in all (an int wider "
+            "than 1024 bits shows as `<int: N bits>`); a long top-level "
+            "container adds `size`, and `truncated` with `cut` names what was cut short (a string key that is a "
+            "plain name can be read by path: `flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
+        ),
+        annotations=_ann(
+            readOnlyHint=True,
+            idempotentHint=True,
+            destructiveHint=False,
+            openWorldHint=False,
+        ),
+        parameters={
+            "project_path": "Project root with active game session.",
+            "label": "Label name to explain. Pass at most one of label, screen, id, source, or search.",
+            "screen": "Screen name to explain. Pass at most one of label, screen, id, source, or search.",
+            "id": "Control id from renforge_observe to trace back to its screen-language statement.",
+            "source": "A `file:line` reported as `source` by renforge_observe controls or input candidates.",
+            "query": "Index only: case-insensitive substring to filter label and screen names.",
+            "search": "Case-insensitive text to find in all loaded statements, including Python source.",
+            "variables": (
+                "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. "
+                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read, "
+                "and reading stops once the values reach 16 MiB encoded; names left out make the reply "
+                "`truncated: true`."
+            ),
+            "limit": "Maximum statements, nodes, or index entries to return (1-2000, default 200).",
+        },
+        parameter_schemas={
+            "label": {"type": "string"},
+            "screen": {"type": "string"},
+            "id": {"type": "string"},
+            "source": {"type": "string"},
+            "query": {"type": "string"},
+            "search": {"type": "string"},
+            "limit": _limits(1, 2000),
+        },
+    ),
     "renforge_advance": ToolDefinition(
         description=(
             "Advance one dialogue event from the currently active queue. Prefer `renforge_control(action=\"advance\")` "
@@ -507,7 +569,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             'renforge_select_choice to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large '
             '(frame_hash is its SHA-256; frame describes the capture, and renforge_click_at accepts it as '
             'expected_frame_id). Fields that are empty or at their default are left out; renforge_list_ui_elements '
-            'gives every control\'s full record. Text tags are removed from dialogue and readout. input_candidates '
+            'gives every control\'s full record; renforge_explain(id=...) adds the code behind a control. Text tags are removed from dialogue and readout. input_candidates '
             'are custom displayables that handle input themselves; their action is unknown. Without a running game '
             'the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.'
         ),
