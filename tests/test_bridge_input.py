@@ -553,6 +553,31 @@ def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, 
     assert tree["limits"]["max_nodes"] > 2
 
 
+@pytest.mark.parametrize("as_menu", [False, True], ids=["buttons", "menu_items"])
+def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, monkeypatch, as_menu):
+    """A focused Button the cap left out is not listed again as an unfocused Button or a menu entry."""
+    renpy = running_bridge.renpy
+
+    class Button:
+        def __init__(self, clicked):
+            self.clicked = clicked
+
+    monkeypatch.setattr(renpy.display.behavior, "Button", Button, raising=False)
+    buttons = [Button(lambda: None) for _index in range(3)]
+    _custom_widget_scene(running_bridge, buttons)
+    if as_menu:
+        screen = renpy.display.render.screen_render.render_of[0]
+        # The menu lists the last button first, so its entry is inside the cap.
+        screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=button.clicked)
+                                  for index, button in enumerate(reversed(buttons))]}
+    renpy.display.focus.focus_list[:] = [_FakeFocus(None, 100 * index, 100, 60, 40, widget=button)
+                                        for index, button in enumerate(buttons)]
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
+
+
 class IgnoreLayers(Exception):
     """Named like Ren'Py's: a modal render grabbed the point."""
 
