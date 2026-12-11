@@ -683,9 +683,12 @@ elif snapshot["forward"] == "dismiss":
 ## Explain
 
 `renforge_explain` says where game content is defined and what it does. It
-reads the running game's loaded syntax trees and never evaluates anything, so
-it is safe to call on a live game and works for games that ship only
-`.rpa`/`.rpyc` files. Pass at most one selector:
+reads the running game's loaded syntax trees without evaluating their code,
+so it is safe to call on a live game and works for games that ship only
+`.rpa`/`.rpyc` files. The one place game code runs is `id`: it finds the
+control the way `renforge_observe` does, which asks each button's action
+whether it is selected or sensitive (`get_selected()`, `get_sensitive()`), as
+Ren'Py itself does on every interaction. Pass at most one selector:
 
 - none: an index of labels and screens with `file:line` (a screen also lists
   its `parameters` and the layers it is `shown_on`), filtered by a
@@ -710,7 +713,9 @@ it is safe to call on a live game and works for games that ship only
   `values` reads the conditions of all of them. A control built in Python
   has `statement: null` and a `reason`;
 - `source`: a `file:line`, such as a control's or input candidate's `source`.
-  A screen-language statement is answered as for `id`; a script statement
+  A screen-language statement is answered as for `id`, except that no host
+  screen is known: each screen's own tree is searched, so the conditions do
+  not include a host's or the `use` that leads there; a script statement
   comes back under `script` with its full text, and a menu, `if` or `while`
   also lists what each branch does;
 - `search`: case-insensitive text in every loaded statement (dialogue, Python
@@ -831,7 +836,7 @@ never steps into a module or a private (`_`) field after its first name, so
 | --- | --- |
 | `renforge_eval` | Evaluate a Python expression in `store`. Use for diagnosis and development only. Open-world: requires `authorize=true` when `RENFORGE_POLICY=enforce`. |
 | `renforge_inspect_screen` | Inspect whether a screen is active and, when shown, return its layer, JSON-safe scope, and passed arguments. |
-| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read, when any could be read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
+| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating their code (`id` asks buttons' actions whether they are selected or sensitive, as observe and Ren'Py do). Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read, when any could be read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
 | `renforge_get_var` | Read a store variable. |
 | `renforge_set_var` | Write a store variable. |
 | `renforge_poll_events` | Read label, dialogue, exception, and business events (`quick_save.completed`, `skip.stopped`, …) from a cursor. Events may carry `correlation_id` and `timestamp`. |

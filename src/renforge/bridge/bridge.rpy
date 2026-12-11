@@ -7748,7 +7748,11 @@ init python:
         return True
 
     def _renforge_h_explain(payload):
-        """Explain game content from the loaded syntax trees, never evaluating it.
+        """Explain game content from the loaded syntax trees, never evaluating its code.
+
+        The one exception is ``id``: the control is found through the observe
+        inventory, which calls each button action's ``get_selected()`` and
+        ``get_sensitive()``, as Ren'Py does on every interaction.
 
         Payload: ``variables`` (a list of store names or dotted fields, read
         as data; pass it alone) or one selector handled by

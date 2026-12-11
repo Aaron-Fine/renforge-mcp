@@ -475,7 +475,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_explain": ToolDefinition(
         description=(
             "Explain where game content is defined and what it does, read from the running game's loaded syntax "
-            "trees without evaluating anything. Works for games that ship only .rpa/.rpyc files. With no selector "
+            "trees without evaluating their code; only `id` runs game code, because it finds the control as "
+            "renforge_observe does, which asks each button's action whether it is selected or sensitive, as Ren'Py "
+            "itself does on every interaction. Works for games that ship only .rpa/.rpyc files. With no selector "
             "it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, "
             "plus file counts showing how many sources exist on disk. `label` returns the statements of a label, "
             "flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. "
