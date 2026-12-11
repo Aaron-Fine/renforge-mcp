@@ -58,20 +58,25 @@ def _menu_listing(client) -> tuple[list[dict], str | None]:
     return choices, observation_id if isinstance(observation_id, str) and observation_id else None
 
 
-def _select_listed(client, choice: dict, observation_id: str | None) -> Any:
-    """Select *choice* from a menu listing.
+def _select_listed(client, choice: dict, choices: list[dict], observation_id: str | None) -> Any:
+    """Select *choice* from the menu listing *choices*.
 
-    The listed index keeps two entries with one caption apart, and the
-    caption goes with it. The listing's ``observation_id`` makes the bridge
-    refuse the selection as stale when the frame changed since (a HUD control
-    that went away shifts every later index), rather than select whatever
-    now holds that index.
+    The caption goes with the listed index. A caption no other entry shares
+    finds its entry by itself, even after a control that went away shifted
+    the indexes, so it needs no frame guard; many menus (a timed choice's
+    repeating timer, a looping button animation) change their frame on every
+    read and would always be refused as stale. Only when the caption repeats
+    does the index pick, and then the listing's ``observation_id`` goes too,
+    so the bridge refuses an index from a changed frame instead of selecting
+    whatever now holds it.
     """
     request: dict[str, Any] = {"text": choice["text"]}
     index = choice.get("index")
     if isinstance(index, int) and not isinstance(index, bool):
         request["index"] = index
-    if observation_id is not None:
+    caption = str(choice["text"]).casefold()
+    repeated = sum(1 for item in choices if str(item.get("text")).casefold() == caption) > 1
+    if repeated and observation_id is not None:
         request["observation_id"] = observation_id
     return client.select_choice(**request)
 
@@ -198,9 +203,10 @@ def autopilot(
                     idx = min(idx, len(choices) - 1)
                     # A refused choice (covered, disabled) leaves the menu up,
                     # so the run cannot go further down this branch. A stale
-                    # or unstable frame is listed again; a menu that is no
-                    # longer the one listed is not this replay's branch point.
-                    reply = _select_listed(session.client, choices[idx], observation_id)
+                    # or unstable frame (only a repeated caption is guarded)
+                    # is listed again; a menu that is no longer the one listed
+                    # is not this replay's branch point.
+                    reply = _select_listed(session.client, choices[idx], choices, observation_id)
                     attempts = 1
                     while (isinstance(reply, dict) and reply.get("error") in ("stale", "unstable")
                            and attempts < _SELECT_ATTEMPTS):
@@ -209,7 +215,7 @@ def autopilot(
                         if [item["text"] for item in fresh] != [item["text"] for item in choices]:
                             break
                         choices = fresh
-                        reply = _select_listed(session.client, choices[idx], observation_id)
+                        reply = _select_listed(session.client, choices[idx], choices, observation_id)
                         attempts += 1
                     if isinstance(reply, dict) and reply.get("ok") is False:
                         choice_errors.append({"choice": choices[idx]["text"], "error": reply.get("error")})

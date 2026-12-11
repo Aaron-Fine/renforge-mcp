@@ -234,11 +234,12 @@ def _scripted_session(monkeypatch, client):
     return autopilot_module
 
 
-def test_a_choice_carries_the_listing_frame_and_a_stale_one_is_listed_again(tmp_path, monkeypatch) -> None:
+def test_a_repeated_caption_carries_the_listing_frame_and_a_stale_one_is_listed_again(tmp_path, monkeypatch) -> None:
     """A HUD control that goes away between listing and selection shifts the listed indexes.
 
-    The selection carries the listing's observation_id, so the bridge refuses
-    the old index as stale; autopilot lists again and selects by the new one.
+    With a repeated caption the index picks, so the selection carries the
+    listing's observation_id; the bridge refuses the old index as stale and
+    autopilot lists again and selects by the new one.
     """
     import shutil
 
@@ -263,9 +264,9 @@ def test_a_choice_carries_the_listing_frame_and_a_stale_one_is_listed_again(tmp_
             self.listings += 1
             if self.listings <= 2:
                 # Listed while a HUD control (index 0) is still up.
-                return {"choices": [{"index": 1, "text": "Left"}, {"index": 2, "text": "Right"}],
+                return {"choices": [{"index": 1, "text": "Repeat"}, {"index": 2, "text": "repeat"}],
                         "observation_id": "with-hud"}
-            return {"choices": [{"index": 0, "text": "Left"}, {"index": 1, "text": "Right"}],
+            return {"choices": [{"index": 0, "text": "Repeat"}, {"index": 1, "text": "repeat"}],
                     "observation_id": "without-hud"}
 
         def select_choice(self, text=None, index=None, *, observation_id=None, **_kwargs):
@@ -283,10 +284,10 @@ def test_a_choice_carries_the_listing_frame_and_a_stale_one_is_listed_again(tmp_
 
     assert report["choice_errors"] == []
     assert report["choices_explored"] == 1
-    assert sent == [("Left", 1, "with-hud"), ("Left", 0, "without-hud")]
+    assert sent == [("Repeat", 1, "with-hud"), ("Repeat", 0, "without-hud")]
 
 
-def test_a_choice_that_stays_stale_ends_the_run_unexplored(tmp_path, monkeypatch) -> None:
+def test_a_repeated_caption_that_stays_stale_ends_the_run_unexplored(tmp_path, monkeypatch) -> None:
     from renforge.project import RenpyProject
 
     monkeypatch.setenv("RENFORGE_STATE_DIR", str(tmp_path / "state"))
@@ -297,7 +298,8 @@ def test_a_choice_that_stays_stale_ends_the_run_unexplored(tmp_path, monkeypatch
             return {"events": [], "cursor": since}
 
         def list_menu_choices_info(self):
-            return {"choices": [{"index": 0, "text": "Left"}], "observation_id": "frame-%d" % len(sent)}
+            return {"choices": [{"index": 0, "text": "Left"}, {"index": 1, "text": "Left"}],
+                    "observation_id": "frame-%d" % len(sent)}
 
         def select_choice(self, **kwargs):
             sent.append(kwargs)
@@ -311,7 +313,7 @@ def test_a_choice_that_stays_stale_ends_the_run_unexplored(tmp_path, monkeypatch
 
     assert report["choices_explored"] == 0
     assert report["choice_errors"] == [{"choice": "Left", "error": "stale"}]
-    assert 1 < len(sent) <= 3
+    assert len(sent) == 3  # _SELECT_ATTEMPTS in all
     assert all(item.get("observation_id") for item in sent)
 
 
@@ -322,8 +324,8 @@ def test_a_menu_that_changes_while_stale_ends_the_run(tmp_path, monkeypatch) -> 
     monkeypatch.setenv("RENFORGE_STATE_DIR", str(tmp_path / "state"))
     sent = []
     menus = iter([
-        [{"index": 0, "text": "Left"}, {"index": 1, "text": "Right"}],
-        [{"index": 0, "text": "Left"}, {"index": 1, "text": "Right"}],
+        [{"index": 0, "text": "Left"}, {"index": 1, "text": "Left"}],
+        [{"index": 0, "text": "Left"}, {"index": 1, "text": "Left"}],
         [{"index": 0, "text": "Up"}, {"index": 1, "text": "Down"}],
     ])
 
@@ -347,3 +349,52 @@ def test_a_menu_that_changes_while_stale_ends_the_run(tmp_path, monkeypatch) -> 
     assert len(sent) == 1
     assert report["choices_explored"] == 0
     assert report["choice_errors"] == [{"choice": "Left", "error": "stale"}]
+
+
+def test_a_unique_caption_is_selected_on_a_frame_that_changes_every_read(tmp_path, monkeypatch) -> None:
+    """A timed choice's repeating timer (or a looping animation) changes the frame on every read.
+
+    A caption no other entry shares finds its entry by itself, so no frame
+    guard goes with it and the menu is explored at the first attempt.
+    """
+    import shutil
+
+    from renforge.project import RenpyProject
+
+    monkeypatch.setenv("RENFORGE_STATE_DIR", str(tmp_path / "state"))
+    project_root = tmp_path / "demo"
+    shutil.copytree(_DEMO / "game", project_root / "game")
+    sent = []
+
+    class _TickingClient:
+        def __init__(self):
+            self.reads = 0
+            self.chosen = False
+
+        def poll_events(self, since=0):
+            return {"events": [], "cursor": since}
+
+        def list_menu_choices_info(self):
+            self.reads += 1
+            if self.chosen:
+                return {"choices": [], "observation_id": "tick-%d" % self.reads}
+            return {"choices": [{"index": 0, "text": "Left"}, {"index": 1, "text": "Right"}],
+                    "observation_id": "tick-%d" % self.reads}
+
+        def select_choice(self, **kwargs):
+            sent.append(kwargs)
+            if "observation_id" in kwargs:
+                # The frame has ticked since it was listed: a guarded select is always stale.
+                return {"ok": False, "error": "stale"}
+            self.chosen = True
+            return {"ok": True}
+
+        def advance(self):
+            return {"ok": True}
+
+    autopilot_module = _scripted_session(monkeypatch, _TickingClient())
+    report = autopilot_module.autopilot(object(), RenpyProject(project_root), max_runs=1, max_steps=3, settle=0)
+
+    assert report["choice_errors"] == []
+    assert report["choices_explored"] == 1
+    assert sent == [{"text": "Left", "index": 0}]

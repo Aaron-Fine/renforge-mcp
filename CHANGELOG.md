@@ -526,13 +526,16 @@ versioning.
 
 ### Fixed
 
-- Autopilot binds a menu choice's listed index to the frame it was listed
-  from: the bridge's `list_menu_choices` reply carries that frame's
-  `observation_id`, and autopilot sends it with the caption and index, so a
-  control that went away in between (shifting every later index) makes the
-  bridge refuse the choice as stale instead of selecting another branch.
-  Autopilot lists the menu again and retries, up to three attempts, and ends
-  the run with the error in `choice_errors` when the menu itself changed.
+- Autopilot selects a menu choice by caption and listed index. A caption no
+  other entry shares finds its entry even when a control that went away
+  shifted the indexes. For a repeated caption, where the index picks, it
+  also sends the `observation_id` of the frame the menu was listed from (now
+  in the bridge's `list_menu_choices` reply), so the bridge refuses an index
+  from a changed frame as stale instead of selecting another branch;
+  autopilot then lists the menu again and retries, up to three attempts, and
+  ends the run with the error in `choice_errors` when the menu itself
+  changed. Menus whose frame changes on every read (a timed choice's timer)
+  are still explored when their captions are unique.
 - `renforge_act`'s progression: when the final screenshot
   request loses the bridge (or the game exits) after the frames settled,
   progression fails (`stop="transport_error"`, or `exited`/`crash`) and the
