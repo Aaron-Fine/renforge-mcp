@@ -175,10 +175,14 @@ def test_a_long_container_is_not_copied_in_full_to_list_its_first_entries(runnin
 
     running_bridge.renpy.store.log = Log(range(5000))
 
-    got = running_bridge.client.explain(variables=["log"])["variables"]["log"]
+    running_bridge.renpy.store.plain = list(range(5000))
 
-    assert got["value"] == list(range(40)) and got["size"] == 5000 and got["truncated"] is True
-    assert len(taken) <= 41
+    got = running_bridge.client.explain(variables=["log", "plain"])["variables"]
+
+    # A game's own list class shows its type; its entries are read through list itself.
+    assert got["log"] == {"value": {"type": "Log", "entries": list(range(40))}, "size": 5000, "truncated": True}
+    assert taken == []
+    assert got["plain"] == {"value": list(range(40)), "size": 5000, "truncated": True}
 
 
 # --- search ----------------------------------------------------------------
@@ -239,3 +243,209 @@ def test_a_variable_path_does_not_walk_through_a_module_or_a_private_field(runni
     # Public fields and dict keys of store objects are still read.
     assert got["box.shown"] == {"value": 1}
     assert got["box.table._key"] == {"value": 2}
+
+
+# --- every read is bounded and cycle-safe -----------------------------------
+
+
+def test_a_large_list_nested_deep_is_cut_and_says_where(running_bridge):
+    store = running_bridge.renpy.store
+    store.deep = {"a": {"b": {"c": list(range(100000))}}}
+    store.wide = {"a": [list(range(100))], "text": "w" * 5000}
+
+    got = running_bridge.client.explain(variables=["deep", "wide", "score"])["variables"]
+
+    assert got["deep"]["value"] == {"a": {"b": {"c": "<list: 100000 entries>"}}}
+    assert got["deep"]["truncated"] is True and got["deep"]["cut"] == ["deep.a.b.c"]
+    assert got["wide"]["value"]["a"][0] == list(range(40))
+    assert len(got["wide"]["value"]["text"]) == 200 and got["wide"]["value"]["text"].endswith("...")
+    assert set(got["wide"]["cut"]) == {"wide.a[0]", "wide.text"}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_value_has_a_bounded_number_of_entries_in_all(running_bridge):
+    running_bridge.renpy.store.grid = [[list(range(40)) for _ in range(40)] for _ in range(40)]
+
+    got = running_bridge.client.explain(variables=["grid"])["variables"]["grid"]
+
+    flat = [cell for row in got["value"] for column in row for cell in (column if isinstance(column, list) else [column])]
+    assert "<...>" in flat and len(flat) < 1000
+    assert got["truncated"] is True
+
+
+def test_a_dict_that_contains_itself_is_read_without_failing_the_reply(running_bridge):
+    loop = {}
+    loop["self"] = {"x": loop}
+    running_bridge.renpy.store.cyc = {"a": loop}
+
+    got = running_bridge.client.explain(variables=["cyc", "score"])["variables"]
+
+    assert got["cyc"] == {"value": {"a": {"self": {"x": "<cycle>"}}}}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_cycle_through_two_objects_is_read_without_failing_the_reply(running_bridge):
+    class Node:
+        def __init__(self):
+            self.links = []
+
+    first, second = Node(), Node()
+    first.links.append(second)
+    second.links.append(first)
+    store = running_bridge.renpy.store
+    store.first, store.chain = first, {"first": first, "second": second}
+
+    got = running_bridge.client.explain(variables=["first", "first.links", "chain", "score"])["variables"]
+
+    assert got["first"] == {"value": {"type": "Node", "fields": {"links": ["<Node>"]}}}
+    assert got["first.links"] == {"value": ["<Node>"]}
+    assert got["chain"] == {"value": {"first": "<Node>", "second": "<Node>"}}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_label_condition_on_a_deep_value_reports_it_was_cut(running_bridge):
+    f = "game/a.rpy"
+    store = running_bridge.renpy.store
+    store.deep = {"a": {"b": {"c": list(range(100000))}}}
+    store.points = 5
+    check = _script_node("If", f, 2, entries=[("deep and points > 3", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    reply = running_bridge.client.explain(label="start")
+
+    assert reply["values"] == {"deep": {"a": {"b": {"c": "<list: 100000 entries>"}}}, "points": 5}
+    assert reply["values_truncated"] == ["deep"]
+
+
+# --- nothing the game defines runs --------------------------------------------
+
+
+def test_reading_an_object_never_runs_its_getattr_or_getattribute(running_bridge):
+    calls = []
+
+    class Lazy:
+        def __getattr__(self, name):
+            calls.append(("getattr", name))
+            raise KeyError(name)
+
+    class Spy:
+        def __init__(self):
+            self.shown = 1
+
+        def __getattribute__(self, name):
+            calls.append(("getattribute", name))
+            return object.__getattribute__(self, name)
+
+    class Holder:
+        default = Lazy()
+
+    store = running_bridge.renpy.store
+    store.holder, store.lazy, store.spy = Holder(), Lazy(), Spy()
+
+    got = running_bridge.client.explain(
+        variables=["holder.default", "lazy", "lazy.anything", "spy", "spy.shown", "score"])["variables"]
+
+    assert calls == []
+    assert got["holder.default"] == {"value": {"type": "Lazy", "fields": {}}}
+    assert got["lazy.anything"] == {"error": "no field anything"}
+    assert got["spy"] == {"value": {"type": "Spy", "fields": {"shown": 1}}}
+    assert got["spy.shown"] == {"value": 1}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_game_dict_class_is_read_without_its_own_methods(running_bridge):
+    calls = []
+
+    class Stats(dict):
+        def items(self):
+            calls.append("items")
+            return dict.items(self)
+
+        def __iter__(self):
+            calls.append("iter")
+            return dict.__iter__(self)
+
+        def __len__(self):
+            calls.append("len")
+            return dict.__len__(self)
+
+        def __contains__(self, key):
+            calls.append("contains")
+            return dict.__contains__(self, key)
+
+        def __getitem__(self, key):
+            calls.append("getitem")
+            return dict.__getitem__(self, key)
+
+    running_bridge.renpy.store.stats = Stats(hp=3, _mp=2)
+
+    got = running_bridge.client.explain(variables=["stats", "stats.hp", "stats._mp"])["variables"]
+
+    assert calls == []
+    assert got["stats"] == {"value": {"type": "Stats", "entries": {"hp": 3, "_mp": 2}}}
+    assert got["stats.hp"] == {"value": 3}
+    assert got["stats._mp"] == {"value": 2}
+
+
+def test_a_dict_key_the_game_defines_is_shown_by_its_type(running_bridge):
+    calls = []
+
+    class Key:
+        def __str__(self):
+            calls.append("str")
+            return "key"
+
+        def __repr__(self):
+            calls.append("repr")
+            return "Key()"
+
+    running_bridge.renpy.store.table = {Key(): 1, Key(): 2, "a": 3, 4: 5}
+
+    got = running_bridge.client.explain(variables=["table"])["variables"]["table"]
+
+    assert calls == []
+    assert got == {"value": {"<Key>": 1, "<Key> (2)": 2, "a": 3, "4": 5}}
+
+
+def test_a_path_step_never_compares_a_game_key_that_shares_a_hash(running_bridge):
+    calls = []
+
+    class Alias:
+        def __hash__(self):
+            return hash("hp")
+
+        def __eq__(self, other):
+            calls.append("eq")
+            return False
+
+    stats = {Alias(): 1}
+    stats["hp"] = 2  # building the dict compares the two keys once
+    calls.clear()
+    running_bridge.renpy.store.stats = stats
+
+    got = running_bridge.client.explain(variables=["stats.hp"])["variables"]
+
+    assert got == {"stats.hp": {"value": 2}}
+    assert calls == []
+
+
+def test_one_name_that_cannot_be_read_leaves_the_others_intact(running_bridge, monkeypatch):
+    read = running_bridge.globs["_renforge_explain_variable"]
+
+    def flaky(path):
+        if path.startswith("boom"):
+            raise KeyError(path)
+        return read(path)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_explain_variable", flaky)
+    store = running_bridge.renpy.store
+    store.points, store.boom = 5, 1
+    f = "game/a.rpy"
+    check = _script_node("If", f, 2, entries=[("boom and points > 3", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    got = running_bridge.client.explain(variables=["boom", "score"])
+
+    assert got["ok"] is True
+    assert got["variables"] == {"boom": {"error": "not readable (KeyError)"}, "score": {"value": 7}}
+    assert running_bridge.client.explain(label="start")["values"] == {"points": 5}

@@ -6591,6 +6591,17 @@ init python:
         return found
 
 
+    def _renforge_explain_index_parameters(params):
+        """A screen's parameters for the index, or None when there are none or
+        they cannot be written out, so one screen never fails the index."""
+        if not params:
+            return None
+        try:
+            return _renforge_explain_parameters(params)
+        except Exception:
+            return None
+
+
     def _renforge_explain_sort_key(item):
         """Index order: file, then line, then name."""
         return (item.get("file") or "", item.get("line") or 0, item.get("name") or "")
@@ -6633,7 +6644,7 @@ init python:
                 "variant": variant,
                 "file": where.get("file"),
                 "line": where.get("line"),
-                "parameters": _renforge_explain_parameters(params) if params else None,
+                "parameters": _renforge_explain_index_parameters(params),
                 "shown_on": shown_on,
             })
         screens.sort(key=_renforge_explain_sort_key)
@@ -7078,46 +7089,203 @@ init python:
 
 
     _RENFORGE_VARIABLE_RE = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
+    # Bounds on one value read: entries per container and fields per object,
+    # nesting depth, characters per string, values in all, paths named in cut.
     _RENFORGE_VALUE_FIELDS = 40
+    _RENFORGE_VALUE_DEPTH = 3
+    _RENFORGE_VALUE_TEXT = 200
+    _RENFORGE_VALUE_NODES = 400
+    _RENFORGE_VALUE_CUTS = 20
+    # The engine's own slots for a type's MRO, namespace and name: reading
+    # them runs no metaclass or game code.
+    _RENFORGE_TYPE_MRO = builtins.type.__dict__["__mro__"]
+    _RENFORGE_TYPE_DICT = builtins.type.__dict__["__dict__"]
+    _RENFORGE_TYPE_NAME = builtins.type.__dict__["__name__"]
+    # Exact scalar types whose value and text are the builtin's own.
+    _RENFORGE_PLAIN_SCALARS = (builtins.str, builtins.int, builtins.float, builtins.bool, type(None))
 
-    def _renforge_explain_value(value, depth=0):
-        """A store value as data: plain values as they are, a game object as its
-        simple public fields. Nothing is called, so no game code runs."""
+    def _renforge_explain_type_name(value):
+        """The name of ``value``'s type, read from the type's own slot."""
+        try:
+            name = _RENFORGE_TYPE_NAME.__get__(type(value))
+        except Exception:
+            return "object"
+        if type(name) is not builtins.str or not name:
+            return "object"
+        return name[:80]
+
+    def _renforge_explain_static(cls, name):
+        """``(True, entry)`` for the first class in ``cls``'s MRO whose namespace
+        holds ``name``, else ``(False, None)``. Nothing is looked up through
+        ``getattr``, so no ``__getattr__``, property or descriptor runs."""
+        for klass in _RENFORGE_TYPE_MRO.__get__(cls):
+            namespace = _RENFORGE_TYPE_DICT.__get__(klass)
+            if name in namespace:
+                return True, namespace[name]
+        return False, None
+
+    def _renforge_explain_fields(value):
+        """An object's instance ``__dict__``, read through the engine's own
+        ``__dict__`` slot; None when the class has none or replaces it."""
+        found, entry = _renforge_explain_static(type(value), "__dict__")
+        # Only the interpreter's own slot kinds; a class that replaces
+        # ``__dict__`` with a property or other descriptor is not read.
+        if not found or type(entry) not in (types.GetSetDescriptorType, types.MemberDescriptorType):
+            return None
+        fields = entry.__get__(value, type(value))
+        return fields if issubclass(type(fields), builtins.dict) else None
+
+    def _renforge_explain_engine_containers():
+        """Container types whose methods are engine code: the builtins and
+        Ren'Py's revertable ones (a name an older Ren'Py lacks is skipped)."""
+        kinds = [builtins.list, builtins.tuple, builtins.set, builtins.frozenset, builtins.dict]
+        revertable = getattr(renpy, "revertable", None)
+        for name in ("RevertableList", "RevertableDict", "RevertableDefaultDict", "RevertableSet"):
+            kind = getattr(revertable, name, None)
+            if isinstance(kind, builtins.type):
+                kinds.append(kind)
+        return builtins.frozenset(kinds)
+
+    def _renforge_explain_container(value):
+        """``(size, iterator)`` over a list, tuple, set, frozenset or dict
+        (items for a dict), read through the builtin base type's own methods
+        so a subclass's overrides never run; None for anything else."""
+        cls = type(value)
+        for base in (builtins.dict, builtins.list, builtins.tuple, builtins.set, builtins.frozenset):
+            if issubclass(cls, base):
+                if base is builtins.dict:
+                    return builtins.dict.__len__(value), builtins.iter(builtins.dict.items(value))
+                return base.__len__(value), base.__iter__(value)
+        return None
+
+    def _renforge_explain_entry(mapping, name):
+        """``(True, value)`` for the string key ``name`` of a dict, else ``(False, None)``.
+
+        The entries are scanned through the builtin dict's own iteration and
+        only exact string keys are compared, so a key object the game defines
+        is never hashed or compared (its ``__eq__`` would run on a hash
+        collision in a plain lookup)."""
+        for key, item in builtins.dict.items(mapping):
+            if type(key) is builtins.str and key == name:
+                return True, item
+        return False, None
+
+    def _renforge_explain_key(key):
+        """A dict key as text: a plain scalar as itself, anything else as ``<type>``."""
+        if type(key) in _RENFORGE_PLAIN_SCALARS:
+            return key if type(key) is builtins.str else builtins.repr(key)
+        return "<%s>" % _renforge_explain_type_name(key)
+
+    def _renforge_explain_cut(state, path):
+        """Record that the value at ``path`` was cut short."""
+        state["truncated"] = True
+        if len(state["cut"]) < _RENFORGE_VALUE_CUTS and path not in state["cut"]:
+            state["cut"].append(path)
+
+    def _renforge_explain_value(value, depth=0, state=None, path=""):
+        """A store value as bounded data, read without running game code.
+
+        Plain values come back as they are (strings cut to
+        ``_RENFORGE_VALUE_TEXT`` characters). A container lists its first
+        ``_RENFORGE_VALUE_FIELDS`` entries down to ``_RENFORGE_VALUE_DEPTH``
+        levels, read through the builtin base type, so a game's own container
+        class shows as ``{"type", "entries"}`` without its methods running.
+        The top-level game object lists its simple public fields from its
+        instance ``__dict__``; deeper objects show as ``<type>``. A cycle is
+        ``<cycle>``. ``state`` counts values against ``_RENFORGE_VALUE_NODES``
+        and records the paths it cut in ``cut``."""
         import enum as _enum
         import itertools as _itertools
-        if isinstance(value, _enum.Enum):
-            return "%s.%s" % (type(value).__name__, value.name)
-        if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
-            return value
-        if isinstance(value, (builtins.list, builtins.tuple, builtins.set, builtins.frozenset)):
-            # Only the first entries are listed, so only they are taken.
-            items = builtins.list(_itertools.islice(value, _RENFORGE_VALUE_FIELDS))
-            return [_renforge_explain_value(item, depth + 1) for item in items] if depth < 2 else _renforge_jsonable(items)
-        if isinstance(value, builtins.dict):
-            items = builtins.list(_itertools.islice(value.items(), _RENFORGE_VALUE_FIELDS))
-            return {str(k): (_renforge_explain_value(v, depth + 1) if depth < 2 else _renforge_jsonable(v)) for k, v in items}
-        fields = getattr(value, "__dict__", None)
-        if isinstance(fields, builtins.dict) and depth < 1:
-            simple = {}
-            for key, item in fields.items():
-                if not isinstance(key, builtins.str) or key.startswith("_") or callable(item):
+        if state is None:
+            state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
+        state["nodes"] += 1
+        if state["nodes"] > _RENFORGE_VALUE_NODES:
+            _renforge_explain_cut(state, path)
+            return "<...>"
+        cls = type(value)
+        if issubclass(cls, _enum.Enum):
+            fields = _renforge_explain_fields(value) or {}
+            member = builtins.dict.get(fields, "_name_")
+            return "%s.%s" % (_renforge_explain_type_name(value),
+                              member if type(member) is builtins.str else "?")
+        if cls in _RENFORGE_PLAIN_SCALARS or issubclass(cls, (builtins.str, builtins.int, builtins.float)):
+            if issubclass(cls, builtins.str):
+                text = builtins.str.__str__(value)
+                if len(text) > _RENFORGE_VALUE_TEXT:
+                    _renforge_explain_cut(state, path)
+                    text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+                return text
+            if cls is builtins.bool or value is None:
+                return value
+            if issubclass(cls, builtins.int):
+                return builtins.int.__index__(value)
+            return builtins.float.__float__(value)
+        container = _renforge_explain_container(value)
+        if container is not None:
+            size, iterator = container
+            is_dict = issubclass(cls, builtins.dict)
+            if id(value) in state["open"]:
+                return "<cycle>"
+            if depth >= _RENFORGE_VALUE_DEPTH:
+                _renforge_explain_cut(state, path)
+                return "<%s: %d entries>" % (_renforge_explain_type_name(value), size)
+            if size > _RENFORGE_VALUE_FIELDS:
+                _renforge_explain_cut(state, path)
+            state["open"].add(id(value))
+            try:
+                if is_dict:
+                    view = {}
+                    for key, item in _itertools.islice(iterator, _RENFORGE_VALUE_FIELDS):
+                        text = _renforge_explain_key(key)
+                        name, count = text, 1
+                        while name in view:
+                            count += 1
+                            name = "%s (%d)" % (text, count)
+                        view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, text))
+                else:
+                    view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
+                            for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_VALUE_FIELDS))]
+            finally:
+                state["open"].discard(id(value))
+            if cls in _renforge_explain_engine_containers():
+                return view
+            # A container class the game defines: its entries as the base type holds them.
+            return {"type": _renforge_explain_type_name(value), "entries": view}
+        if depth >= 1:
+            return "<%s>" % _renforge_explain_type_name(value)
+        fields = _renforge_explain_fields(value)
+        if fields is None:
+            return {"type": _renforge_explain_type_name(value), "fields": None,
+                    "unread": "no instance fields to read without running game code"}
+        simple = {}
+        state["open"].add(id(value))
+        try:
+            for key, item in builtins.dict.items(fields):
+                if type(key) is not builtins.str or key.startswith("_") or callable(item):
                     continue
                 if len(simple) >= _RENFORGE_VALUE_FIELDS:
+                    _renforge_explain_cut(state, path)
                     break
-                simple[key] = _renforge_explain_value(item, depth + 1)
-            return {"type": _renforge_type_label(value), "fields": simple}
-        return "<%s>" % _renforge_type_label(value)
+                simple[key] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, key))
+        finally:
+            state["open"].discard(id(value))
+        return {"type": _renforge_explain_type_name(value), "fields": simple}
 
     def _renforge_explain_variable(path):
-        """Read one store variable or dotted attribute path, never calling anything.
+        """Read one store variable or dotted attribute path, never running game code.
 
         The walk stays in game data: it never steps into a module (renpy is in
         the store, and renpy.os.environ is the environment the game inherited)
         or reads a private (``_``) attribute after the first name, matching
         the public fields _renforge_explain_value lists. Dict keys are data
-        and may start with ``_``."""
+        and may start with ``_``. Attributes are looked up statically, in the
+        instance ``__dict__`` and the class namespaces, so no ``__getattr__``,
+        property, descriptor or method of a game class runs; a dict is read
+        through the builtin dict's own methods. The value is bounded as
+        ``_renforge_explain_value`` describes: ``size`` and ``truncated`` mark
+        a long top-level container, and ``cut`` names deeper values cut short."""
         import re as _re
-        if not isinstance(path, builtins.str) or not _re.fullmatch(_RENFORGE_VARIABLE_RE, path.strip()):
+        if type(path) is not builtins.str or not _re.fullmatch(_RENFORGE_VARIABLE_RE, path.strip()):
             return {"error": "not a variable name"}
         parts = path.strip().split(".")
         store = vars(renpy.store)
@@ -7125,35 +7293,52 @@ init python:
             return {"error": "not defined"}
         value = store[parts[0]]
         for part in parts[1:]:
-            if isinstance(value, types.ModuleType):
-                return {"error": "not data (%s)" % _renforge_type_label(value)}
-            fields = getattr(value, "__dict__", None)
-            if isinstance(value, builtins.dict) and part in value:
-                value = value[part]
-            elif part.startswith("_"):
+            cls = type(value)
+            if issubclass(cls, types.ModuleType):
+                return {"error": "not data (%s)" % _renforge_explain_type_name(value)}
+            if issubclass(cls, builtins.dict):
+                found, entry = _renforge_explain_entry(value, part)
+                if found:
+                    value = entry
+                    continue
+            if part.startswith("_"):
                 return {"error": "no field %s" % part}
-            elif isinstance(fields, builtins.dict) and part in fields:
-                value = fields[part]
-            else:
-                # A plain class attribute (a default the instance never set);
-                # properties and methods are never read, since that runs code.
-                missing = found = builtins.object()  # a class default can itself be None
-                for cls in getattr(type(value), "__mro__", ()):
-                    if part in vars(cls):
-                        found = vars(cls)[part]
-                        break
-                if found is missing or isinstance(found, (property, builtins.staticmethod, builtins.classmethod)) \
-                        or callable(found) or hasattr(found, "__get__"):
-                    return {"error": "no field %s" % part}
-                value = found
-        if callable(value) or isinstance(value, types.ModuleType):
-            return {"error": "not data (%s)" % _renforge_type_label(value)}
-        result = {"value": _renforge_explain_value(value)}
-        if isinstance(value, (builtins.list, builtins.tuple, builtins.set, builtins.frozenset, builtins.dict)) \
-                and len(value) > _RENFORGE_VALUE_FIELDS:
+            fields = _renforge_explain_fields(value)
+            found, entry = _renforge_explain_entry(fields, part) if fields is not None else (False, None)
+            if found:
+                value = entry
+                continue
+            # A plain class attribute (a default the instance never set);
+            # properties, methods and other descriptors are never read, since
+            # that runs code.
+            found, entry = _renforge_explain_static(cls, part)
+            if not found or callable(entry) or _renforge_explain_static(type(entry), "__get__")[0]:
+                return {"error": "no field %s" % part}
+            value = entry
+        if callable(value) or issubclass(type(value), types.ModuleType):
+            return {"error": "not data (%s)" % _renforge_explain_type_name(value)}
+        state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
+        root = ".".join(parts)
+        result = {"value": _renforge_explain_value(value, 0, state, root)}
+        container = _renforge_explain_container(value)
+        if container is not None and container[0] > _RENFORGE_VALUE_FIELDS:
             # Only the first entries are listed; read others by path (flags.some_key).
-            result.update({"size": len(value), "truncated": True})
+            result["size"] = container[0]
+        if state["truncated"]:
+            result["truncated"] = True
+            # The variable itself being long is what size says.
+            cut = [item for item in state["cut"] if item != root]
+            if cut:
+                result["cut"] = cut
         return result
+
+    def _renforge_explain_read(path):
+        """``_renforge_explain_variable``, with a failed read reported for that
+        name alone: ``{"error": "not readable (<exception type>)"}``."""
+        try:
+            return _renforge_explain_variable(path)
+        except Exception as exc:
+            return {"error": "not readable (%s)" % _renforge_explain_type_name(exc)}
 
     def _renforge_condition_names(text):
         """Variables a condition reads (names and dotted paths, not calls)."""
@@ -7237,13 +7422,14 @@ init python:
         return {"_conditions": builtins.list(state.get("conditions") or ()),
                 "_bound": builtins.sorted(state.get("bound") or ())}
 
-    def _renforge_explain_condition_values(result):
+    def _renforge_explain_condition_values(result, cut=None):
         """Current values of the variables behind the conditions in a result.
 
         ``conditions`` are the conditions enclosing an explained control
         (``"if x > 3"``, ``"for i in items"``); ``_conditions`` and ``_bound``
         are the raw conditions and loop targets a label, screen or script
-        walk recorded."""
+        walk recorded. A name whose read fails is left out; the names whose
+        value was cut short are appended to ``cut`` when it is given."""
         texts = []
         # Names a for loop binds are the loop's own, not store variables.
         bound = builtins.set(result.get("_bound") or ())
@@ -7258,9 +7444,11 @@ init python:
             for name in _renforge_condition_names(text):
                 if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or name.split(".")[0] in bound:
                     continue
-                read = _renforge_explain_variable(name)
+                read = _renforge_explain_read(name)
                 if "value" in read:
                     values[name] = read["value"]
+                    if read.get("truncated") and cut is not None:
+                        cut.append(name)
         return values
 
     _RENFORGE_EXPLAIN_VARIABLES_MAX = 100
@@ -7283,14 +7471,19 @@ init python:
                 return {"ok": False,
                         "error": "pass variables alone, without label, screen, id, source, search or query"}
             wanted = names[:_RENFORGE_EXPLAIN_VARIABLES_MAX]
-            return {"ok": True, "variables": {str(name): _renforge_explain_variable(name) for name in wanted},
+            # One name whose read fails is an error entry; the others still return.
+            return {"ok": True, "variables": {str(name): _renforge_explain_read(name) for name in wanted},
                     "truncated": len(names) > len(wanted)}
         result = _renforge_h_explain_selected(payload)
         if isinstance(result, builtins.dict) and result.get("ok") is not False:
-            values = _renforge_explain_condition_values(result)
+            cut = []
+            values = _renforge_explain_condition_values(result, cut)
             if values:
                 # What the conditions above read right now.
                 result["values"] = values
+            if cut:
+                # Values cut short; variables=[...] reads them alone, with their cut paths.
+                result["values_truncated"] = cut
         if isinstance(result, builtins.dict):
             # Walk notes feed values only; they are not part of the reply.
             result.pop("_conditions", None)
