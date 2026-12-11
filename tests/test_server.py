@@ -2097,3 +2097,26 @@ def test_relaunch_tools_keep_this_servers_isolation_for_a_dashboard(tmp_path, mo
     assert seen["dashboard"] == {
         "savedir": "temporary", "home": "temporary", "persistent": "empty", "preferences": "empty"
     }
+
+
+def test_screenshot_tools_without_a_running_game_return_the_code(tmp_path) -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    image_module = pytest.importorskip("PIL.Image", reason="Pillow not installed")
+    from fastmcp import Client
+
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    image_module.new("RGB", (8, 8), "black").save(tmp_path / "before.png")
+
+    async def _call():
+        async with Client(create_app()) as client:
+            shot = await client.call_tool("renforge_screenshot", {"project_path": str(tmp_path)})
+            diff = await client.call_tool(
+                "renforge_diff_screenshots", {"project_path": str(tmp_path), "before_path": "before.png"})
+            return shot, diff
+
+    for result in asyncio.run(_call()):
+        payload = json.loads(next(b.text for b in result.content if b.type == "text"))
+        assert payload["ok"] is False
+        assert payload.get("code") == "NO_RUNNING_GAME", payload
+        assert "renforge_launch" in payload["error"]
