@@ -144,7 +144,7 @@ def test_progression_reports_a_screenshot_that_does_not_decode(monkeypatch) -> N
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     monkeypatch.setattr(live, "apply_screenshot", fake_apply_screenshot)
     monkeypatch.setattr(live, "_owned_session", lambda _path: None)
-    monkeypatch.setitem(live._crossed_after, live._key("/tmp/renforge-corrupt-shot"), (("x", 0, "y"), 0))
+    monkeypatch.setitem(live._crossed_after, (live._key("/tmp/renforge-corrupt-shot"), ("x", 0, "y")), 0)
 
     result = live.advance_until("/tmp/renforge-corrupt-shot", max_steps=5, timeout=2, screenshot=True)
 
@@ -498,6 +498,54 @@ def test_a_bridge_lost_while_settling_fails_the_progression(monkeypatch) -> None
     assert earlier["progress"]["stop"] == "unsupported" and earlier["progress"]["error"] == "progression_busy"
 
 
+class _ScreenshotLostGame(_MovingGame):
+    """Settles on line A, then the screenshot request loses the bridge (or answers an error)."""
+
+    def __init__(self, failure) -> None:
+        super().__init__("A")
+        self.failure = failure
+
+    def observe(self, screenshot=False, deadline=None):
+        if screenshot:
+            if isinstance(self.failure, Exception):
+                raise self.failure
+            return dict(self.failure)
+        return super().observe(screenshot=False, deadline=deadline)
+
+
+def _continue_into_a_lost_screenshot(monkeypatch, failure) -> dict:
+    game = _ScreenshotLostGame(failure)
+    monkeypatch.setattr(live, "_crossed_after", {})
+    monkeypatch.setattr(live, "_client", lambda _path: game)
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "run_native_skip", lambda *_a, **_k: {
+        "ok": True, "stop": "choose", "steps": 0, "observation": None})
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
+    return live.play("/tmp/renforge-shot-lost", "o1", timeout=2.0, screenshot=True)
+
+
+def test_a_bridge_lost_at_the_final_screenshot_fails_the_progression(monkeypatch) -> None:
+    """Two matching frames settled, then the screenshot lost the connection: the frame is history, not current."""
+    from renforge.bridge.client import BridgeError
+
+    result = _continue_into_a_lost_screenshot(monkeypatch, BridgeError("connection reset"))
+
+    assert result["observation_status"] == "transport_error"
+    assert result["progress"]["ok"] is False and result["progress"]["stop"] == "transport_error"
+    assert result["ok"] is False, result
+    assert result["observation"] is None
+    assert result["progress"]["last_observation"]["observation_id"] == "obs-A"
+
+
+def test_a_bridge_error_reply_to_the_final_screenshot_keeps_the_progression(monkeypatch) -> None:
+    result = _continue_into_a_lost_screenshot(monkeypatch, {"ok": False, "error": "TypeError: odd displayable"})
+
+    assert result["observation_status"] == "bridge_error"
+    assert result["ok"] is True and result["progress"]["ok"] is True, result
+    assert result["observation"]["observation_id"] == "obs-A"
+
+
 def test_a_bridge_error_reply_while_settling_is_not_a_lost_bridge(monkeypatch) -> None:
     """An observe that raised inside the live bridge answers with an error: the game still runs."""
 
@@ -562,3 +610,61 @@ def test_a_refusals_observation_counts_as_reported(monkeypatch) -> None:
 def _fake_time(monkeypatch, clock: _Clock) -> None:
     """Give tools.live (only) the fake clock and a sleep that returns at once."""
     monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=clock.monotonic, sleep=lambda _seconds: None))
+
+
+def test_continue_charges_client_setup_to_the_original_deadline(monkeypatch) -> None:
+    """Opening the bridge client for the follow-up spends the caller's budget too."""
+    clock = _Clock()
+    _fake_time(monkeypatch, clock)
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+    setup = {"cost": 0.06}
+    budgets: list[float] = []
+
+    def fake_observe(*_args, **_kwargs):
+        clock.now += 0.12  # leaves 0.08 s of the 0.2 s budget
+        return dict(line)
+
+    def fake_client(_path):
+        clock.now += setup["cost"]
+        return object()
+
+    def fake_advance_with_client(_path, _client, *, timeout, **_kwargs):
+        budgets.append(timeout)
+        return {"ok": True, "stop": "choose", "steps": 1, "observation": None, "observation_status": "ready"}
+
+    monkeypatch.setattr(live, "_observe", fake_observe)
+    monkeypatch.setattr(live, "_client", fake_client)
+    monkeypatch.setattr(live, "_advance_with_client", fake_advance_with_client)
+
+    live.play("/tmp/renforge-setup-budget", "o1", timeout=0.2, screenshot=False)
+    assert len(budgets) == 1 and abs(budgets[0] - 0.02) < 1e-6
+
+    setup["cost"] = 0.09
+    spent = live.play("/tmp/renforge-setup-budget", "o1", timeout=0.2, screenshot=False)
+    assert len(budgets) == 1
+    assert spent["progress"]["stop"] == "timeout" and spent["observation_status"] == "timeout"
+
+
+def test_a_superseded_bridge_does_not_overwrite_the_new_bridges_cursor(monkeypatch) -> None:
+    """A handler for bridge A that finishes after bridge B reported its cursor must not reset B's."""
+    monkeypatch.setattr(live, "_crossed_after", {})
+    project = "/tmp/renforge-two-bridges"
+
+    def bridge(port: int) -> SimpleNamespace:
+        return SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", port=port, token="t%d" % port))
+
+    old, new = bridge(1), bridge(2)
+    live._mark_crossed(project, new, 5)
+    live._mark_crossed(project, old, 3)
+    assert live._crossed_since(project, new) == 5
+    assert live._crossed_since(project, old) == 3
+    live._mark_crossed(project, new, 4)
+    assert live._crossed_since(project, new) == 5
+
+    # Retired bridges are dropped; the newest ones stay.
+    for port in range(10, 20):
+        live._mark_crossed(project, bridge(port), port)
+    kept = [key for key in live._crossed_after if key[0] == live._key(project)]
+    assert len(kept) <= 4
+    assert live._crossed_since(project, bridge(19)) == 19
+    assert live._crossed_since(project, old) == 0

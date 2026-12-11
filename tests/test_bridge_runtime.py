@@ -7783,6 +7783,13 @@ def test_a_bridge_fault_in_the_interaction_callback_never_reaches_the_game(runni
     assert len(faults) == 1, faults
     assert faults[0]["where"] == "start_interact"
     assert faults[0]["error"].startswith("RuntimeError: stamp failed") and len(faults[0]["error"]) <= 300
+    # renforge_get_errors reports it too, as the type the bridge emits.
+    from renforge.tools import live
+    monkeypatch.setattr(live, "_client", lambda _path: running_bridge.client)
+    reported = live.get_errors(str(running_bridge.project_root))
+    assert reported["ok"] is True
+    assert [event["type"] for event in reported["events"]] == ["bridge.error"]
+    assert reported["events"][0]["where"] == "start_interact"
     # Screen stamping failing does not keep an ending from being confirmed.
     assert committed == [1, 1]
     # After a clean interaction the same fault is a new run, reported again.

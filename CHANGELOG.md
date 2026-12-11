@@ -533,6 +533,19 @@ versioning.
   bridge refuse the choice as stale instead of selecting another branch.
   Autopilot lists the menu again and retries, up to three attempts, and ends
   the run with the error in `choice_errors` when the menu itself changed.
+- `renforge_act`'s progression: when the final screenshot
+  request loses the bridge (or the game exits) after the frames settled,
+  progression fails (`stop="transport_error"`, or `exited`/`crash`) and the
+  settled frame is returned as `last_observation`, not as the current
+  observation; a bridge that answers the screenshot with an error still
+  leaves the result alone. Continuing without a control charges opening the
+  bridge client to the caller's deadline, and starts no progression when too
+  little is left.
+- The transcript cursor (`progress.crossed`) is kept per bridge process, so a
+  late reply for a replaced bridge no longer resets the new one's and makes
+  its next progression repeat lines already reported.
+- `renforge_get_errors` includes `bridge.error` events (a bridge fault in an
+  engine callback), which it skipped while moving its cursor past them.
 - `renforge_select_choice`, `renforge_click_element`,
   `renforge_hover_element` and `renforge_act` refuse a control with
   neither an action to run nor a point to click (`no pointer target`,

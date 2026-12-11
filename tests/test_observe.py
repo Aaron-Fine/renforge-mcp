@@ -764,7 +764,8 @@ def test_advance_until_returns_lines_queued_before_its_first_look(monkeypatch):
 
     client = Client()
     monkeypatch.setattr(live, "_client", lambda _path: client)
-    monkeypatch.setitem(live._crossed_after, live._key("/tmp/renforge-crossed"), (("127.0.0.1", 9, "tok"), 2))
+    session = ("127.0.0.1", 9, "tok")
+    monkeypatch.setitem(live._crossed_after, (live._key("/tmp/renforge-crossed"), session), 2)
 
     result = live.advance_until("/tmp/renforge-crossed", max_steps=5, timeout=2, screenshot=False)
 
@@ -776,7 +777,7 @@ def test_advance_until_returns_lines_queued_before_its_first_look(monkeypatch):
         {"type": "say", "who": "Guide", "what": "Line one."},
         {"type": "label", "label": "chapter1_scene_b"},
     ]
-    assert live._crossed_after[live._key("/tmp/renforge-crossed")][1] == 8
+    assert live._crossed_after[(live._key("/tmp/renforge-crossed"), session)] == 8
 
     again = live.advance_until("/tmp/renforge-crossed", max_steps=1, timeout=2, screenshot=False)
     assert again["crossed"] == []

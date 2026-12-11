@@ -1608,8 +1608,12 @@ def advance(project_path: str) -> dict:
 
 # Say and label events already queued when advance_until starts belong to that
 # call. The cursor is the event_seq of the last observe or advance_until for
-# this bridge process. A new launch starts again at zero.
-_crossed_after: dict[str, tuple[tuple[str, int, str], int]] = {}
+# this bridge process, kept per (project, bridge process) so a late write for
+# an older process never resets a newer one's. A new launch starts again at
+# zero.
+_crossed_after: dict[tuple[str, tuple[str, int, str]], int] = {}
+# Bridge processes whose cursor is kept per project; older ones are retired.
+_CROSSED_SESSIONS_KEPT = 4
 
 
 def _bridge_session(client: BridgeClient) -> tuple[str, int, str]:
@@ -1630,10 +1634,7 @@ def _owned_process(project_path, client):
 
 
 def _crossed_since(project_path: str, client: BridgeClient) -> int:
-    slot = _crossed_after.get(_key(project_path))
-    if slot is None or slot[0] != _bridge_session(client):
-        return 0
-    return slot[1]
+    return _crossed_after.get((_key(project_path), _bridge_session(client)), 0)
 
 
 _crossed_lock = threading.Lock()
@@ -1644,17 +1645,23 @@ def _mark_crossed(project_path: str, client: BridgeClient, seq: Any) -> None:
 
     The cursor never moves back for the same process: an older observation
     that finishes after a newer one keeps the newer cursor. A new bridge
-    process starts again from *seq*.
+    process starts again from *seq*, and a write for another process leaves
+    this one's cursor alone. Only the last ``_CROSSED_SESSIONS_KEPT``
+    processes written for a project are kept.
     """
     if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
         return
-    session = _bridge_session(client)
-    key = _key(project_path)
+    project = _key(project_path)
+    key = (project, _bridge_session(client))
     with _crossed_lock:
-        slot = _crossed_after.get(key)
-        if slot is not None and slot[0] == session and slot[1] >= seq:
+        if _crossed_after.get(key, -1) >= seq:
             return
-        _crossed_after[key] = (session, seq)
+        # Re-inserted, so the dict's order is the order of the last write.
+        _crossed_after.pop(key, None)
+        _crossed_after[key] = seq
+        same_project = [item for item in _crossed_after if item[0] == project]
+        for retired in same_project[:-_CROSSED_SESSIONS_KEPT]:
+            del _crossed_after[retired]
 
 
 # A screenshot that does not decode; PIL raises OSError for a corrupt image.
@@ -1930,7 +1937,8 @@ def play(
             progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
                         "observation_status": "timeout"}
         else:
-            progress = _advance(project_path, max_steps=200, timeout=remaining, screenshot=screenshot)
+            progress = _advance(project_path, max_steps=200, timeout=remaining, screenshot=screenshot,
+                                deadline=deadline)
         # Top-level ok is the action, progress.ok the progression. Continuing
         # takes no action, so a fault in RenForge's own progression check
         # (stop "error" with progress.error) leaves ok true; other progression
@@ -2000,8 +2008,14 @@ def advance_until(
     return _advance(project_path, max_steps=max_steps, timeout=timeout, screenshot=screenshot)
 
 
-def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: bool) -> dict:
-    """:func:`advance_until` on checked arguments; *timeout* may be what is left of a checked budget."""
+def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: bool,
+             deadline: float | None = None) -> dict:
+    """:func:`advance_until` on checked arguments; *timeout* may be what is left of a checked budget.
+
+    With *deadline* (the caller's absolute end), opening the bridge client
+    is charged to it: progression gets only what is left, and none starts
+    when too little is.
+    """
     try:
         client = _client(project_path)
     except BridgeNotRunningError as exc:
@@ -2010,6 +2024,11 @@ def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: b
     except Exception as exc:
         return {"ok": False, "stop": "transport_error", "steps": 0, "observation": None,
                 "error": f"{type(exc).__name__}: {exc}"}
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout < _MIN_SETTLE_SECONDS:
+            return {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
+                    "observation_status": "timeout"}
     return _advance_with_client(project_path, client, max_steps=max_steps, timeout=timeout,
                                 screenshot=screenshot)
 
@@ -2083,6 +2102,11 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
                              total_deadline=wall_end, between=collect, nudge=nudge)
     prior = result.get("observation")
     final, status, error = settle(fetch, wall_end, screenshot=screenshot)
+    if final is not None and status in ("transport_error", "exited", "crash"):
+        # Frames settled, then the screenshot request lost the bridge or the
+        # game: that frame is history, not a state to continue from. (A
+        # bridge_error reply leaves it current: the bridge still runs.)
+        prior, final = final, None
     result.update(observation=final, observation_status=status)
     result["ending"] = final["lifecycle"]["ending"] if final is not None and status == "ready" else None
     if final is not None and result.get("ok") and status == "ready":
@@ -3243,7 +3267,8 @@ def get_errors(project_path: str, since: int = 0) -> dict:
             event
             for event in events
             if isinstance(event, dict)
-            and str(event.get("type", "")).lower() in {"error", "exception"}
+            # bridge.error: a bridge fault in an engine callback (the game ran on).
+            and str(event.get("type", "")).lower() in {"error", "exception", "bridge.error"}
         ]
         return {"ok": True, "events": errors, "cursor": reply.get("cursor", cursor)}
     except Exception:
