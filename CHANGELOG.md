@@ -526,6 +526,12 @@ versioning.
 
 ### Fixed
 
+- On Ren'Py 8.0-8.2 a recorded say line is read from the statement's own
+  text, as written: `extend` (and a store name bound to `extend`, such as
+  `define more = extend`) gives the previous line, the interjection and its
+  own text, a sayer that does not record its line (`centered`) is still
+  recorded, and `[...]` interpolations are not substituted again (that would
+  run the game's expressions a second time).
 - The bridge's store guard also renames an aliased top-level import
   (`import hmac as _hmac`), so a game's own `_hmac` cannot replace the
   module the bridge authenticates with.

@@ -9280,6 +9280,42 @@ init python:
             except Exception:
                 pass
 
+    def _renforge_older_engine_line():
+        """The line a say statement shows, for Ren'Py 8.0-8.2, whose callbacks omit it, as written.
+
+        The statement stores its text on ``_last_raw_what`` before the
+        callbacks run. Only sayers that record their line also set
+        ``_last_say_what``; ``extend`` does not, and shows the previous line,
+        the interjection and its own text. The text is reported as written,
+        with ``[...]`` interpolations unsubstituted: substituting it here would
+        run the game's expressions again (a ``[next_line_number()]`` would
+        advance on every callback), and the engine keeps no copy of the
+        substituted line. 8.3+ pass the displayed line as ``what``. None when
+        neither is known.
+        """
+        try:
+            raw = getattr(renpy.store, "_last_raw_what", None)
+            recorded = getattr(renpy.store, "_last_say_what", None)
+        except Exception:
+            return None
+        if not isinstance(raw, builtins.str) or not raw:
+            return recorded if isinstance(recorded, builtins.str) and recorded else None
+        try:
+            node = renpy.game.script.lookup(renpy.game.context().current)
+            sayer = getattr(node, "who", None)
+        except Exception:
+            sayer = None
+        extends = sayer == "extend"
+        if not extends and isinstance(sayer, builtins.str) and sayer.isidentifier():
+            # `define more = extend`: a plain store name bound to the same
+            # callable. A lookup only; the sayer expression is never evaluated.
+            extend = getattr(renpy.store, "extend", None)
+            extends = extend is not None and getattr(renpy.store, sayer, None) is extend
+        if extends and isinstance(recorded, builtins.str):
+            interjection = getattr(renpy.config, "extend_interjection", "") or ""
+            return recorded + interjection + raw
+        return raw
+
     def _renforge_install_callbacks(bridge):
         _renforge_progress_finish("cancelled")
 
@@ -9324,12 +9360,12 @@ init python:
             # the text once, on the first event that carries it. 8.3+ passes
             # what. 8.0–8.2 do not, and the statement has already stored it.
             what = kwargs.get("what")
+            as_written = False
             if not isinstance(what, builtins.str) or not what:
-                try:
-                    stored = getattr(renpy.store, "_last_say_what", None)
-                except Exception:
-                    stored = None
-                what = stored if isinstance(stored, builtins.str) else None
+                # Reported as written: substituting the stored line would run
+                # its [expressions] again (see _renforge_older_engine_line).
+                what = _renforge_older_engine_line()
+                as_written = True
             if event == "begin":
                 bridge.say_id += 1
                 bridge.say_recorded = False
@@ -9348,7 +9384,8 @@ init python:
             if event in ("begin", "show") and what and not bridge.say_recorded:
                 bridge.say_recorded = True
                 previous_say = bridge.last_say
-                what = _renforge_render_say_text(what)
+                if not as_written:
+                    what = _renforge_render_say_text(what)
                 bridge.last_say = what
                 who_expr = None
                 try:

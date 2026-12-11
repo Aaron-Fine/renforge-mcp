@@ -7728,3 +7728,91 @@ def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(r
     assert reply == {"error": "Stop: shutting down"}
     assert caught.wait()
     assert len(caught) == 1
+
+
+def _say_statement(running_bridge, monkeypatch, *, who, raw, recorded):
+    """Stand in for an 8.0-8.2 say statement: what the engine stores before the callbacks run."""
+    renpy = running_bridge.renpy
+    node = types.SimpleNamespace(who=who, what=raw)
+    context = types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: context
+    game.script = types.SimpleNamespace(lookup=lambda name: node)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+    monkeypatch.setattr(renpy.config, "extend_interjection", "{fast}", raising=False)
+    running_bridge.store._last_raw_what = raw
+    running_bridge.store._last_say_what = recorded
+
+
+def test_an_extend_on_an_older_engine_records_the_extended_line(running_bridge, monkeypatch):
+    """8.0-8.2: extend does not record its line before the callbacks, so _last_say_what is the previous one."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="e", raw="Hello", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Hello"
+    _say_statement(running_bridge, monkeypatch, who="extend", raw=" again", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    # The line extend shows, as 8.3+ pass it in ``what``.
+    assert bridge.last_say == "Hello{fast} again"
+    assert running_bridge.client.get_state().get("dialogue") == "Hello{fast} again"
+
+
+def test_an_alias_of_extend_on_an_older_engine_extends_too(running_bridge, monkeypatch):
+    """8.0-8.2: ``define more = extend`` extends the previous line like ``extend`` itself."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    extend = object()
+    monkeypatch.setattr(running_bridge.store, "extend", extend, raising=False)
+    monkeypatch.setattr(running_bridge.store, "more", extend, raising=False)
+    monkeypatch.setattr(running_bridge.store, "other", object(), raising=False)
+    _say_statement(running_bridge, monkeypatch, who="more", raw=" again", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Hello{fast} again"
+    # Any other sayer shows only its own line.
+    _say_statement(running_bridge, monkeypatch, who="other", raw="New line", recorded="Hello")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "New line"
+
+
+def test_a_sayer_that_does_not_record_its_line_is_still_recorded(running_bridge, monkeypatch):
+    """A character with record_say=False (like ``centered``) leaves _last_say_what at the previous line."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="centered", raw="Chapter Two", recorded="An earlier line.")
+    on_say("begin", interact=True, type="say")
+    assert bridge.last_say == "Chapter Two"
+
+
+def test_an_older_engine_line_is_reported_as_written_without_running_game_code(running_bridge, monkeypatch):
+    """8.0-8.2 keep only the written line; substituting it again would run its [expressions] once more."""
+    import sys
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+    counter = {"value": 1}  # the engine already substituted the line once, for display
+
+    def substitute(text, scope=None, force=False, translate=True):
+        counter["value"] += 1  # like [next_line_number()]: each substitution advances game state
+        return text.replace("[next_line_number()]", str(counter["value"])), True
+
+    monkeypatch.setattr(running_bridge.renpy, "substitutions", types.SimpleNamespace(substitute=substitute),
+                        raising=False)
+    on_say = running_bridge.renpy.config.all_character_callbacks[-1]
+    _say_statement(running_bridge, monkeypatch, who="e", raw="Line [next_line_number()].",
+                   recorded="Line [next_line_number()].")
+    on_say("begin", interact=True, type="say")
+    on_say("show", interact=True, type="say")
+    assert counter["value"] == 1
+    assert bridge.last_say == "Line [next_line_number()]."
+    # extend still shows the previous line plus its own text, as written.
+    _say_statement(running_bridge, monkeypatch, who="extend", raw=" More [next_line_number()].",
+                   recorded="Line [next_line_number()].")
+    on_say("begin", interact=True, type="say")
+    assert counter["value"] == 1
+    assert bridge.last_say == "Line [next_line_number()].{fast} More [next_line_number()]."
