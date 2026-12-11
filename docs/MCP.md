@@ -488,7 +488,10 @@ later diff or translation estimate. The save call creates a named checkpoint
 before selecting Branch B; use
 `renforge_saves(project_path=project, action="load", slot="branch-a")` to return
 to it. A successful load reply includes `restored_label` so the agent can
-attribute the restored state before polling again. `renforge_wait_until`
+attribute the restored state before polling again. On Ren'Py 8.0 and 8.1 a
+load restarts the engine into the save, so the reply carries
+`restarting: true` and a null `restored_label`; read the label once the game
+answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
 120 seconds.
 
@@ -578,7 +581,8 @@ Notes:
   `types=[…]`, or `layers=[…]` only when needed.
 - If `truncated` is true, `omitted.by_reason` identifies a traversal cap and
   `limits` reports the effective bound; do not treat that response as a complete
-  inventory.
+  inventory. `max_controls` counts controls left out by the control collector's
+  own cap of 400, which applies whatever `max_nodes` is.
 - `max_text_chars` bounds node text, screen names, roles, actions, tags, layers,
   and types; truncated values retain up to that many characters and end with `…`.
   IDs use a fixed 256-character cap so they remain stable across output budgets
@@ -654,7 +658,7 @@ Each observation's `forward` says what to do next:
 | `forward` | Meaning | Next call |
 | --- | --- | --- |
 | `dismiss` | A line or soft pause the player would click past | `renforge_act` with no `id` |
-| `wait` | A hard pause with no decision controls, which ends by itself | `renforge_act` with no `id` (it waits; nothing is dismissed) |
+| `wait` | A hard pause with no decision controls; it normally ends by itself, but one with no delay does not | `renforge_act` with no `id` (it waits; nothing is dismissed) |
 | `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_act` with a control `id` (or a key from `keys`) |
 | `none` | Nothing RenForge knows moves the game on, including custom input it could not fully discover | Look at `omitted`, `input_candidates`, and the screenshot |
 
@@ -696,6 +700,25 @@ The earlier `live` toolset still offers `renforge_advance`, `renforge_click_elem
 `renforge_select_choice`, `renforge_send_input`, and the rest, with their own
 ids; `renforge_list_ui_elements` reports each element's `control_id`, its id
 in `renforge_observe`.
+`renforge_select_choice` and `renforge_click_element` run a settled semantic
+control's action (a matched menu button runs its whole action list, as a click
+on it would); `renforge_click_element` names the control's `action` in its
+reply, and a quick save, quick load or rollback run this way emits its business
+event, as a pointer click does. When the action opens a nested interaction (a
+menu screen outside the game menu), the tool replies early with
+`{"ok": true, "nested_interaction": true, "command", "note"}` (plus
+`interaction_id` when the caller sent one); observe to see the new interaction.
+A refusal that carries the current `observation` returns it classified and
+compact, as `renforge_observe` would. With text that several controls share,
+`renforge_select_choice` takes the listed `index` as well to pick among them.
+`renforge_select_choice` also takes `interaction`, `session_id` and
+`observation_id` from a snapshot, and refuses a stale one. The interaction
+number alone does not identify the session (it starts again with each
+launch): pass `observation_id` or `session_id` with it.
+`renforge_click_element` takes none of these: its guard is
+`expected_frame_id` (the `frame_id` from `renforge_list_ui_elements`), which
+refuses a frame that changed. Its `interaction_id` only correlates the
+business events and the reply; it guards nothing.
 
 `seen` is true when the current statement (a line, menu, or hub) already
 finished once since the game launched; loading a save does not reset it. Lines
@@ -705,21 +728,7 @@ retry loop after a bad ending.
 
 Controls from `renforge_observe` carry a `source` field: the `file:line` of the
 screen-language statement that built them, or null for controls built in
-Python. Pass a control `id` to `renforge_explain` to see that statement, its
-keyword arguments (such as `action`), and the `if`/`for`/`use` conditions that
-enclose it. `renforge_explain` reads the loaded syntax trees and never evaluates
-anything, so it is safe to call on a live game.
-
-To check that what is on screen fits the playthrough, `renforge_explain`
-also reads state: results for a label, screen, control, or source carry
-`values`, the current values of the plain variables their conditions read,
-and `variables=["day", "player.day"]` reads named store variables or
-dotted fields directly. Pass `variables` alone: combined with `label`,
-`screen`, `id`, `source`, `search` or `query` it is refused. It reads at most
-100 names; with more, the reply carries `truncated: true`. Game objects come
-back as their simple public fields; functions are never called. A dotted
-path never steps into a module or a private (`_`) field after its first
-name, so `renpy.os.environ` is refused; dict keys may start with `_`.
+Python.
 
 `chrome` holds the game's interface: the conventional `quick_menu`, injected
 `_renforge_` screens, and buttons whose only actions are Ren'Py interface
@@ -780,20 +789,47 @@ result = renforge_act(project_path=project,
 snapshot = result["observation"]
 ```
 
+Acting on a control in a changed game refuses with `error="stale"`; an
+unsettled screen refuses with `unstable`, an id the screen does not list with
+`missing`. An action chosen from a recent observation still stands when only
+unrelated parts of the screen changed (the same session and interaction, and
+the same widget with the same action and availability; a drop's target must be
+unchanged too). Other refusals: `disabled`, `covered`, `value_required`,
+`text_required`, `unsupported`, `unsupported_input` (a `value` the control
+cannot take, or any `value` for a control that takes none),
+`key_or_control`, and `no_pointer_target` (a control with neither an action to
+run nor a point to click). An unknown key is refused with the list of accepted keys.
+
 `ok` describes whether the action succeeded and `action_outcome` is
-`succeeded`, `refused`, `unknown`, or `none` (when continuing). The follow-up is
-reported separately in `observation_status`: `ready`, `timeout`,
-`transport_error`, `exited`, or `crash`. `action_outcome=unknown` with
+`succeeded`, `refused`, `unknown`, or `none` (when continuing). When continuing
+(no `id`), `ok` is `progress.ok`, except that a fault in RenForge's progression
+check leaves `ok` true, with `progress.ok: false`, `stop: "error"` and the text
+in `progress.error`. `progress.ok` is false when the game or its bridge was lost
+(`stop` `exited`, `crash` or `transport_error`), when the bridge answered an
+observation during progression with an error (`stop: "bridge_error"`; the game
+is still running, and the same reply while settling leaves `progress.ok` true
+with `observation_status: "bridge_error"`), when a request timed out with no
+budget left to ask again, and when progression could not start or be polled
+(`stop: "unsupported"` with the bridge's reason, such as `already_skipping` or
+`progression_busy`, in `progress.error`). The follow-up is reported separately
+in `observation_status`: `ready`, `timeout`, `transport_error` (the connection
+was lost), `bridge_error` (the bridge answered with an error, or a screenshot
+that does not decode), `exited`, or `crash`. `action_outcome=unknown` with
 `retry_safe=false` marks a lost input reply: observe before deciding whether to
 retry. A successful action must not be repeated merely because its follow-up
-failed. `timeout` (default 30 seconds) budgets the action and its progression.
+failed. `timeout` (default 30 seconds, 0.1 to 120) budgets the action and its
+progression. Without a running game the reply is `code="NO_RUNNING_GAME"`, or
+`GAME_STARTING` while it starts.
 
-Coordinate clicks on unfocused creator-defined displayables hold a synthetic
-cursor through a short hover/render interval before mouse-down/up. The bridge
-serializes this fallback and replies after clearing its cursor/button state;
-a 0.75-second lease and an interaction-generation guard prevent delayed clicks
-from starting in a different interaction. Ordinary focused controls keep their
-immediate dispatch path. Custom displayables may still have no semantic control
+Coordinate clicks on unfocused creator-defined displayables rest a synthetic
+cursor on the point for 0.1 seconds before mouse-down/up; a displayable whose
+hover updates later than that may miss the click. The bridge serializes this
+fallback and replies after clearing its cursor/button state; a 0.75-second
+lease and an interaction-generation guard prevent delayed clicks from starting
+in a different interaction. `expected_frame_id` and `expected_screenshot` are
+checked when the request arrives; frame changes within the same interaction
+before the delayed press are not re-checked. Ordinary focused controls keep
+their immediate dispatch path. Custom displayables may still have no semantic control
 ID. Inspect `input_candidates` and the screenshot, then pass the gameplay
 `frame` descriptor with `coordinate_space="screenshot"` for a pixel click. An
 empty control list does not prove that no clickable content exists.
@@ -801,8 +837,11 @@ empty control list does not prove that no clickable content exists.
 Controls advertise the `operations` they support: `click`, `text`, `value`
 (bars and viewports), and `drop`. A button runs its action in its screen
 context, or receives a pointer click when it has no action. Inputs respect
-allow/exclude/length filters. Drops check eligibility and run drag callbacks;
-they do not simulate a pointer trajectory. The `live` toolset keeps
+allow/exclude/length filters. A drop checks the target as Ren'Py would (a
+droppable in the source's drag group, not one that moves with it, that accepts
+the drop) and runs the callbacks Ren'Py runs (the first joined drag's
+`dragged`, then the target's `dropped`); it does not move a pointer along a
+trajectory. A drag's `clicked` callback gets the drag. The `live` toolset keeps
 `renforge_send_input` for semantic key names that follow the game's keymap.
 
 `renforge_act` progresses with bounded native Ren’Py skip, including unread
@@ -810,26 +849,41 @@ narrative. The bridge
 pauses skip at every new interaction and resumes only after inspecting a known
 narrative interaction. It stops before choices, inputs, custom actionable UI,
 or unknown interactions. It never chooses a control automatically. Hard pauses
-are allowed to elapse without forced input.
+are allowed to elapse without forced input. A line that stays a short pause for
+more than six seconds is clicked once (a refused click is tried again, at most
+three times).
 
-Skip-unseen, skip-after-choices, text-speed, and transition preferences are
-changed only for this operation and restored when it stops. An in-engine lease
+Skip-unseen, skip-after-choices, text-speed, and transition preferences, and
+the game's `config.skip_delay` (set to 0), are changed only for this operation
+and restored when it stops, including when the game quits, reloads its
+scripts, or raises an exception. An in-engine lease
 enforces time and step bounds even if the host disconnects. A stalled main
 thread cannot perform cleanup until it resumes; a lost connection reports
 `cleanup="lease_expiry_pending"` rather than claiming cleanup succeeded. A
 concurrent progression operation or pre-existing manual skip is refused. It
 stops at actionable UI, even when dialogue is also visible. The time budget
 includes cleanup, final observation, and transcript retrieval; `progress`
-reports `stop`, `steps`, `elapsed_ms`, and the crossed dialogue.
+reports `ok` (whether progression itself succeeded), `error` (what failed,
+when it did), `stop`, `steps`, `elapsed_ms`, and the crossed dialogue. The
+lease's clock starts before the start observation, so that read spends the
+budget rather than extending it.
 Timeouts and transport failures are distinct from verified runtime exceptions.
 If the final frame cannot settle, `observation` is null; `last_observation` is
 explicitly historical. Stale `act` refusals include a fresh observation when
 available, which may itself still be unstable.
+Every observation `renforge_act` returns to the agent, a refusal's current
+state included, advances the transcript cursor (never backwards for one
+bridge process); observations read only inside progression or settling do
+not. `progress.stop` is `bridge_error` when the bridge answered an
+observation with an error during progression, and `cancelled` when the
+operation was stopped.
 
 When the game raises an exception, Ren'Py shows its error screen. The
 observation then carries `game_error` (`message`, the exception line, and
 `traceback_file`), progression stops with `stop="error"`, and the screen's
-Rollback, Ignore, and Quit buttons are its controls.
+Rollback, Ignore, and Quit buttons are its controls. A fault in RenForge's own
+progression check also stops with `error`, with `progress.ok: false` and the
+fault text in `progress.error`; it never reaches the game's error screen.
 
 Ending detection uses engine evidence. Observations include `lifecycle` with
 `phase` (`playing`, `main_menu`, `ended`, or `unknown`) and `ending` (an evidence
@@ -907,7 +961,10 @@ Geometry comes from the completed frame, with transforms and clipping applied.
 `bounds=null` and `bounds_reason` explain unavailable geometry; `occurrences`
 preserves repeated placements and render paths. Bounds enclose a region and do
 not guarantee every enclosed pixel is interactive. `click_point` is a point
-proved eligible by bounded engine focus probes. Unproven coverage remains
+proved eligible by bounded engine focus probes; `renforge_click_element` clicks
+it when there is one, else the centre of the control's focus rectangle. A probe
+point that a modal screen shown above the control's own screen takes does not
+count as reaching the control. Unproven coverage remains
 unknown rather than declaring an entire control covered from its center.
 Alpha inspection rasterizes completed renders; it does not re-render game
 widgets. Optional natural-text overflow measurements report unavailable when
@@ -931,6 +988,108 @@ speaker names, and merges callback/frame copies. Events are drained throughout
 progression and again after stopping. `crossed_truncated` reports event-buffer
 gaps or failed retrieval. A follow-up observation returned by `act` does not
 consume the transcript cursor; explicit `observe` and progression do.
+
+## Explain
+
+`renforge_explain` says where game content is defined and what it does. It
+reads the running game's loaded syntax trees without evaluating their code,
+so it is safe to call on a live game and works for games that ship only
+`.rpa`/`.rpyc` files. The one place game code runs is `id`: it finds the
+control the way `renforge_observe` does, which asks each button's action
+whether it is selected or sensitive (`get_selected()`, `get_sensitive()`), as
+Ren'Py itself does on every interaction. Pass at most one selector:
+
+- none: an index of labels and screens with `file:line` (a screen also lists
+  its `parameters` and the layers it is `shown_on`), filtered by a
+  case-insensitive `query` name substring, with `files` counting the source
+  files and how many of them are on disk;
+- `label`: the label's statements, flattened depth first, each with `kind`,
+  `depth`, `line` and `text` (and `file` when it differs from the label's). A
+  label with no block runs on into the next one, as in Ren'Py, and
+  `falls_into` names the labels it reached;
+- `screen`: the screen's displayable tree, with `if`/`showif`/`for`/`use`
+  branches and the properties a branch sets; a screen defined in Python has
+  no nodes;
+- `id`: a control from `renforge_observe` or `renforge_list_ui_elements`.
+  It is matched as an observe control id first, then as a
+  `renforge_list_ui_elements` id, then as a widget name: when one string is
+  both one control's observe id and another's `list_ui_elements` id, the
+  observe control wins (prefer `control_id` from `list_ui_elements`). The
+  reply holds the control's full record, the screen-language statement that
+  built it (`kind`, `file`, `line`, `positional`, `keywords` such as
+  `action`), and the `if`/`for`/`use` `conditions` that enclose it, traced
+  from the screen the control is shown in through the screens it `use`s;
+  `defined_in_screen` names the screen that holds the statement. When
+  several paths lead to it (one screen used under both `if` and `else`), no
+  branch is claimed: `conditions` holds only the leading conditions all the
+  paths share (a shared condition after a point where they differ is not
+  repeated there), `paths` lists each distinct path (at most 8), and when
+  paths were left out `paths_truncated` is true and `conditions` is empty,
+  since a path not shown may share none of them. Either way `values` reads
+  the conditions of every listed path. A control built in Python
+  has `statement: null` and a `reason`;
+- `source`: a `file:line`, such as a control's or input candidate's `source`.
+  A screen-language statement is answered as for `id`, except that no host
+  screen is known: each screen's own tree is searched, so the conditions do
+  not include a host's or the `use` that leads there; a script statement
+  comes back under `script` with its full text, and a menu, `if` or `while`
+  also lists what each branch does;
+- `search`: case-insensitive text in every loaded statement (dialogue, Python
+  source, conditions, menu choices, jump targets, and screen-language
+  arguments and properties), each match with `file:line` and the enclosing
+  `label` or `screen`, to find, say, what gates a message.
+
+`limit` (1-2000, default 200) bounds the index entries, statements, nodes,
+matches, or, for `source`, the rows listed for a script statement's branches,
+and `truncated` says when it cut the reply short.
+
+To check that what is on screen fits the playthrough, results for a label,
+screen, control, or source carry `values`: the current values of the plain
+variables their conditions read. A screen's loop variables, parameters,
+`default` names and the names its `$`/`python` blocks assign belong to the
+screen, not the store, and are left out; when
+no variable could be read there is no `values` key. `values_truncated`
+names any value cut short, or left out once the reply's values reach 16 MiB
+encoded (read those alone). A name whose read fails is left out of
+`values`. `variables=["day", "player.day"]` reads named store
+variables or dotted fields directly. Pass `variables` alone: combined with
+`label`, `screen`, `id`, `source`, `search` or `query` it is refused, and
+an empty list is refused as `variables must not be empty`. It
+reads at most 100 names, and stops once its values reach 16 MiB encoded;
+names left out either way make the reply carry `truncated: true`. A
+name that cannot be read is an `error` entry of its own (`not a variable
+name`, `not defined`, `not data (<type>)`, `no field <name>`, or `not
+readable (<exception>)`); the other names still return.
+
+Values are read without running any of the game's code:
+
+- an attribute is looked up in the object's instance `__dict__` and its
+  classes' namespaces, never through `getattr`, so no function, method,
+  property, other descriptor, `__getattr__` or `__getattribute__` the game
+  defines runs. A property or method on the path is `no field <name>`;
+- a list, tuple, set or dict is read through the builtin type's own methods.
+  Python's and Ren'Py's own containers come back as plain lists and objects;
+  a container class the game defines comes back as `{"type", "entries"}`,
+  the entries its base type holds, without its overrides running;
+- the variable's own game object comes back as `{"type", "fields"}`, its
+  public instance fields; objects inside it show as `<type>`, and an object
+  whose fields cannot be read without its code shows `fields: null` with an
+  `unread` reason;
+- a dict key other than a plain string, number, bool or `None` shows as
+  `<type>`, and a dotted path only matches string keys;
+- an enum member reads as `Day.MONDAY`.
+
+Each value is bounded: at most 40 entries per container and 40 fields per
+object, 3 levels deep (a deeper container shows as `<list: N entries>`),
+200 characters per string or dict key, and 400 values in all (the rest show
+as `<...>`); an int wider than 1024 bits shows as `<int: N bits>`.
+A container that contains itself shows `<cycle>` where it repeats. A long
+top-level container adds its `size`, and `truncated: true` with `cut` (the
+paths cut short) says what was left out. A string key that is a plain
+name can be read by path (`flags.scene_a`); other keys, such as
+`"scene-a"` or `3`, cannot, since a path is dotted names. A dotted path
+never steps into a module or a private (`_`) field after its first name, so
+`renpy.os.environ` is refused; dict keys may start with `_`.
 
 ## Modding
 
@@ -1001,7 +1160,7 @@ with nothing in the mod, `raw_tail` holds the end of Ren'Py's output. `guide` re
 | `renforge_observe` | Read one interaction: identities, readiness, lifecycle/ending evidence, controls, chrome, readout, uncertain input candidates, completeness flags, and an optional bounded PNG with its frame descriptor. Compact; `renforge_explain(id=...)` has the full record. |
 | `renforge_act` | The play step (`play` toolset): act on a control id, `key/<name>`, or nothing with the `observation_id` it was chosen from, plus an optional `value`; then progress to the next decision and return `progress` and the next compact observation. |
 | `renforge_control` | Run one action: `advance`, `rollback`, `toggle_skip`, `toggle_auto`, `toggle_afm`, `game_menu`, `hide_windows`, `quick_save`, `quick_load`, `reload_script`, `restart_interaction`, or `quit`. Emits correlated business events; `wait_for_effect=true` waits for the matching event. |
-| `renforge_send_input` | Send exactly one `text`, named `key`, or logical-coordinate `scroll` operation. Text replaces the contents of a focused Ren'Py `Input` (falling back to character events when needed); `submit=true` presses Enter. Supported keys include `enter`, `esc`, arrows, `pageup`, `pagedown`, `backspace`, `delete`, `home`, `end`, `space`, `tab`, and `f1`-`f12`. Scroll uses `{"x": ..., "y": ..., "direction": "up"|"down", "amount": 1}`. |
+| `renforge_send_input` | Send exactly one `text`, named `key`, or logical-coordinate `scroll` operation. Text replaces the contents of a focused Ren'Py `Input` (falling back to character events when needed); an input the game made not editable returns `text_rejected` and keeps its content; `submit=true` presses Enter. Supported keys include `enter`, `esc`, arrows, `pageup`, `pagedown`, `backspace`, `delete`, `home`, `end`, `space`, `tab`, and `f1`-`f12`. Scroll uses `{"x": ..., "y": ..., "direction": "up"|"down", "amount": 1}`. |
 | `renforge_saves` | Run `save`, `load`, `list`, `list_user`, or `import` for named slots. `list` reads the running session; `list_user` observes host slots without a running game; `import` copies selected host slots (`slot`, `slots`, or a glob `pattern`) into a session launched with `savedir=temporary` (any other session, including `savedir=<path>`, is refused with `SAVE_IMPORT_NOT_ISOLATED`), so it never copies the player's saves into a folder the caller chose. `list_user` and `import` read the player's own saves, so under `RENFORGE_POLICY=enforce` they need `authorize=true`, like `load`. `import` returns `imported` (`name`, `files`, `directory` per slot), `missing` (requested names with no host slot), and `refused` (`name`, `file`, `reason`) for each slot file it would not copy: `reason` is `link`, `not_regular`, `too_large`, or `unreadable`, and `file` is null when the slot's whole host folder was refused because it was swapped for a link. A slot counts as imported only when its save file was copied (its `.save.json` sidecar is copied only with it), and `ok` is false with `NO_MATCHING_SAVE_SLOTS` when nothing was. Save/load require `slot`, a slot name such as `1-1` or `quick-1`: one that is a path (absolute, with a drive, a `/` or `\` separator, a `:` (Windows stream syntax), or `.`/`..`) is refused with `SAVE_SLOT_INVALID` before the game is asked, since Ren'Py would join it onto its save folder; save accepts optional `extra_info`; load returns `restored_label`; `list` accepts an optional `regexp` (applied by Ren'Py) and `list_user` an optional glob `pattern`; both return `name`, `extra_info`, and `mtime` without screenshots. |
 | `renforge_screenshot` | Capture a frame; width, height, crop, scale, and `grid`/`rulers`/`crosshair` overlays are optional. Passing only one of `width`/`height` keeps the game's aspect ratio. |
 
@@ -1020,9 +1179,9 @@ with nothing in the mod, `raw_tail` holds the end of Ren'Py's output. `guide` re
 | `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action can remain semantically selectable. |
 | `renforge_hover_element` | Move the pointer over a control by ID or text without clicking. Supports `exact`, `screen`, and `expected_frame_id`. Refused with `UI element has no pointer target` when other controls take every point of it. |
 | `renforge_get_ui_element_bounds` | Report `focus_bounds` and, for `ImageButton` controls, rendered `painted_bounds` for the active state. Returns `painted_bounds_available: false` with a reason when the painted content cannot be measured. |
-| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point; it is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |
+| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point; it is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. A control with neither an action to run nor a point to click (no click point, bounds or focus rectangle) is refused with `UI element has no pointer target` (`no pointer target` from `renforge_select_choice`, `no_pointer_target` from `renforge_act`). |
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
-| `renforge_click_at` | Click logical or source-capture pixels; pass `expected_frame_id=observation.frame` to map and guard pixels from a delivered gameplay image. Also accepts `expected_state`. |
+| `renforge_click_at` | Click logical or source-capture pixels; pass `expected_frame_id=observation.frame` to map and guard pixels from a delivered gameplay image. Also accepts `expected_state`. On a game displayable that decides hover while rendering, the pointer rests on the point for a fixed 0.1 s before the press, so a later hover update may miss the click; `expected_frame_id` / `expected_screenshot` are checked when the request arrives, not again before that delayed press. |
 | `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. `topmost` is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |
 | `renforge_capture_screenshot` | Persist the current frame as a named PNG under `<state>/captures/` and return `path`, `relative_path`, SHA-256, and dimensions for later diff/translation tools. `relative_path` and the `files_touched` receipt are relative to the project only when the capture is inside it; the state folder is normally outside the project, so they then name the file `path` names, in the receipt form (see Write receipts; on Windows `path` keeps `\`). |
 | `renforge_estimate_translation` | Estimate `dx`/`dy` between two saved PNGs with Pillow, returning `confidence`, `support`, and explicit unavailability when the measure is ambiguous. Search work is bounded; use a tighter region or lower `max_shift` when needed. |
@@ -1039,9 +1198,9 @@ with nothing in the mod, `raw_tail` holds the end of Ren'Py's output. `guide` re
 | --- | --- |
 | `renforge_eval` | Evaluate a Python expression in `store`. Use for diagnosis and development only. Open-world: requires `authorize=true` when `RENFORGE_POLICY=enforce`. |
 | `renforge_inspect_screen` | Inspect whether a screen is active and, when shown, return its layer, JSON-safe scope, and passed arguments. |
-| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`. |
+| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating their code (`id` asks buttons' actions whether they are selected or sensitive, as observe and Ren'Py do). Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read, when any could be read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
 | `renforge_get_var` | Read a store variable. |
-| `renforge_set_var` | Write a store variable. |
+| `renforge_set_var` | Write a store variable; the name must be a Python identifier that is not a keyword. |
 | `renforge_poll_events` | Read label, dialogue, confirmed ending, exception, and business events (`quick_save.completed`, `skip.stopped`, …) from a cursor. Events may carry `correlation_id` and `timestamp`. |
 | `renforge_get_errors` | Read recent bridge errors or bounded crash-file tails with mtimes and exit code when tracked. |
 | `renforge_wait_until` | Wait for exactly one `label`, `screen`, or `expr` condition with bounded `timeout` (maximum 120 seconds) and polling `interval`. Returns compact state by default (`state_profile=interaction`); pass `include` for extra fields and `state_profile=full` only when needed. |
@@ -1099,9 +1258,10 @@ The result reports `placeholders`, the number of files materialized by name
 only. Lint runs the project's `init` code before it checks anything, so a
 project whose `init` code reads an image or font can fail in the shadow and not
 in the game; a failed result with placeholders therefore carries a `hint`
-naming `RENFORGE_SHADOW_MEDIA=copy`. Override the limits with positive integers in the server's environment,
-for example by exporting them in the shell that then runs `renforge serve` (or
-in the MCP client's `env` for the server):
+naming `RENFORGE_SHADOW_MEDIA=copy`, unless that mode is already set. Override
+the limits with positive integers in the server's environment, for example by
+exporting them in the shell that then runs `renforge serve` (or in the MCP
+client's `env` for the server):
 
 ```bash
 export RENFORGE_SHADOW_MAX_FILES=25000
@@ -1127,8 +1287,9 @@ loads (`.rpy`/`.rpym` source, an orphan `.rpyc`/`.rpymc`, or `*_ren.py`): the
 scan never reads file contents, and all linked directories of one shadow share
 a cap of 50,000 entries and a 5-second budget checked between entries. The cap is
 fixed (the `RENFORGE_SHADOW_MAX_*` quotas do not raise it): a link scanned after
-it runs out reports `linked_directory_uninspectable`, so a project whose linked
-folders hold more cannot pass the source-complete gate. A hung network/UNC
+it runs out reports `linked_directory_uninspectable`, even one whose target is
+empty, so a project whose linked folders hold more cannot pass the
+source-complete gate. A hung network/UNC
 operation may still block until the OS call returns. If any
 source is found the reason is `linked_directory_with_source` and
 `complete=false` (and `ok=false`). If the target cannot be fully scanned (broken

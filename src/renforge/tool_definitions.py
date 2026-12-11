@@ -14,6 +14,7 @@ from .tool_schema import (
     _SCROLL_SCHEMA,
     _SEND_INPUT_ONEOF,
     _STATE_PROFILES,
+    _VARIABLE_NAME_SCHEMA,
     _WAIT_UNTIL_ONEOF,
     _enum,
     _limits,
@@ -578,20 +579,32 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_explain": ToolDefinition(
         description=(
             "Explain where game content is defined and what it does, read from the running game's loaded syntax "
-            "trees without evaluating anything. Works for games that ship only .rpa/.rpyc files. With no selector "
+            "trees without evaluating their code; only `id` runs game code, because it finds the control as "
+            "renforge_observe does, which asks each button's action whether it is selected or sensitive, as Ren'Py "
+            "itself does on every interaction. Works for games that ship only .rpa/.rpyc files. With no selector "
             "it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, "
             "plus file counts showing how many sources exist on disk. `label` returns the statements of a label, "
             "flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. "
             "`id` (a control id from renforge_observe) or `source` (a file:line from a control or input candidate) "
-            "returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it. "
+            "returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it; "
+            "when several `use` paths lead to an `id` control, `conditions` keeps only their shared leading "
+            "conditions and `paths` lists each (`paths_truncated` when some were left out). "
             "`search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, "
             "jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. "
-            "Results for a label, screen, id, or source also carry `values`: the current values of the plain "
-            "variables their conditions read. `variables` reads named store variables or dotted fields "
-            "(`player.day`, `persistent.seen_intro`) as data, so what is on screen can be checked "
-            "against the state of the playthrough; game objects come back as their simple public fields, and a "
-            "long list or dict lists its first entries with `size` and `truncated` (read a key by path: `ran.scene_a`). "
-            "Nothing is called or evaluated. Output is bounded by `limit`."
+            "Results for a label, screen, id, or source also carry `values` when any could be read: the current "
+            "values of the plain variables their conditions read (`values_truncated` names those cut short). "
+            "`variables` reads named "
+            "store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen "
+            "can be checked against the state of the playthrough. Values are read without running game code: "
+            "attributes come from the instance and class namespaces, so no function, method, property or "
+            "`__getattr__` of the game runs; a list, dict or set class the game defines shows its `type` and the "
+            "`entries` its base type holds; the variable's own game object comes back as its simple public instance "
+            "fields, and objects inside it as `<type>`; a dict key other than a plain string, number, bool or None "
+            "shows as `<type>`. Each value lists at most 40 entries per "
+            "container, 3 levels deep, 200 characters per string or dict key, and 400 values in all (an int wider "
+            "than 1024 bits shows as `<int: N bits>`); a long top-level "
+            "container adds `size`, and `truncated` with `cut` names what was cut short (a string key that is a "
+            "plain name can be read by path: `flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -601,16 +614,17 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active game session.",
-            "label": "Label name to explain. Pass at most one of label, screen, id, or source.",
-            "screen": "Screen name to explain. Pass at most one of label, screen, id, or source.",
+            "label": "Label name to explain. Pass at most one of label, screen, id, source, or search.",
+            "screen": "Screen name to explain. Pass at most one of label, screen, id, source, or search.",
             "id": "Control id from renforge_observe to trace back to its screen-language statement.",
             "source": "A `file:line` reported as `source` by renforge_observe controls or input candidates.",
             "query": "Index only: case-insensitive substring to filter label and screen names.",
             "search": "Case-insensitive text to find in all loaded statements, including Python source.",
             "variables": (
                 "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. "
-                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read; "
-                "with more, the reply has `truncated: true`."
+                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read, "
+                "and reading stops once the values reach 16 MiB encoded; names left out make the reply "
+                "`truncated: true`."
             ),
             "limit": "Maximum statements, nodes, or index entries to return (1-2000, default 200).",
         },
@@ -621,7 +635,6 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "source": {"type": "string"},
             "query": {"type": "string"},
             "search": {"type": "string"},
-            "variables": {"type": "array", "items": {"type": "string"}},
             "limit": _limits(1, 2000),
         },
     ),
@@ -642,17 +655,20 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             'Look at the running game: one compact snapshot of the current interaction. Read forward first. '
             'dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause '
-            'that ends by itself; act with no id waits it out. choose: the game waits for a decision; act on one '
-            'of controls (or a key from keys). none: nothing known moves it on; check omitted, input_candidates, '
+            'that normally ends by itself; act with no id waits it out (a hard pause with no delay does not end by '
+            'itself). choose: the game waits for a decision; act on one '
+            'of controls (or a key from keys). none: nothing known moves it on; check omitted, keys, input_candidates, '
             'and the screenshot. dialogue is the current line (who, what). controls are the gameplay buttons, '
             'choices, inputs, bars, and drags, each with the id to pass to renforge_act, its text, action, '
             'operations (click, text, value, drop), and source (file:line). chrome is the game\'s interface '
             '(quick menu, and buttons whose only actions open menus, save, skip, or roll back), reduced to id and '
             'text; it becomes controls only when nothing else moves the game on (a disclaimer\'s Continue). '
-            'Buttons on screens kept up across lines (a phone or codex HUD) stay controls, but never stop a line '
-            'from being continued. keys lists the screens\' own key bindings ("Press SPACE to continue") with '
-            'the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason) means '
-            'the screen is still changing: observe again before acting on a control. seen=true means this line, '
+            'Buttons on screens kept up across lines (kept_up, such as a phone or codex HUD) stay controls, but '
+            'never stop a line from being continued. keys lists the screens\' own key bindings ("Press SPACE to '
+            'go on") with the binding, its action, and the key/<name> to send. readout is other text on screen. '
+            'stable=false (with unstable_reason transition, pause, or not_ready) means the screen is still '
+            'changing: observe again before acting on a control. label is the label holding the running '
+            'statement. seen=true means this line, '
             'menu, or hub already finished once since launch, so the playthrough is going in circles. '
             'lifecycle.phase is playing, main_menu, ended, or unknown; ended needs a confirmed root script '
             'return, so a main menu alone is not an ending. game_error is set while Ren\'Py\'s exception screen '
@@ -660,7 +676,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             'SHA-256; frame describes the capture). Fields that are empty or at their default are left out; '
             'renforge_explain(id=...) returns a control\'s full record and the code behind it. Text tags are '
             'removed from dialogue and readout. input_candidates are custom displayables that handle input '
-            'themselves; their action is unknown.'
+            'themselves; their action is unknown. Without a running game the reply is ok=false with code '
+            'NO_RUNNING_GAME, or GAME_STARTING while it starts.'
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -685,7 +702,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "observation's keys say which ones a screen binds). "
             "value is the control's input: text for an input field (submitted with Enter), a number for a bar, "
             "{x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or "
-            "true/false to hold/release a key; a control that takes none ignores it. Omit id to continue from "
+            "true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from "
             "the observed state: narration and pauses are skipped, and a line that only has optional buttons "
             "beside it is clicked past as a reader would. After the input the game progresses with bounded "
             "native skip (preferences restored) until a choice, input, custom screen, ending, a line already "
@@ -694,8 +711,11 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "unknown, or none), the next compact observation, observation_status, and progress (stop, steps, "
             "crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue "
             "(a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; "
-            "main_menu is a menu without ending evidence. Never repeat a successful or uncertain action only "
-            "because the follow-up observation failed."
+            "main_menu is a menu without ending evidence; error means the game raised an exception "
+            "(observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own "
+            "progression check failed (the top-level ok is the action). Never repeat a successful or uncertain "
+            "action only because the follow-up observation failed. Without a running game the reply is ok=false "
+            "with code NO_RUNNING_GAME, or GAME_STARTING while it starts."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -978,7 +998,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and "
             "returns focus hints when another element captures the hit test (`received_by`; null with "
-            "`unlisted_receiver=true` when the engine hit a widget the control list does not hold). Use "
+            "`unlisted_receiver=true` when the engine hit a widget the control list does not hold). A control with "
+            "neither an action to run nor a point to click is refused with `UI element has no pointer target`. Use "
             "`renforge_click_at` only as coordinate fallback."
         ),
         annotations=_ann(
@@ -1002,7 +1023,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_hover_element": ToolDefinition(
         description=(
             "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states "
-            "or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it."
+            "or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it, "
+            "or when it has neither bounds nor a focus rectangle."
         ),
         annotations=_ann(
             readOnlyHint=False,
@@ -1213,9 +1235,13 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active live session.",
-            "name": "Variable name to set.",
+            "name": (
+                "Store variable to set: a Python identifier that is not a keyword. A dotted name such as `a.b` "
+                "is refused."
+            ),
             "value": "Value to write to the variable (JSON-compatible serializable object).",
         },
+        parameter_schemas={"name": _VARIABLE_NAME_SCHEMA},
     ),
     "renforge_get_var": ToolDefinition(
         description=(
@@ -1414,7 +1440,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Project root of the live session.",
             "steps": (
                 "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, "
-                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`."
+                "`assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`. A `set` step maps "
+                "store variable names (Python identifiers that are not keywords) to values and writes nothing if any "
+                "name is refused."
             ),
             "name": "Scenario name used for logs and output grouping.",
             "timeout": "Total finite wall-time budget from 0 through 600 seconds.",

@@ -1,28 +1,527 @@
-"""A game folder is untrusted: a linked file in it must not make RenForge read
-and report a file elsewhere on the machine."""
+"""A game folder is untrusted: a link in it must not make RenForge read and
+report files elsewhere on the machine.
+
+Every project scan is covered: ``renforge_scan_project`` (``scan_project``),
+``renforge_assets`` (``analyze_assets``), ``renforge_find_references``
+(``find_references``), the dashboard's translation strings, script list and
+story-map signature.
+"""
 
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from renforge import scanner
 from renforge.assets import analyze_assets
 from renforge.mods import list_mods
-from renforge.save_isolation import list_host_slots
+from renforge.save_isolation import list_host_slots, parse_save_directory
 from renforge.scanner import scan_project
 from renforge.symbols import find_references
-from renforge.translation import list_translation_strings
+from renforge.translation import list_languages, list_translation_strings
+from renforge.ui.graph import _story_map_signature, resolve_game_file_path
+from renforge.ui import server as ui_server
+from renforge.ui.server import _list_script_files
+from renforge.util import files
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+SECRET = "elsewhere_token"
 
-SECRET = "aws_secret_access_key"
+needs_symlinks = pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+
+
+def _game(root: Path) -> Path:
+    game = root / "game"
+    game.mkdir(parents=True)
+    (game / "script.rpy").write_text("label start:\n    $ visible = 1\n    return\n", encoding="utf-8")
+    return game
+
+
+def _outside_tree(folder: Path) -> Path:
+    """A tree outside the project with a script, an image and a translation file."""
+    folder.mkdir(parents=True)
+    (folder / "other.rpy").write_text(
+        f'label leaked:\n    $ {SECRET} = 1\n    image leak = "{SECRET}.png"\n    show {SECRET}\n',
+        encoding="utf-8",
+    )
+    (folder / f"{SECRET}.png").write_bytes(b"")
+    (folder / "strings.rpy").write_text(
+        f'translate french strings:\n    old "{SECRET}"\n    new "{SECRET}"\n', encoding="utf-8"
+    )
+    return folder
+
+
+def _assert_no_scan_reports(root: Path, *, scripts: list[str]) -> None:
+    """No scan reports the outside tree; each still reports *scripts*."""
+    scanned = scan_project(str(root))
+    assert SECRET not in json.dumps(scanned) and "leaked" not in json.dumps(scanned)
+    assert [item["file"] for item in scanned["files"]] == scripts
+    assert find_references(root, SECRET)["occurrences"] == []
+    assert SECRET not in json.dumps(analyze_assets(root))
+    assert SECRET not in json.dumps(list_translation_strings(root, "french"))
+    assert _list_script_files(root)["files"] == scripts
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == scripts
+
+
+# --- a linked .rpy file -----------------------------------------------------
+
+
+@needs_symlinks
+def test_scans_skip_a_linked_script(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    outside = _outside_tree(tmp_path / "outside")
+    (game / "notes.rpy").symlink_to(outside / "other.rpy")
+    tl = game / "tl" / "french"
+    tl.mkdir(parents=True)
+    (tl / "linked.rpy").symlink_to(outside / "strings.rpy")
+
+    scanned = scan_project(str(root))
+    assert SECRET not in json.dumps(scanned) and "leaked" not in json.dumps(scanned)
+    assert [item["file"] for item in scanned["files"]] == ["game/script.rpy"]
+    assert find_references(root, SECRET)["occurrences"] == []
+    assert find_references(root, "visible")["pagination"]["returned"] == 1
+    assert SECRET not in json.dumps(analyze_assets(root))
+    assert SECRET not in json.dumps(list_translation_strings(root, "french"))
+    assert _list_script_files(root)["files"] == ["game/script.rpy"]
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == ["game/script.rpy"]
+    assert resolve_game_file_path(root, "game/notes.rpy")["ok"] is False
+
+
+# --- a game/ folder that is a link ------------------------------------------
+
+
+def _linked_game(tmp_path: Path, target: Path) -> Path:
+    """A project whose game/ is a link (a junction on Windows) to *target*, which holds script.rpy."""
+    target.mkdir(parents=True)
+    (target / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    root = tmp_path / "project"
+    root.mkdir(exist_ok=True)
+    _link_folder(root / "game", target)
+    return root
+
+
+# Each scan, run on a project whose game/ is a link that stays inside it.
+_SCANS_OF_A_LINKED_GAME = {
+    "scan_project": lambda root: [item["file"] for item in scan_project(str(root))["files"]]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "find_references": lambda root: len(find_references(root, "start")["occurrences"]) == 1,
+    "analyze_assets": lambda root: analyze_assets(root)["asset_files"] == ["picture.png"],
+    "list_languages": lambda root: list_languages(root) == ["french"],
+    "list_translation_strings": lambda root: [row["tr"] for row in list_translation_strings(root, "french")]
+    == ["Bonjour"],
+    "_list_script_files": lambda root: _list_script_files(root)["files"]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "_story_map_signature": lambda root: [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]]
+    == ["game/script.rpy", "game/tl/french/strings.rpy"],
+    "resolve_game_file_path": lambda root: resolve_game_file_path(root, "game/script.rpy")["ok"] is True,
+    "parse_save_directory": lambda root: parse_save_directory(root) == "linked-1",
+}
+
+
+@pytest.mark.parametrize("scan", sorted(_SCANS_OF_A_LINKED_GAME))
+def test_every_scan_reads_a_game_folder_linked_inside_the_project(tmp_path: Path, scan: str) -> None:
+    """The scan root itself may be a link that stays inside the project; every scan reads through it."""
+    target = tmp_path / "project" / "src_game"
+    root = _linked_game(tmp_path, target)
+    (target / "script.rpy").write_text(
+        'define config.save_directory = "linked-1"\nlabel start:\n    return\n', encoding="utf-8"
+    )
+    (target / "picture.png").write_bytes(b"")
+    (target / "tl" / "french").mkdir(parents=True)
+    (target / "tl" / "french" / "strings.rpy").write_text(
+        'translate french strings:\n    old "Hello"\n    new "Bonjour"\n', encoding="utf-8"
+    )
+    assert _SCANS_OF_A_LINKED_GAME[scan](root)
+
+
+def test_a_game_folder_linked_out_of_the_project_is_refused_by_every_scan(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    root = _linked_game(tmp_path, outside)
+    _outside_tree(outside / "tl" / "french")
+
+    assert scan_project(str(root))["files"] == []
+    assert find_references(root, "start")["occurrences"] == []
+    assert "error" in analyze_assets(root)
+    assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == []
+    assert _list_script_files(root)["files"] == []
+    assert resolve_game_file_path(root, "game/script.rpy")["ok"] is False
+    assert _story_map_signature(root)[0] == ()
+
+
+# --- a linked folder under game/ (junctions included) -----------------------
 
 
 @pytest.fixture
-def project(tmp_path: Path) -> Path:
+def junction_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Real folders named ``junction`` that util.files reports as links leading out of the project.
+
+    A Windows junction is not a symlink, and os.walk and pathlib may enter
+    one depending on the Python version. Marking real folders through
+    is_link and resolves_inside, the checks walk_project makes, runs that
+    case on every platform.
+    """
+    root = tmp_path / "project"
+    game = _game(root)
+    _outside_tree(game / "junction")
+    _outside_tree(game / "tl" / "french" / "junction")
+    real_is_link, real_inside = files.is_link, files.resolves_inside
+    monkeypatch.setattr(files, "is_link", lambda path: Path(path).name == "junction" or real_is_link(path))
+    monkeypatch.setattr(
+        files, "resolves_inside", lambda path, root: Path(path).name != "junction" and real_inside(path, root)
+    )
+    return root
+
+
+def test_walk_project_prunes_linked_folders_that_lead_out(junction_project: Path) -> None:
+    walked = files.walk_project(junction_project / "game", junction_project)
+    seen = [Path(folder).name for folder, _dirs, _files in walked]
+    assert "junction" not in seen and "french" in seen
+
+
+def test_scans_do_not_walk_into_a_linked_folder_that_leads_out(junction_project: Path) -> None:
+    _assert_no_scan_reports(junction_project, scripts=["game/script.rpy"])
+    assert not any("junction" in name for name in analyze_assets(junction_project)["asset_files"])
+
+
+def test_walk_project_prunes_a_folder_whose_link_state_cannot_be_read(tmp_path: Path, monkeypatch) -> None:
+    (tmp_path / "unreadable").mkdir()
+    real = files.is_link
+
+    def refuse(path):
+        if Path(path).name == "unreadable":
+            raise PermissionError("cannot read attributes")
+        return real(path)
+
+    monkeypatch.setattr(files, "is_link", refuse)
+    assert [dirs for _root, dirs, _files in files.walk_project(tmp_path, tmp_path)] == [[]]
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that root bypasses")
+def test_walk_project_prunes_a_folder_it_may_list_but_not_search(tmp_path: Path) -> None:
+    """Read without search permission: the child's name is listed but lstat fails; the walk goes on."""
+    (tmp_path / "a_readable").mkdir()
+    (tmp_path / "a_readable" / "kept.rpy").write_text("", encoding="utf-8")
+    listed_only = tmp_path / "listed_only"
+    (listed_only / "child").mkdir(parents=True)
+    listed_only.chmod(0o600)
+    try:
+        walked = {Path(root).name: sorted(names) for root, _dirs, names in files.walk_project(tmp_path, tmp_path)}
+    finally:
+        listed_only.chmod(0o700)
+    assert walked["a_readable"] == ["kept.rpy"]
+    assert "child" not in walked
+
+
+# Windows reparse tags: a name surrogate (symlink, junction, WSL symlink)
+# redirects; a cloud-file placeholder (OneDrive Files On-Demand), a
+# deduplicated file or an AF_UNIX socket does not. An unreadable tag counts
+# as a link.
+_REPARSE_TAGS = [
+    (0xA000000C, True),
+    (0xA0000003, True),
+    (0xA000001D, True),
+    (0, True),
+    (0x9000601A, False),
+    (0x80000013, False),
+    (0x80000023, False),
+]
+_REPARSE_IDS = ["symlink", "junction", "wsl-symlink", "unreadable-tag", "cloud", "dedup", "af-unix"]
+
+
+def _fake_reparse(monkeypatch, name: str, tag: int) -> None:
+    """Make util.files see the folder *name* as a Windows reparse point with *tag*."""
+    real_lstat = files._lstat
+
+    def lstat(path):
+        st = real_lstat(path)
+        if Path(path).name != name:
+            return st
+        # FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT
+        return SimpleNamespace(st_mode=st.st_mode, st_file_attributes=0x410, st_reparse_tag=tag)
+
+    monkeypatch.setattr(files, "_windows", lambda: True)
+    monkeypatch.setattr(files, "_lstat", lstat)
+
+
+@pytest.mark.parametrize(("tag", "link"), _REPARSE_TAGS, ids=_REPARSE_IDS)
+def test_is_link_counts_only_name_surrogate_reparse_points(tmp_path: Path, monkeypatch, tag: int, link: bool) -> None:
+    (tmp_path / "synced").mkdir()
+    _fake_reparse(monkeypatch, "synced", tag)
+    assert files.is_link(tmp_path / "synced") is link
+
+
+@pytest.mark.parametrize(("tag", "link"), _REPARSE_TAGS, ids=_REPARSE_IDS)
+def test_walk_project_checks_where_a_reparse_folder_leads_only_when_it_is_a_link(
+    tmp_path: Path, monkeypatch, tag: int, link: bool
+) -> None:
+    """A link is resolved and must stay inside game/; any other folder lies inside its parent."""
+    root = tmp_path / "project"
+    game = _game(root)
+    for name in ("synced", "leaving"):
+        (game / name).mkdir()
+        (game / name / "chapter.rpy").write_text("label chapter:\n    return\n", encoding="utf-8")
+    _fake_reparse(monkeypatch, "synced", tag)
+    _fake_reparse(monkeypatch, "leaving", tag)
+    real_inside = files.resolves_inside
+    # "leaving" stands for a folder whose target lies outside game/ if it redirects.
+    monkeypatch.setattr(
+        files, "resolves_inside", lambda path, tree: Path(path).name != "leaving" and real_inside(path, tree)
+    )
+    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(game)]
+    assert "synced" in walked
+    assert ("leaving" in walked) is not link
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    """A real directory junction on Windows, a symlink elsewhere."""
+    if sys.platform == "win32":
+        import _winapi
+
+        try:
+            _winapi.CreateJunction(str(target), str(link))
+        except (AttributeError, OSError):
+            completed = subprocess.run(
+                ["cmd", "/c", "mklink", "/J", str(link), str(target)], capture_output=True, check=False
+            )
+            if completed.returncode != 0:
+                pytest.skip("cannot create a directory junction here")
+    else:
+        link.symlink_to(target, target_is_directory=True)
+
+
+def test_folder_links_inside_game_and_link_loops_end(tmp_path: Path, monkeypatch) -> None:
+    """On Windows real junctions, on POSIX symlinks: links inside game/ are walked, loops end."""
+    root = tmp_path / "project"
+    game = _game(root)
+    for folder, name in (("parts", "x.rpy"), ("m1", "a.rpy"), ("m2", "b.rpy")):
+        (game / folder).mkdir()
+        (game / folder / name).write_text(f"label {folder}_label:\n    return\n", encoding="utf-8")
+    _link_folder(game / "alias", game / "parts")
+    _link_folder(game / "parts" / "back", game)  # back to an ancestor
+    _link_folder(game / "m1" / "to2", game / "m2")  # mutual links
+    _link_folder(game / "m2" / "to1", game / "m1")
+    # Fail, rather than hang, if a loop is walked.
+    real_walk = files.walk_project
+
+    def bounded_walk(*args, **kwargs):
+        for count, entry in enumerate(real_walk(*args, **kwargs)):
+            assert count < 50, "the walk did not end"
+            yield entry
+
+    monkeypatch.setattr(scanner, "walk_project", bounded_walk)
+    monkeypatch.setattr(ui_server, "walk_project", bounded_walk)
+
+    listed = [item["file"] for item in scan_project(str(root))["files"]]
+    assert {"game/script.rpy", "game/parts/x.rpy", "game/m1/a.rpy", "game/m2/b.rpy"} <= set(listed)
+    # Each script once directly, at most once more through a link; never through a loop.
+    assert len(listed) <= 6, listed
+    assert not any("/back/" in path or ("to1" in path and "to2" in path) for path in listed), listed
+    assert set(_list_script_files(root)["files"]) == set(listed)
+
+
+def test_walk_project_does_not_enter_a_link_to_an_ancestor_of_its_top(tmp_path: Path) -> None:
+    """Walking game/tl/french inside game/: a link up to game/ would walk the language again."""
+    game = _game(tmp_path / "project")
+    french = game / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "up", game)
+    walked = [Path(folder).name for folder, _dirs, _names in files.walk_project(french, game)]
+    assert walked == ["french"]
+
+
+def test_a_tl_folder_linked_elsewhere_in_the_project_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    _outside_tree(root / "shared_tl" / "french")
+    _link_folder(game / "tl", root / "shared_tl")
+
+    assert list_languages(root) == []
+    assert list_translation_strings(root, "french") == []
+
+
+def test_a_link_swapped_after_the_check_is_not_read(tmp_path: Path, monkeypatch) -> None:
+    """The path checked is the path read: a link swapped between check and read changes nothing."""
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "lib").mkdir()
+    (game / "lib" / "real.rpy").write_text("label real_label:\n    return\n", encoding="utf-8")
+    outside = _outside_tree(tmp_path / "outside")
+    race = game / "race.rpy"
+    try:
+        race.symlink_to(game / "lib" / "real.rpy")
+    except OSError:
+        pytest.skip("symlinks are not available")
+    checked = files.scan_target
+
+    def check_then_swap(path, tree, **kwargs):
+        result = checked(path, tree, **kwargs)
+        if Path(path).name == "race.rpy":
+            race.unlink()
+            race.symlink_to(outside / "other.rpy")
+        return result
+
+    monkeypatch.setattr(files, "scan_target", check_then_swap)
+    text = files.read_project_text(race, game.resolve())
+    assert "real_label" in text and SECRET not in text
+
+
+@needs_symlinks
+def test_dangling_and_looping_links_are_not_listed(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "dangling.rpy").symlink_to(game / "lib" / "nope.rpy")
+    (game / "loop1.rpy").symlink_to(game / "loop2.rpy")
+    (game / "loop2.rpy").symlink_to(game / "loop1.rpy")
+    scripts = ["game/script.rpy"]
+    assert [item["file"] for item in scan_project(str(root))["files"]] == scripts
+    assert _list_script_files(root)["files"] == scripts
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]] == scripts
+
+
+def test_scans_do_not_walk_into_a_real_linked_folder_that_leads_out(tmp_path: Path) -> None:
+    """On Windows a real junction, on POSIX a real symlink, under game/ and game/tl/<language>/."""
+    root = tmp_path / "project"
+    game = _game(root)
+    outside = _outside_tree(tmp_path / "outside")
+    (game / "tl" / "french").mkdir(parents=True)
+    _link_folder(game / "junction", outside)
+    _link_folder(game / "tl" / "french" / "junction", outside)
+    assert files.is_link(game / "junction")
+
+    seen = [Path(folder).name for folder, _dirs, _names in files.walk_project(game, root)]
+    assert "junction" not in seen and "french" in seen
+    _assert_no_scan_reports(root, scripts=["game/script.rpy"])
+
+
+def test_a_language_folder_linked_out_of_the_project_is_not_read(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "tl").mkdir()
+    _link_folder(game / "tl" / "french", _outside_tree(tmp_path / "outside"))
+
+    assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == []
+    _assert_no_scan_reports(root, scripts=["game/script.rpy"])
+
+
+# --- links that stay inside game/ -------------------------------------------
+
+
+@needs_symlinks
+def test_a_link_is_followed_only_to_a_script_inside_game(tmp_path: Path) -> None:
+    """Ren'Py loads a linked script wherever it points; the scans follow one only inside game/."""
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "script.rpy").write_text("label start:\n    jump common\n", encoding="utf-8")
+    (game / "lib").mkdir()
+    (game / "lib" / "common_impl.rpy").write_text("label common:\n    return\n", encoding="utf-8")
+    (game / "common.rpy").symlink_to(Path("lib") / "common_impl.rpy")
+    # Not followed: RenForge's own state, another project file, a non-script in game/.
+    for folder, name in ((root / ".renforge", "state.rpy"), (root / "shared", "other.rpy"), (game / "lib", "notes.txt")):
+        folder.mkdir(exist_ok=True)
+        (folder / name).write_text(f"label leaked:\n    $ {SECRET} = 1\n    show {SECRET}\n", encoding="utf-8")
+    (game / "state.rpy").symlink_to(root / ".renforge" / "state.rpy")
+    # Nor a translation file or language folder that leads out of game/.
+    (game / "tl" / "french").mkdir(parents=True)
+    (root / ".renforge" / "tl.rpy").write_text(
+        f'translate french strings:\n    old "{SECRET}"\n    new "x"\n', encoding="utf-8"
+    )
+    (game / "tl" / "french" / "linked.rpy").symlink_to(root / ".renforge" / "tl.rpy")
+    (root / "shared" / "spanish").mkdir(parents=True)
+    (game / "tl" / "spanish").symlink_to(root / "shared" / "spanish", target_is_directory=True)
+    (game / "other.rpy").symlink_to(root / "shared" / "other.rpy")
+    (game / "notes.rpy").symlink_to(game / "lib" / "notes.txt")
+    # A link back to game/ or to the project root is not walked.
+    (game / "back").symlink_to(game, target_is_directory=True)
+    (game / "up").symlink_to(root, target_is_directory=True)
+    scripts = ["game/common.rpy", "game/lib/common_impl.rpy", "game/script.rpy"]
+
+    assert list_translation_strings(root, "french") == []
+    assert list_languages(root) == ["french"]
+    scanned = scan_project(str(root))
+    assert SECRET not in json.dumps(scanned) and "leaked" not in json.dumps(scanned)
+    assert sorted(item["file"] for item in scanned["files"]) == scripts
+    assert scanned["unresolved_targets"] == []
+    assert find_references(root, SECRET)["occurrences"] == []
+    assert {item["file"] for item in find_references(root, "common")["occurrences"]} == set(scripts)
+    assert SECRET not in json.dumps(analyze_assets(root))
+    assert _list_script_files(root)["files"] == scripts
+    assert sorted(Path(entry[0]).as_posix() for entry in _story_map_signature(root)[0]) == scripts
+    for script in scripts:
+        assert resolve_game_file_path(root, script)["ok"] is True, script
+    for script in ("game/state.rpy", "game/other.rpy", "game/notes.rpy"):
+        assert resolve_game_file_path(root, script)["ok"] is False, script
+
+
+# --- which names are scripts ------------------------------------------------
+
+UNLOADED = "unloaded_token"
+LOADED = "loaded_token"
+
+
+@pytest.fixture
+def named_project(tmp_path: Path) -> Path:
+    """Ren'Py loads only names ending in lower-case ``.rpy``, on every OS.
+
+    ``renpy/script.py`` filters with ``fn.endswith(".rpy")`` on the name as
+    listed, so ``Other.RPY`` is not part of the game. pathlib's ``glob``
+    matches ``*.rpy`` case-insensitively on Windows, so the scans that used
+    it reported such a file there.
+    """
+    root = tmp_path / "project"
+    game = _game(root)
+    (game / "Other.RPY").write_text(f"label unloaded:\n    $ {UNLOADED} = 1\n", encoding="utf-8")
+    tl = game / "tl" / "french"
+    tl.mkdir(parents=True)
+    (tl / "Strings.RPY").write_text(
+        f'translate french strings:\n    old "{UNLOADED}"\n    new "{UNLOADED}"\n', encoding="utf-8"
+    )
+    # A lower-case control under another name, so a case-insensitive volume keeps both.
+    (tl / "loaded.rpy").write_text(
+        f'translate french strings:\n    old "{LOADED}"\n    new "{LOADED}"\n', encoding="utf-8"
+    )
+    return root
+
+
+def test_scans_report_only_the_scripts_renpy_loads(named_project: Path) -> None:
+    loaded = ["game/script.rpy", "game/tl/french/loaded.rpy"]
+    assert [item["file"] for item in scan_project(str(named_project))["files"]] == loaded
+    assert find_references(named_project, UNLOADED)["occurrences"] == []
+    assert [item["file"] for item in find_references(named_project, "visible")["occurrences"]] == ["game/script.rpy"]
+    strings = json.dumps(list_translation_strings(named_project, "french"))
+    assert UNLOADED not in strings and LOADED in strings
+    assert _list_script_files(named_project)["files"] == loaded
+    assert [Path(entry[0]).as_posix() for entry in _story_map_signature(named_project)[0]] == loaded
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason="needs POSIX permissions that bind")
+def test_the_dashboard_script_list_skips_an_unreadable_folder(named_project: Path) -> None:
+    """pathlib's rglob skipped it too (3.11 drops PermissionError, 3.12+ any OSError)."""
+    locked = named_project / "game" / "locked"
+    locked.mkdir()
+    (locked / "hidden.rpy").write_text("label hidden:\n    return\n", encoding="utf-8")
+    locked.chmod(0)
+    try:
+        assert _list_script_files(named_project) == {
+            "ok": True,
+            "files": ["game/script.rpy", "game/tl/french/loaded.rpy"],
+        }
+    finally:
+        locked.chmod(0o700)
+
+
+# --- fork-only: renforge_mod and the host save listing ---------------------
+
+
+@pytest.fixture
+def fork_project(tmp_path: Path) -> Path:
     root = tmp_path / "project"
     game = root / "game"
     game.mkdir(parents=True)
@@ -38,78 +537,106 @@ def project(tmp_path: Path) -> Path:
     return root
 
 
-def test_find_references_skips_a_linked_script(project: Path) -> None:
-    assert find_references(project, SECRET)["occurrences"] == []
-    assert find_references(project, "visible")["pagination"]["returned"] == 1
-
-
-def test_scan_skips_a_linked_script(project: Path) -> None:
-    result = scan_project(str(project))
-    assert SECRET not in json.dumps(result)
-    assert "leaked" not in json.dumps(result)
-    assert [item["file"] for item in result["files"]] == ["game/script.rpy"]
-
-
-def test_assets_skip_a_linked_script(project: Path) -> None:
-    result = analyze_assets(project)
-    assert SECRET not in json.dumps(result)
-
-
-def test_translation_strings_skip_a_linked_file(project: Path, tmp_path: Path) -> None:
-    tl = project / "game" / "tl" / "french"
-    tl.mkdir(parents=True)
-    outside = tmp_path / "outside" / "tl.rpy"
-    outside.write_text(f'translate french strings:\n    old "{SECRET}"\n    new "x"\n', encoding="utf-8")
-    (tl / "linked.rpy").symlink_to(outside)
-    assert SECRET not in json.dumps(list_translation_strings(project, "french"))
-
-
-def test_mod_manifest_entries_outside_the_mod_are_not_probed(project: Path, tmp_path: Path) -> None:
-    mod = project / "game" / "mods" / "shipped"
+@needs_symlinks
+def test_mod_manifest_entries_outside_the_mod_are_not_probed(fork_project: Path, tmp_path: Path) -> None:
+    mod = fork_project / "game" / "mods" / "shipped"
     mod.mkdir(parents=True)
     probe = tmp_path / "outside" / "exists.rpy"
     probe.write_text("", encoding="utf-8")
     (mod / "renforge-mod.json").write_text(
         json.dumps({"files": [str(probe), "../../../../outside/exists.rpy"]}), encoding="utf-8"
     )
-    [listed] = list_mods(project)["mods"]
+    [listed] = list_mods(fork_project)["mods"]
     # Both entries would exist if probed; they are reported missing unchecked.
     assert listed["missing"] == sorted([str(probe), "../../../../outside/exists.rpy"])
 
 
-def test_a_linked_mod_manifest_is_not_read(project: Path, tmp_path: Path) -> None:
-    mod = project / "game" / "mods" / "linked"
+@needs_symlinks
+def test_a_linked_mod_manifest_is_not_read(fork_project: Path, tmp_path: Path) -> None:
+    mod = fork_project / "game" / "mods" / "linked"
     mod.mkdir(parents=True)
     outside = tmp_path / "outside" / "manifest.json"
     outside.write_text(json.dumps({"files": ["a.rpy"]}), encoding="utf-8")
     (mod / "renforge-mod.json").symlink_to(outside)
-    assert list_mods(project)["mods"] == []
+    assert list_mods(fork_project)["mods"] == []
 
 
-def test_save_slot_listing_ignores_a_linked_sidecar(project: Path, tmp_path: Path) -> None:
-    saves = project / "game" / "saves"
+@needs_symlinks
+def test_save_slot_listing_ignores_a_linked_sidecar(fork_project: Path, tmp_path: Path) -> None:
+    saves = fork_project / "game" / "saves"
     saves.mkdir()
     secret = tmp_path / "outside" / "secret.json"
     secret.write_text(json.dumps({"_save_name": SECRET}), encoding="utf-8")
     (saves / "1-1-LT1.save").write_bytes(b"SLOT")
     (saves / "1-1-LT1.save.json").symlink_to(secret)
-    listed = list_host_slots(project, home=tmp_path / "home")
+    listed = list_host_slots(fork_project, home=tmp_path / "home")
     assert [item["extra_info"] for item in listed["slots"]] == [""]
 
 
-def test_a_game_folder_linked_out_of_the_project_is_not_scanned(tmp_path: Path) -> None:
-    elsewhere = tmp_path / "home"
-    elsewhere.mkdir()
-    (elsewhere / "private.rpy").write_text(f"label leaked:\n    $ {SECRET} = 1\n", encoding="utf-8")
-    (elsewhere / "tl" / "french").mkdir(parents=True)
-    (elsewhere / "tl" / "french" / "x.rpy").write_text(
-        f'translate french strings:\n    old "{SECRET}"\n    new "x"\n', encoding="utf-8"
-    )
-    root = tmp_path / "project"
-    root.mkdir()
-    (root / "game").symlink_to(elsewhere, target_is_directory=True)
+# --- each folder is walked once ---------------------------------------------
 
-    assert find_references(root, SECRET)["occurrences"] == []
-    assert SECRET not in json.dumps(scan_project(str(root)))
-    assert SECRET not in json.dumps(analyze_assets(root))
-    assert list_translation_strings(root, "french") == []
+
+def test_walk_project_walks_each_real_folder_once(tmp_path: Path) -> None:
+    """Links to folders inside game/ add no work: each real folder is walked once, under its own path.
+
+    A link to a nested folder is listed with its parent, before the parent
+    is walked, so without the rule both the link and the plain path walked
+    it; a chain of links to ever deeper folders walked the deepest one once
+    per link.
+    """
+    game = _game(tmp_path / "project")
+    chain = game.joinpath(*(f"d{i}" for i in range(8)))
+    chain.mkdir(parents=True)
+    for index in range(50):
+        (chain / f"s{index}.rpy").write_text("label x:\n", encoding="utf-8")
+    folder = game
+    for depth in range(8):
+        folder = folder / f"d{depth}"
+        _link_folder(game / f"l{depth}", folder)
+    for sibling in range(4):
+        (game / f"a{sibling}" / "b").mkdir(parents=True)
+        (game / f"a{sibling}" / "b" / "s.rpy").write_text("label y:\n", encoding="utf-8")
+        _link_folder(game / f"link{sibling}", game / f"a{sibling}" / "b")
+
+    walked = [(Path(folder), names) for folder, _dirs, names in files.walk_project(game, game)]
+    folders = [path.relative_to(game).as_posix() for path, _names in walked]
+    assert len(folders) == len(set(folders)) == 1 + 8 + 4 * 2, folders
+    assert not any(part.startswith("l") for path in folders for part in path.split("/")), folders
+    assert sum(len(names) for _path, names in walked) == 1 + 50 + 4
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["sub-first", "shared-first"])
+def test_a_link_to_a_folder_holding_another_links_target_is_still_walked(
+    tmp_path: Path, monkeypatch, reverse: bool
+) -> None:
+    """tl/french/a leads to shared/sub and tl/french/b to shared: in either order, all of shared is read once."""
+    root = tmp_path / "project"
+    game = _game(root)
+    shared = game / "shared"
+    (shared / "sub").mkdir(parents=True)
+    (shared / "other.rpy").write_text('translate french other_line:\n    e "Bonjour"\n', encoding="utf-8")
+    (shared / "sub" / "inner.rpy").write_text('translate french inner_line:\n    e "Salut"\n', encoding="utf-8")
+    french = game / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "a", shared / "sub")
+    _link_folder(french / "b", shared)
+    real_walk = os.walk
+
+    def ordered_walk(top, *args, **kwargs):
+        for current, dirs, names in real_walk(top, *args, **kwargs):
+            dirs.sort(reverse=reverse)  # in place: the links are seen in this order
+            yield current, dirs, names
+
+    monkeypatch.setattr(files.os, "walk", ordered_walk)
+    ids = sorted(entry["id"] for entry in list_translation_strings(root, "french"))
+    assert ids == ["inner_line", "other_line"]
+
+
+def test_a_link_back_to_a_folder_holding_the_walk_is_still_a_loop(tmp_path: Path) -> None:
+    game = _game(tmp_path / "project")
+    french = game / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "up", game / "tl")
+    _link_folder(french / "top", game)
+    walked = [Path(folder) for folder, _dirs, _names in files.walk_project(french, game.resolve())]
+    assert walked == [french]

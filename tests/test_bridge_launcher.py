@@ -669,6 +669,30 @@ def test_partial_savedir_cleanup_still_reports_the_paths_it_removed(
     assert surviving_file.exists()
 
 
+def test_cleanup_listing_prunes_a_folder_whose_link_state_cannot_be_read(monkeypatch, tmp_path: Path) -> None:
+    """is_link raises the lstat error itself; the stop receipt walk lists that folder and goes on."""
+    from renforge.bridge import launcher as launcher_module
+
+    session_root = tmp_path / "renforge-session-x"
+    unreadable = session_root / "home" / "locked"
+    (unreadable / "inner").mkdir(parents=True)
+    (session_root / "saves").mkdir()
+    (session_root / "saves" / "1-1-LT1.save").write_text("save", encoding="utf-8")
+
+    def is_link(path):
+        if Path(path) == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return False
+
+    monkeypatch.setattr(launcher_module, "is_link", is_link, raising=False)
+
+    listed = set(launcher_module._existing_paths(session_root))
+
+    assert unreadable in listed
+    assert unreadable / "inner" not in listed
+    assert session_root / "saves" / "1-1-LT1.save" in listed
+
+
 def test_cleanup_listing_never_walks_into_a_junction_in_the_session(monkeypatch, tmp_path: Path) -> None:
     """rmtree removes a junction without following it, so the listing for a partial-delete receipt must not walk it.
 
@@ -1320,6 +1344,44 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         'Exception: A translation for "Language" already exists.\n'
     )
     assert _game_error_line(traceback) == 'Exception: A translation for "Language" already exists.'
+    multiline = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 3, in script\n'
+        "Exception: startup failed\nadditional context\n"
+    )
+    assert _game_error_line(multiline) == "Exception: startup failed"
+    assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
+    assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
+
+
+# A game crash printed to stdout: its frames run through Ren'Py's display and
+# audio modules (and an install path naming x11 and wayland), but the error is
+# the game's own.
+_CRASH_THROUGH_ENGINE_MODULES = (
+    "Selected audio device: default\n"  # audio works; the exit is the NameError
+    "Full traceback:\n"
+    '  File "/opt/x11-wayland/renpy/display/core.py", line 2140, in run\n'
+    "    self.display.update()\n"
+    '  File "renpy/audio/audio.py", line 1126, in periodic\n'
+    "    audio_error = fail_on_audio()\n"
+    "NameError: name 'frame_rate' is not defined\n"
+)
+
+
+@pytest.mark.parametrize(("output", "code"), [
+    ("pygame_sdl2.error.error: No available video device\n", "DISPLAY_START_FAILED"),
+    ("Error: x11 not available\n", "DISPLAY_START_FAILED"),
+    ("Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED"),
+    ("pygame_sdl2.error: No available audio device\n", "AUDIO_INITIALIZATION_FAILED"),
+    ("Audio target 'pulseaudio' not available\n", "AUDIO_INITIALIZATION_FAILED"),
+    ("Unknown renderer: gles2\nException: startup failed\n", "RENPY_PROCESS_EXITED"),
+    (_CRASH_THROUGH_ENGINE_MODULES, "RENPY_PROCESS_EXITED"),
+])
+def test_an_exit_keeps_a_display_or_audio_code_only_on_its_own_failure_message(output: str, code: str) -> None:
+    """File paths, "Selected audio device" and "Unknown renderer" are not a display or audio failure."""
+    from renforge.bridge.launcher import _exit_failure_code
+
+    assert _exit_failure_code(output)[0] == code
 
 
 def test_an_old_game_error_report_does_not_fail_a_launch(monkeypatch, tmp_path: Path) -> None:
@@ -2590,7 +2652,7 @@ def test_windows_project_bridge_lock_helper_wiring_and_cleanup(tmp_path: Path, m
         called["val_dacl"] = True
         raise RuntimeError("DACL check failed")
 
-    monkeypatch.setattr("renforge.util.files.is_link", fake_is_link)
+    monkeypatch.setattr("renforge.util.files.is_link_or_reparse_point", fake_is_link)
     monkeypatch.setattr("renforge.util.files._win_set_protected_dacl", fake_win_set_dacl)
     monkeypatch.setattr("renforge.util.files._win_validate_protected_dacl", fake_win_val_dacl)
 
@@ -2642,6 +2704,48 @@ def test_windows_project_bridge_lock_helper_wiring_and_cleanup(tmp_path: Path, m
     assert called["set_dacl"] is True
     assert called["val_dacl"] is True
     assert called["closed_file"] is True
+
+
+def _a_placeholder(_path) -> bool:
+    return True
+
+
+def _unreadable_attributes(_path) -> bool:
+    from renforge.util.files import PrivatePathError
+
+    raise PrivatePathError("FILE_UNSAFE", "failed to inspect path attributes")
+
+
+@pytest.mark.parametrize("probe,message", [
+    (_a_placeholder, "must not be a reparse point"),
+    (_unreadable_attributes, "bridge lock path is unsafe"),
+])
+def test_windows_project_bridge_lock_refuses_any_reparse_point(tmp_path: Path, monkeypatch, probe, message) -> None:
+    """A reparse point that does not redirect (a cloud placeholder) is refused too, before anything opens."""
+    import types
+
+    from renforge.bridge.launcher import ProjectBridgeLock, _LockPathUnsafe
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.ModuleType("msvcrt"))
+    monkeypatch.setattr("renforge.util.files.is_link_or_reparse_point", probe)
+    monkeypatch.setattr("renforge.util.files.is_link", lambda path: False)
+    lock = ProjectBridgeLock(tmp_path)
+
+    with pytest.raises(_LockPathUnsafe, match=message):
+        lock._open_lock_file_windows()
+
+
+def test_is_link_or_reparse_point_on_posix(tmp_path: Path) -> None:
+    from renforge.util.files import is_link_or_reparse_point
+
+    plain = tmp_path / "plain"
+    plain.write_text("x", encoding="utf-8")
+    assert is_link_or_reparse_point(plain) is False
+    assert is_link_or_reparse_point(tmp_path / "missing") is False
+    if sys.platform != "win32":
+        link = tmp_path / "link"
+        link.symlink_to(plain)
+        assert is_link_or_reparse_point(link) is True
 
 
 def test_pipe_reader_immediate_unbuffered_stderr_reading() -> None:
@@ -2853,36 +2957,6 @@ def test_a_reader_thread_that_cannot_start_still_tears_the_game_down(monkeypatch
         launch_with_bridge(sdk, project)
     assert process.terminated is True
     assert not list((project_root / "game").glob("zzrenforge_*"))
-
-
-def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
-    monkeypatch, tmp_path: Path
-) -> None:
-    from renforge.bridge import launcher
-
-    session_root = tmp_path / "session"
-    session_root.mkdir()
-    process = _FakeProcess()
-    process.returncode = 0
-
-    def ownership_conflict(*_args, **_kwargs):
-        raise RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT")
-
-    monkeypatch.setattr(launcher, "remove_bridge_artifacts", ownership_conflict)
-    monkeypatch.setattr(launcher, "_REAP_ARTIFACT_SECONDS", 0.2)
-    released = threading.Event()
-
-    class _Lock:
-        owned_session_id = "session"
-        is_deferred = False
-
-        def release(self) -> None:
-            released.set()
-
-    launcher._teardown_failed_launch(process, False, tmp_path, session_root, _Lock())
-
-    assert not session_root.exists()
-    assert released.wait(5.0)
 
 
 def test_a_collision_whose_cleanup_fails_is_not_retried(monkeypatch, tmp_path: Path) -> None:
@@ -3179,3 +3253,192 @@ def test_a_state_folder_savedir_is_judged_by_where_the_launcher_lands_it(build, 
     else:
         assert _make_state_savedir(savedir) == str(expected)
         assert expected.is_dir() and not expected.is_symlink()
+
+
+@pytest.mark.parametrize(
+    ("removal_error", "reaped"),
+    [
+        (RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT"), True),
+        (FileNotFoundError("bridge file already gone"), False),
+    ],
+)
+def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
+    monkeypatch, tmp_path: Path, removal_error: Exception, reaped: bool
+) -> None:
+    # The reaper retried forever and removed the session root only after the
+    # bridge files, so an ownership conflict kept the temp folder and the
+    # project lock until RenForge exited.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    process = _FakeProcess()
+    process.returncode = 0
+
+    root_present_at_removal: list[bool] = []
+
+    def refuse(*_args, **_kwargs):
+        root_present_at_removal.append(session_root.exists())
+        raise removal_error
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", refuse)
+    # No real waiting: the reaper's retry window is already over.
+    monkeypatch.setattr(launcher, "_REAP_ARTIFACT_SECONDS", 0.0)
+    released = threading.Event()
+
+    class _Lock:
+        owned_session_id = "session"
+        is_deferred = False
+
+        def release(self) -> None:
+            released.set()
+
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+
+    if reaped:
+        assert released.wait(5.0)
+    assert not session_root.exists()
+    # The session folder went first, before any attempt on the bridge files.
+    assert root_present_at_removal and not any(root_present_at_removal)
+
+
+def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # The game is gone and the bridge files came off, but one file in the
+    # session folder was held open at the first removal. Nothing retried it.
+    # The folder is RenForge's own: retrying it must not keep the project
+    # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
+    import time
+
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    process = _FakeProcess()
+    process.returncode = 0
+    real_rmtree = launcher.shutil.rmtree
+    calls: list[int] = []
+
+    def held_once(path, *args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(launcher.shutil, "rmtree", held_once)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
+    released = threading.Event()
+
+    class _Lock:
+        owned_session_id = "session"
+        is_deferred = False
+
+        def release(self) -> None:
+            released.set()
+
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+
+    # Not deferred: the caller releases the lock at once.
+    assert lock.is_deferred is False and not released.is_set()
+    assert lock not in launcher._DEFERRED_LOCKS
+    give_up = time.monotonic() + 5.0
+    while session_root.exists() and time.monotonic() < give_up:
+        time.sleep(0.02)
+    assert not session_root.exists()
+    assert not released.is_set()
+
+
+class _FakeClock:
+    """A clock whose sleep only moves time forward, and runs a hook per sleep."""
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(len(self.sleeps))
+
+
+def test_failed_launch_cleanup_retries_a_session_folder_held_for_a_moment(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # A file in the session folder held open for a moment (a virus scan, an
+    # indexer) left the folder behind after a single removal attempt.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    real_remove = launcher._remove_session_root
+    attempts: list[int] = []
+
+    def held_three_times(path):
+        attempts.append(1)
+        return False if len(attempts) <= 3 else real_remove(path)
+
+    monkeypatch.setattr(launcher, "_remove_session_root", held_three_times)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
+    clock = _FakeClock()
+
+    left = launcher._finish_failed_launch_cleanup(
+        tmp_path,
+        session_root,
+        "session",
+        root_removed=False,
+        artifacts_removed=True,
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    assert left == []
+    assert not session_root.exists()
+    assert len(attempts) == 4
+    assert clock.sleeps == [0.1, 0.2, 0.4]
+
+
+def test_failed_launch_cleanup_reports_a_session_folder_it_cannot_remove(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    session_root.mkdir()
+    monkeypatch.setattr(launcher, "_remove_session_root", lambda _path: False)
+    artifact_calls: list[int] = []
+
+    def artifacts_clear_on_second_try(*_args, **_kwargs):
+        artifact_calls.append(1)
+        if len(artifact_calls) == 1:
+            raise RuntimeError("held open")
+        return True
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", artifacts_clear_on_second_try)
+    clock = _FakeClock()
+
+    with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
+        left = launcher._finish_failed_launch_cleanup(
+            tmp_path,
+            session_root,
+            "session",
+            root_removed=False,
+            artifacts_removed=False,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+    assert left == [f"session folder {session_root}"]
+    assert str(session_root) in caplog.text
+    # Bounded: it gave up once the window was over, backing off to 1 s, and
+    # stopped retrying the bridge files once they were gone.
+    assert clock.now >= launcher._REAP_ARTIFACT_SECONDS
+    assert clock.now < launcher._REAP_ARTIFACT_SECONDS + launcher._REAP_MAX_DELAY + 1e-9
+    assert max(clock.sleeps) == launcher._REAP_MAX_DELAY
+    assert len(artifact_calls) == 2

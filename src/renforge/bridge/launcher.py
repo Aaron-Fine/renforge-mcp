@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import errno
 import json
+import logging
 import math
 import os
 import re
@@ -242,7 +243,13 @@ class ProjectBridgeLock:
 
         from ..util import files as private_files
 
-        if private_files.is_link(self.path):
+        # Any reparse point, as for every RenForge control file: is_link
+        # passes the ones that do not redirect (cloud placeholders).
+        try:
+            unsafe = private_files.is_link_or_reparse_point(self.path)
+        except private_files.PrivatePathError as exc:
+            raise _LockPathUnsafe(f"bridge lock path is unsafe: {self.path}") from exc
+        if unsafe:
             raise _LockPathUnsafe(f"bridge lock must not be a reparse point: {self.path}")
 
         GENERIC_READ = 0x80000000
@@ -382,6 +389,7 @@ class ProjectBridgeLock:
 
 
 _DEFERRED_LOCKS: set[ProjectBridgeLock] = set()
+_LOG = logging.getLogger(__name__)
 
 def bridge_payload() -> bytes:
     """Build one owned bridge artifact with the canonical gameplay contract."""
@@ -537,7 +545,9 @@ def _is_link_or_unreadable(path: Path) -> bool:
     """A link or junction, or a path whose attributes cannot be read: not walked."""
     try:
         return is_link(path)
-    except PrivatePathError:
+    except (PrivatePathError, OSError):
+        # is_link raises the lstat error itself (a folder listed without
+        # search permission, unreadable attributes on Windows).
         return True
 
 
@@ -974,6 +984,49 @@ def _scripts_compiled_since(project_root: Path, since_ns: int, session_id: str) 
     return False
 
 
+# What SDL, Xlib and Ren'Py print when a game exits because no window or no
+# audio device could be opened. Matched as phrases: a traceback through
+# renpy/display/ or renpy/audio/ names those words in its frames whatever the
+# game's own error was. ("Unknown renderer" is not one: Ren'Py logs it and
+# goes on to the next renderer.)
+_DISPLAY_EXIT_MARKERS: Final = (
+    "no available video device",
+    "couldn't open display",
+    "could not open display",
+    "could not initialize display",
+    "open display",  # Xlib and SDL: cannot / can't / unable to open display
+    "could not set video mode",  # Ren'Py, once every renderer has failed
+    "x11 not available",
+    "wayland not available",
+    "connect to the wayland display",
+    "connect to wayland display",
+)
+# Failure phrases only: a game also prints "Selected audio device: ..." when
+# audio works, then may exit for an unrelated reason.
+_AUDIO_EXIT_PATTERNS: Final = (
+    re.compile(r"(?:no available|couldn't open|could not open|unable to open) audio device"),
+    re.compile(r"audio device failed to open"),
+    re.compile(r"audio target \S+ not available"),
+    re.compile(r"(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio"),
+)
+
+
+def _exit_failure_code(output: str) -> tuple[str, str]:
+    """The code and suggested fix for a game that exited before the bridge came up, from its stdout and stderr.
+
+    Only a display or audio failure the output states keeps its own code; any
+    other exit, including a crash whose traceback runs through Ren'Py's display
+    or audio modules, is ``RENPY_PROCESS_EXITED``.
+    """
+    text = output.lower()
+    if any(marker in text for marker in _DISPLAY_EXIT_MARKERS):
+        return "DISPLAY_START_FAILED", "Install xvfb or provide a working DISPLAY."
+    if any(pattern.search(text) for pattern in _AUDIO_EXIT_PATTERNS):
+        return "AUDIO_INITIALIZATION_FAILED", "Relaunch with audio='dummy'."
+    return "RENPY_PROCESS_EXITED", ("Read details.log_tail (a game can quit on its own checks and say why only "
+                                    "there), then traceback.txt / errors.txt in the project root.")
+
+
 def _game_error_line(summary: str) -> str:
     """The line that says what went wrong in a Ren'Py error report.
 
@@ -986,7 +1039,10 @@ def _game_error_line(summary: str) -> str:
         # errors.txt: the first error follows the two-line apology.
         rest = [line for line in lines[1:] if "errors listed below" not in line]
         return rest[0] if rest else lines[0]
-    exceptions = [line for line in lines if re.match(r"^[A-Za-z_][\w.]*(Error|Exception|Exit)\b", line)]
+    # A named exception (ValueError, renpy.game.FullRestartException) or a bare
+    # Exception/Error, whose message may continue on the lines after it.
+    exceptions = [line for line in lines
+                  if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
         return exceptions[-1]
     return lines[-1] if lines else ""
@@ -1004,7 +1060,7 @@ def _raise_game_error(report: dict[str, str]) -> None:
         suggested_fix=(
             f"Read {report['file']} in the project root. Ren'Py shows this error to "
             "players too; an error raised while compiling changed scripts may not "
-            "recur on the next launch."
+            "recur, so one relaunch is worth trying."
         ),
         details={"file": report["file"], "report": summary[-4000:],
                  "scripts_compiled": bool(report.get("scripts_compiled"))},
@@ -1418,16 +1474,7 @@ def _launch_after_project_lock(
                     _raise_bridge_startup_error(startup_code[0])
                 out = stdout_reader.tail().decode("utf-8", "replace")
                 err = stderr_reader.tail().decode("utf-8", "replace")
-                combined = (out + "\n" + err).lower()
-                code = "RENPY_PROCESS_EXITED"
-                suggested = ("Read details.log_tail (a game can quit on its own checks and say why only "
-                             "there), then traceback.txt / errors.txt in the project root.")
-                if "audio" in combined and ("fail" in combined or "error" in combined):
-                    code = "AUDIO_INITIALIZATION_FAILED"
-                    suggested = "Relaunch with audio='dummy'."
-                if "display" in combined or "x11" in combined or "wayland" in combined:
-                    code = "DISPLAY_START_FAILED"
-                    suggested = "Install xvfb or provide a working DISPLAY."
+                code, suggested = _exit_failure_code(out + "\n" + err)
                 raise LaunchError(
                     code,
                     f"Game exited (rc={process.returncode}) before the bridge came up.",
@@ -1716,7 +1763,70 @@ def _signal_process(process: subprocess.Popen, headless: bool, *, force: bool) -
         pass
 
 
+# How long a failed launch's cleanup retries removing the session folder and
+# the bridge files once the game has exited. A file still held open (a virus
+# scan, an indexer) clears quickly; an ownership conflict never does, and the
+# project lock is held until the retries end.
 _REAP_ARTIFACT_SECONDS = 60.0
+_REAP_FIRST_DELAY = 0.1
+_REAP_MAX_DELAY = 1.0
+
+
+def _remove_session_root(path: Path | None) -> bool:
+    """Remove a failed launch's temporary session folder; ``True`` once it is gone."""
+    if path is None:
+        return True
+    shutil.rmtree(path, ignore_errors=True)
+    return not os.path.lexists(path)
+
+
+def _remove_failed_launch_artifacts(project_root: Path, session_id: str | None) -> bool:
+    try:
+        remove_bridge_artifacts(project_root, expected_session_id=session_id)
+    except FileNotFoundError:
+        return True
+    except Exception:
+        return False
+    return True
+
+
+def _finish_failed_launch_cleanup(
+    project_root: Path,
+    temporary_savedir: Path | None,
+    session_id: str | None,
+    *,
+    root_removed: bool,
+    artifacts_removed: bool,
+    clock: Any = time.monotonic,
+    sleep: Any = time.sleep,
+) -> list[str]:
+    """Retry what a failed launch left behind, for at most ``_REAP_ARTIFACT_SECONDS``.
+
+    Call it only once the game has exited. Returns what is still left, which
+    is also logged as a warning: nothing else would report a session folder
+    left behind. The next launch's own artifact checks report bridge files.
+    """
+    deadline = clock() + _REAP_ARTIFACT_SECONDS
+    delay = _REAP_FIRST_DELAY
+    while True:
+        # The session folder is RenForge's own: removing it does not depend
+        # on the bridge files in the game folder, so it goes first.
+        if not root_removed:
+            root_removed = _remove_session_root(temporary_savedir)
+        if not artifacts_removed:
+            artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
+        if (root_removed and artifacts_removed) or clock() >= deadline:
+            break
+        sleep(delay)
+        delay = min(delay * 2, _REAP_MAX_DELAY)
+    left: list[str] = []
+    if not root_removed:
+        left.append(f"session folder {temporary_savedir}")
+    if not artifacts_removed:
+        left.append(f"bridge files in {Path(project_root) / 'game'}")
+    if left:
+        _LOG.warning("Could not remove after a failed launch: %s", "; ".join(left))
+    return left
 
 
 def _teardown_failed_launch(
@@ -1729,22 +1839,24 @@ def _teardown_failed_launch(
     expected_session_id: str | None = None,
 ) -> None:
     session_id = expected_session_id or project_lock.owned_session_id
-
-    def remove_session_root() -> None:
-        # The session root is RenForge's own temp folder; it does not depend
-        # on the bridge files in the game folder.
-        if temporary_savedir is not None:
-            shutil.rmtree(temporary_savedir, ignore_errors=True)
-
+    root_removed = artifacts_removed = False
     if _terminate(process, headless):
-        remove_session_root()
-        try:
-            remove_bridge_artifacts(project_root, expected_session_id=session_id)
+        root_removed = _remove_session_root(temporary_savedir)
+        artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
+        if artifacts_removed:
+            if not root_removed:
+                # The game is gone and the project is clean; only RenForge's
+                # own session folder is left (a file held open for a moment).
+                # Retry it apart: holding the project lock for it would make
+                # the automatic relaunch fail with BRIDGE_PROJECT_LOCKED.
+                threading.Thread(
+                    target=_finish_failed_launch_cleanup,
+                    args=(project_root, temporary_savedir, session_id),
+                    kwargs={"root_removed": False, "artifacts_removed": True},
+                    name="renforge-session-folder-reaper",
+                    daemon=True,
+                ).start()
             return
-        except FileNotFoundError:
-            return
-        except Exception:
-            pass
 
     project_lock.is_deferred = True
     _DEFERRED_LOCKS.add(project_lock)
@@ -1755,24 +1867,19 @@ def _teardown_failed_launch(
                 process.wait(timeout=1.0)
             except Exception:
                 time.sleep(0.1)
-        remove_session_root()
-        # Retry a transient failure (a file still held open), but not forever:
-        # an ownership conflict never clears, and holding the lock would keep
-        # every later launch out with no reason given. The next launch's own
-        # artifact checks report a file that is still there.
-        deadline = time.monotonic() + _REAP_ARTIFACT_SECONDS
-        while True:
-            try:
-                remove_bridge_artifacts(project_root, expected_session_id=session_id)
-                break
-            except FileNotFoundError:
-                break
-            except Exception:
-                if time.monotonic() >= deadline:
-                    break
-                time.sleep(0.1)
-        project_lock.release()
-        _DEFERRED_LOCKS.discard(project_lock)
+        # Retry, but not forever: holding the lock would keep every later
+        # launch out with no reason given.
+        try:
+            _finish_failed_launch_cleanup(
+                project_root,
+                temporary_savedir,
+                session_id,
+                root_removed=root_removed,
+                artifacts_removed=artifacts_removed,
+            )
+        finally:
+            project_lock.release()
+            _DEFERRED_LOCKS.discard(project_lock)
 
     threading.Thread(target=reap, name="renforge-bridge-reaper", daemon=True).start()
 

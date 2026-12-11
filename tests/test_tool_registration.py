@@ -351,6 +351,20 @@ def test_validate_failure_with_placeholders_says_the_shadow_was_approximate(
     assert "hint" not in faithful
 
 
+def test_validate_hint_is_not_given_when_media_is_already_copied(monkeypatch) -> None:
+    """In copy mode only linked-directory placeholders remain, and copy cannot reach them."""
+    from renforge.editor.shadow import ShadowLintResult
+    from renforge.tools.validate import _result_payload
+
+    failed = ShadowLintResult(
+        ok=False, returncode=1, timed_out=False, stdout="", stderr="", truncated=False, placeholders=2
+    )
+    monkeypatch.setenv("RENFORGE_SHADOW_MEDIA", "copy")
+    payload = _result_payload(failed, checks=[], keep_shadow=False, sdk_version="8.5.3")
+    assert payload["placeholders"] == 2
+    assert "hint" not in payload
+
+
 def test_validate_project_does_not_create_project_state(monkeypatch, tmp_path) -> None:
     import shutil
 
@@ -620,3 +634,25 @@ def test_validate_wrapper_returns_editor_error_measurements(monkeypatch, tmp_pat
     assert unsupported["ok"] is False
     assert isinstance(unsupported["error"], str)
     assert unsupported["code"] == "VALIDATE_CHECKS_UNSUPPORTED"
+
+
+def test_a_delegated_launch_sends_this_servers_startup_deadline(tmp_path, monkeypatch) -> None:
+    """The dashboard reads its own environment; timeout=0 must still mean this server's RENFORGE_STARTUP_TIMEOUT."""
+    from renforge import dashboard_client
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    sent: list[float | None] = []
+
+    def fake_launch(*_args, **kwargs):
+        sent.append(kwargs.get("timeout"))
+        return {"ok": True, "ready": True, "already_running": False, "via": "dashboard"}
+
+    monkeypatch.setattr(dashboard_client, "launch_game", fake_launch)
+    monkeypatch.setenv("RENFORGE_STARTUP_TIMEOUT", "300")
+    launch = build_tool_wrappers(_MetadataToolRegistry())["renforge_launch"]
+
+    assert launch(str(project))["ok"] is True
+    assert launch(str(project), timeout=45)["ok"] is True
+    assert sent == [300.0, 45.0]

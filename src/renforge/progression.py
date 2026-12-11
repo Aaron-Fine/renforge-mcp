@@ -109,12 +109,20 @@ def _finish_from_status(result: dict[str, Any], status: Mapping[str, Any]) -> bo
     result["stop"] = status.get("stop") or "none"
     # A custom hub is a normal place to stop and hand control back.
     result["ok"] = result["stop"] != "crash"
+    if status.get("error"):
+        # A bridge fault ended the operation (stop "error"); say what it was.
+        result.update(ok=False, error=status["error"])
     return True
 
 
 # Longer than any short pause (5 s) plus its grace: a "pause" still pending
 # after this is stuck, and a line the player can click past is clicked once.
 STUCK_PAUSE_SECONDS = 6.0
+
+# A stuck-pause nudge refused stale or unstable posted nothing and is tried
+# again, at most this many times: each try builds a full observation on the
+# game's main thread, and a frame that changes on every read is never accepted.
+NUDGE_ATTEMPTS = 3
 
 
 def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: float, total_deadline: float,
@@ -129,7 +137,9 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     ``nudge(interaction)`` is called once when one dismissible pause has
     lasted ``STUCK_PAUSE_SECONDS``, timed from its first frame. It must post a guarded dismiss that accepts a
     pending pause (``dismiss_if(..., allow_pause=True)``); the plain guard
-    refuses every unstable frame.
+    refuses every unstable frame. A ``stale`` or ``unstable`` refusal posted
+    nothing, so the nudge is tried again on a later read, up to
+    ``NUDGE_ATTEMPTS`` tries in all.
     """
     operation_id = uuid.uuid4().hex
     attempted = False
@@ -139,6 +149,7 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     pause_interaction: object = None
     pause_since: float | None = None
     nudged = False
+    nudge_refusals = 0
     result = {"ok": True, "stop": "timeout", "steps": 0, "observation": None, "mode": "skip"}
     try:
         while time.monotonic() < deadline:
@@ -173,8 +184,14 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
                         # A {w=1.0}{nw} line stayed a "pause"
                         # for the whole budget, yet one click moved it on.
                         if nudge is not None and not nudged and now - pause_since > STUCK_PAUSE_SECONDS:
-                            nudged = True
-                            nudge(snapshot["interaction"])
+                            sent = nudge(snapshot["interaction"])
+                            # A definite stale or unstable refusal posted
+                            # nothing: a later read may try again. Any other
+                            # outcome, a lost reply included, may have clicked.
+                            refused = (isinstance(sent, Mapping) and sent.get("ok") is False
+                                       and sent.get("error") in ("stale", "unstable"))
+                            nudge_refusals += 1 if refused else 0
+                            nudged = not refused or nudge_refusals >= NUDGE_ATTEMPTS
                     else:
                         pause_interaction, pause_since = None, None
                     time.sleep(POLL_SECONDS)
@@ -212,8 +229,13 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
             try:
                 stopped = client.progression("stop", operation_id, reason=result["stop"], deadline=total_deadline)
                 if stopped.get("ok"):
-                    result["steps"] = stopped.get("progression", {}).get("steps", result["steps"])
+                    record = stopped.get("progression") or {}
+                    result["steps"] = record.get("steps", result["steps"])
                     result["cleanup"] = "complete"
+                    if record.get("error") and result.get("ok"):
+                        # A bridge fault ended the operation after the last
+                        # poll: report it, not the host's own stop reason.
+                        result.update(ok=False, stop=record.get("stop") or "error", error=record["error"])
                 elif stopped.get("error") == "stale_operation":
                     result["cleanup"] = "not_owned"
                 else:

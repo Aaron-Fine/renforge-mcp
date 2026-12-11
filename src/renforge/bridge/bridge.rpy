@@ -28,6 +28,7 @@ init python:
     import collections
     import hashlib
     import hmac as _hmac
+    import inspect
     import json
     import os
     import queue
@@ -119,6 +120,7 @@ init python:
             self.pointer_click = None
             self.current_request = None
             self.nested_reply_request = None
+            self.callback_faults = builtins.set()
             self.say_ended_generation = None
             self.pending_ending = None
             self.ending = None
@@ -828,11 +830,15 @@ init python:
     def _renforge_replace_input_text(widget, text):
         """Put `text` in the field, dropping whatever was already there.
 
-        Returns the stored string, False when the field rejects it, or None
-        when this widget has no Ren'Py input value to replace. An error from
-        the game's own callback (the InputValue's ``set_text``, which
-        ``update_text`` runs) propagates, so the reply names it.
+        Returns the stored string, False when the field rejects it (a field
+        the game made not editable rejects any text), or None when this
+        widget has no Ren'Py input value to replace. An error from the game's
+        own callback (the InputValue's ``set_text``, which ``update_text``
+        runs) propagates, so the reply names it.
         """
+        # update_text(..., True) would make an inactive field editable.
+        if not getattr(widget, "editable", True):
+            return False
         filtered = _renforge_input_filtered(widget, text)
         if text and not filtered:
             return False
@@ -995,18 +1001,19 @@ init python:
                 ):
                     return {"ok": False, "error": "drag points must be numeric"}
                 try:
-                    point_x = int(round(float(raw_x)))
-                    point_y = int(round(float(raw_y)))
+                    exact_x, exact_y = float(raw_x), float(raw_y)
+                    point_x, point_y = int(round(exact_x)), int(round(exact_y))
                 except (TypeError, ValueError, OverflowError):
                     return {"ok": False, "error": "drag points must be numeric"}
                 if point_x < 0 or point_y < 0:
                     return {"ok": False, "error": "drag coordinates must be non-negative"}
+                # Screenshot bounds are checked on the exact point, before rounding.
                 point_x, point_y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-                    point_x, point_y, coordinate_space, frame_data
+                    exact_x, exact_y, coordinate_space, frame_data
                 )
                 if coordinate_error is not None:
                     return {"ok": False, "error": coordinate_error}
-                logical_points.append([point_x, point_y])
+                logical_points.append([int(round(point_x)), int(round(point_y))])
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
             interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1089,7 +1096,8 @@ init python:
             raw_x, raw_y = scroll.get("x"), scroll.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "scroll requires numeric x and y"}
         if x < 0 or y < 0:
@@ -1120,11 +1128,13 @@ init python:
         frame_data = None
         if coordinate_space == "screenshot":
             frame_data = renpy.screenshot_to_bytes(None)
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
         if pygame is None:
             return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
         interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1809,14 +1819,16 @@ init python:
             return False
         return left <= x < left + width and top <= y < top + height
 
-    def _renforge_engine_modal_blocked(owner, inventory):
+    def _renforge_engine_modal_blocked(owner, inventory, point=None):
         """Whether a modal screen hides ``owner``, by Ren'Py's own rule.
 
         ``Render.take_focuses`` walks renders in draw order; a modal render
         drops every focus collected before it (a ``"window"`` modal only those
         inside its rectangle). Apply that to where ``owner`` was drawn. A
         widget drawn in several places is hidden only if every copy is.
-        Returns None when there is no completed render to judge from.
+        With ``point`` (x, y), ask instead whether a later modal takes that
+        point from ``owner``. Returns None when there is no completed render
+        to judge from.
         """
         geometry = inventory["geometry"]
         if not geometry.get("available"):
@@ -1838,7 +1850,13 @@ init python:
                 # Drawn before it, an ancestor of it, or inside it: no effect.
                 if modal_path <= path or modal_path[:len(path)] == path:
                     continue
-                if kind == "full" or inside(occurrence.get("bounds"), rect):
+                if kind == "full":
+                    return True
+                if point is None and inside(occurrence.get("bounds"), rect):
+                    return True
+                if point is not None and rect is not None and (
+                        rect["x"] <= point[0] < rect["x"] + rect["width"]
+                        and rect["y"] <= point[1] < rect["y"] + rect["height"]):
                     return True
             return False
 
@@ -1885,7 +1903,7 @@ init python:
 
     # Hit tests for one grid over the focus-masked buttons that no probe
     # reached (a full-screen button whose mask is one photo). It runs once per
-    # interaction and is cached; on a 1920x1080 screen it tests a point about
+    # completed render and is cached; on a 1920x1080 screen it tests a point about
     # every 55 px. One hit test costs about 50 microseconds.
     _RENFORGE_MASK_SCAN_POINTS = 700
 
@@ -1921,15 +1939,18 @@ init python:
         on a full-screen board), so the fixed probes can miss it. One grid of
         engine hit tests over their bounds finds each button's region.
         """
-        # Scan once per interaction: observing again (as act does while it
-        # waits) reuses what this interaction's scan found.
+        # Scan once per completed render: listing again before Ren'Py draws
+        # another frame reuses what the scan found. A mask can change shape
+        # within one interaction, so a new frame scans again. The cache holds
+        # the frame itself, so a later frame cannot reuse its id().
         bridge = _renforge_runtime.bridge
         generation = getattr(bridge, "observe_generation", None)
+        frame = getattr(getattr(getattr(renpy, "display", None), "render", None), "screen_render", None)
         cache = getattr(_renforge_runtime, "mask_scan", None)
-        if not cache or cache[0] != generation:
-            cache = (generation, {})
+        if not cache or cache[0] != generation or cache[1] is not frame:
+            cache = (generation, frame, {})
             _renforge_runtime.mask_scan = cache
-        known = cache[1]
+        known = cache[2]
         fresh = []
         for widget, element in pending:
             key = (id(widget), tuple(element["bounds"][k] for k in ("x", "y", "width", "height")))
@@ -2144,15 +2165,22 @@ init python:
 
 
     def _renforge_h_list_menu_choices(payload):
+        """The active menu's entries, indexed as select_choice counts controls with text.
+
+        ``observation_id`` names the frame they were read from: select_choice
+        given it with an index refuses that index once the frame changed (a
+        control that went away shifts every later index).
+        """
+        raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         result = []
         index = 0
-        for _focus, element in _renforge_focusable_elements():
+        for _focus, element in pairs:
             if not element.get("text"):
                 continue
             if element.get("menu_index") is not None:
                 result.append({"index": index, "text": element["text"], "screen": element.get("screen")})
             index += 1
-        return {"choices": result}
+        return {"choices": result, "observation_id": raw.get("observation_id")}
 
     def _renforge_h_list_ui_elements(payload):
         payload = payload or {}
@@ -2212,18 +2240,25 @@ init python:
         """
         if _renforge_is_end_interaction(exc):
             return True
-        game = getattr(renpy, "game", None)
         # Start on the main menu raises JumpOutException, which leaves the
-        # menu context and then becomes a JumpException. Swallowing it leaves
-        # the game on the menu and reports a failed click.
+        # menu context and then becomes a JumpException; End Replay raises
+        # EndReplay. Swallowing either leaves the game where it was and
+        # reports a failed click.
         # Loading, restarting, and quitting work by raising these. Before 8.2
         # there is no invoke_in_main_thread, so a load runs inside the drain.
-        for name in ("JumpException", "JumpOutException", "CallException",
+        # Ren'Py 8.5 raises its restart, rollback and load signals from
+        # renpy.execution and renpy.rollback instead, as BaseException. (The
+        # store's renpy.rollback is the rollback() function, not the module.)
+        modules = (getattr(renpy, "game", None), sys.modules.get("renpy.execution"),
+                   sys.modules.get("renpy.rollback"))
+        for name in ("JumpException", "CallException", "JumpOutException", "EndReplay",
                      "RestartContext", "RestartTopContext", "FullRestartException",
-                     "UtterRestartException", "QuitException"):
-            signal = getattr(game, name, None)
-            if isinstance(signal, type) and isinstance(exc, signal):
-                return True
+                     "UtterRestartException", "QuitException",
+                     "RollbackException", "UnfreezeException"):
+            for module in modules:
+                signal = getattr(module, name, None)
+                if isinstance(signal, type) and isinstance(exc, signal):
+                    return True
         return False
 
 
@@ -2503,6 +2538,13 @@ init python:
             return _renforge_custom_action_value(widget)
         return None
 
+    def _renforge_focus_identity_action(focus):
+        """The action that identifies a control: a matched menu item's own action, else what a click runs."""
+        item_action = getattr(focus, "menu_item_action", None)
+        if item_action is not None:
+            return item_action
+        return _renforge_focus_action_value(focus)
+
     def _renforge_with_focus_screen(focus, fn):
         """Run ``fn`` with the focus's screen pushed, then pop it.
 
@@ -2575,6 +2617,24 @@ init python:
         px, py = find_position(focus, (None, None))
         return int(px), int(py)
 
+    def _renforge_has_focus_rect(focus):
+        """Whether ``focus`` has a positive focus rectangle the pointer can be aimed at."""
+        try:
+            int(focus.x)
+            int(focus.y)
+            return int(focus.w) > 0 and int(focus.h) > 0
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+
+    def _renforge_has_pointer_target(focus, element):
+        """Whether the pointer tools have a point for this control.
+
+        A proven click point, its bounds, or a focus rectangle. A menu entry
+        clipped out of view or a click-anywhere key binding has none; the
+        click tools run a semantic control's action instead.
+        """
+        return bool(element.get("click_point") or element.get("bounds")) or _renforge_has_focus_rect(focus)
+
     def _renforge_click_focus(focus, element=None):
         """Click a control at ``_renforge_focus_point`` through the shared pointer path."""
         x, y = _renforge_focus_point(focus, element)
@@ -2587,12 +2647,21 @@ init python:
             raise
         return x, y
 
-    def _renforge_resolve_ui_element(payload, action, elements=None):
+    # The id kinds a lookup tries, each only when no earlier kind matched: a
+    # published UI-element id (list_ui_elements), observe's canonical control
+    # id, then a widget name.
+    _RENFORGE_UI_ID_ORDER = ("id", "control_id", "widget_id")
+    # explain takes a control id from observe: that comes first, so a widget
+    # published under the same string (``hub/door``) cannot take it.
+    _RENFORGE_EXPLAIN_ID_ORDER = ("control_id", "id", "widget_id")
+
+    def _renforge_resolve_ui_element(payload, action, elements=None, keys=_RENFORGE_UI_ID_ORDER):
         """Find the one UI element ``payload`` names by id and/or text.
 
         Returns ``(focus, element, None)``, or ``(None, None, error reply)``.
         ``elements`` are ``_renforge_focusable_elements()`` pairs a caller
-        already built for this request; None builds them.
+        already built for this request; None builds them. ``keys`` are the
+        id kinds tried in order.
         """
         payload = payload or {}
         wanted_id = payload.get("id") or payload.get("element_id")
@@ -2612,21 +2681,29 @@ init python:
 
         if elements is None:
             elements = _renforge_focusable_elements()
-        candidates = []
-        for focus, element in elements:
-            if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
-                continue
-            # UI-element ids, widget names, and observe's control ids all resolve.
-            if (wanted_id is not None and str(element.get("id")) != wanted_id
-                    and element.get("widget_id") != wanted_id
-                    and element.get("control_id") != wanted_id):
-                continue
-            if wanted_text is not None:
-                actual_text = str(element.get("text") or "")
-                matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
-                if not matches:
+
+        def matching(key):
+            """The elements whose ``key`` is the wanted id and whose screen and text match."""
+            found = []
+            for focus, element in elements:
+                if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
                     continue
-            candidates.append((focus, element))
+                if wanted_id is not None and (element.get(key) is None or str(element.get(key)) != wanted_id):
+                    continue
+                if wanted_text is not None:
+                    actual_text = str(element.get("text") or "")
+                    matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
+                    if not matches:
+                        continue
+                found.append((focus, element))
+            return found
+
+        # Each id kind resolves only when no earlier kind matches.
+        candidates = matching(keys[0])
+        for alias in keys[1:]:
+            if candidates or wanted_id is None:
+                break
+            candidates = matching(alias)
         if not candidates:
             return None, None, {"ok": False, "error": "no UI element matching %r/%r" % (wanted_text, wanted_id)}
         if len(candidates) > 1:
@@ -2637,7 +2714,47 @@ init python:
             }
         return candidates[0][0], candidates[0][1], None
 
+    def _renforge_click_business_event(action_name):
+        """Emit the business event a click_element on a recognizable interface action implies.
+
+        Native quick-menu actions (quick save and load, rollback, skip, auto)
+        run as a result of the click, by pointer or by running the action;
+        the correlated event lets wait_for_effect resolve without inspecting
+        files.
+        """
+        if not action_name:
+            return
+        lowered = str(action_name).casefold()
+        if "quicksave" in lowered or lowered == "quick_save":
+            slot = _renforge_newest_quick_slot()
+            _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
+        elif "quickload" in lowered or lowered == "quick_load":
+            slot = _renforge_newest_quick_slot()
+            bridge = _renforge_runtime.bridge
+            _renforge_emit_business(
+                "quick_load.completed",
+                slot=slot,
+                restored_label=bridge.current_label if bridge is not None else None,
+                source="click_element",
+            )
+        elif "rollback" in lowered or lowered == "back":
+            history = _renforge_history_index()
+            _renforge_emit_business(
+                "rollback.completed",
+                from_history_index=history,
+                to_history_index=(history - 1) if history is not None else None,
+                source="click_element",
+            )
+        elif "skip" in lowered:
+            bridge = _renforge_runtime.bridge
+            if bridge is not None:
+                bridge._skip_reason_hint = "user_click"
+            _renforge_emit_business("skip.changed", requested=True, source="click_element")
+        elif "auto" in lowered or "afm" in lowered:
+            _renforge_emit_business("auto.changed", requested=True, source="click_element")
+
     def _renforge_h_click_element(payload):
+        """Click one listed control by id or text, at its proven click point or focus-rectangle centre."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
         # One scene walk serves the lookup and the hit stack after the click.
@@ -2669,16 +2786,28 @@ init python:
                 return {"ok": False, "error": "unstable",
                         "observation": _renforge_observe_raw(False, include_readout=False)}
             result = {"ok": True, "id": element["id"], "text": element.get("text"),
-                      "screen": element.get("screen"), "bounds": element.get("bounds"), "via": "action"}
+                      "screen": element.get("screen"), "action": element.get("action"),
+                      "bounds": element.get("bounds"), "via": "action"}
             try:
                 if not _renforge_invoke_focus_action(focus):
                     return {"ok": False, "error": "unsupported"}
-            except Exception as exc:
+                _renforge_click_business_event(element.get("action"))
+            except BaseException as exc:
+                # Ren'Py 8.5's rollback, load and restart signals are BaseException.
                 if not _renforge_is_script_control_flow(exc):
                     raise
+                # Rollback and QuickLoad end the interaction by raising: emit
+                # their event as the pointer path does, or wait_for_effect
+                # waits out its timeout for it.
+                try:
+                    _renforge_click_business_event(element.get("action"))
+                except Exception:
+                    pass
                 setattr(exc, "renforge_result", result)
                 raise
             return result
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
         try:
             x, y = _renforge_click_focus(focus, element)
@@ -2691,38 +2820,7 @@ init python:
         hit = _renforge_hit_stack(x, y, elements)
         topmost = hit.get("topmost")
         action_name = element.get("action")
-        # Native quick-menu actions often run as a result of the click; emit a
-        # correlated business event when the action name is recognizable so
-        # wait_for_effect can resolve without inspecting files.
-        if action_name:
-            lowered = str(action_name).casefold()
-            if "quicksave" in lowered or lowered == "quick_save":
-                slot = _renforge_newest_quick_slot()
-                _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
-            elif "quickload" in lowered or lowered == "quick_load":
-                slot = _renforge_newest_quick_slot()
-                bridge = _renforge_runtime.bridge
-                _renforge_emit_business(
-                    "quick_load.completed",
-                    slot=slot,
-                    restored_label=bridge.current_label if bridge is not None else None,
-                    source="click_element",
-                )
-            elif "rollback" in lowered or lowered == "back":
-                history = _renforge_history_index()
-                _renforge_emit_business(
-                    "rollback.completed",
-                    from_history_index=history,
-                    to_history_index=(history - 1) if history is not None else None,
-                    source="click_element",
-                )
-            elif "skip" in lowered:
-                bridge = _renforge_runtime.bridge
-                if bridge is not None:
-                    bridge._skip_reason_hint = "user_click"
-                _renforge_emit_business("skip.changed", requested=True, source="click_element")
-            elif "auto" in lowered or "afm" in lowered:
-                _renforge_emit_business("auto.changed", requested=True, source="click_element")
+        _renforge_click_business_event(action_name)
         result = {
             "ok": True,
             "id": element.get("id"),
@@ -2801,7 +2899,8 @@ init python:
             raw_x, raw_y = payload.get("x"), payload.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "hit_test requires numeric x and y"}
         if x < 0 or y < 0:
@@ -2812,11 +2911,13 @@ init python:
             return {"ok": False, "error": "coordinate_space must be logical or screenshot"}
 
         frame_data = None
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
 
         result = _renforge_hit_stack(x, y)
         result["coordinate_space"] = "logical"
@@ -2897,10 +2998,11 @@ init python:
 
         Coverage does not probe semantic controls, whose actions bypass the
         pointer. A probe point is usable unless Ren'Py's hit test gives it to
-        another displayable; a point that hits nothing still reaches a game's
-        own displayable through its ``event``. Returns ``(x, y)``, True when
-        the engine cannot hit test (the usual point stands), or None when
-        another displayable takes every probe point.
+        another displayable or to a modal screen drawn over the control; a
+        point that hits nothing, or only the control's own modal screen,
+        still reaches a game's own displayable through its ``event``. Returns
+        ``(x, y)``, True when the engine cannot hit test (the usual point
+        stands), or None when nothing reaches the control at any probe point.
         """
         if element.get("click_point"):
             return True
@@ -2908,10 +3010,19 @@ init python:
         candidates = _renforge_point_candidates(element.get("bounds"))
         if not candidates:
             return True
+        inventory = None
         for candidate in candidates:
             hit = _renforge_render_hit(*candidate)
             if hit == "unavailable":
                 return True
+            if hit == "modal":
+                if widget is None:
+                    continue
+                if inventory is None:
+                    inventory = _renforge_scene_inventory()
+                if _renforge_engine_modal_blocked(widget, inventory, candidate) is False:
+                    return candidate
+                continue
             if not isinstance(hit, tuple) or hit[1] is widget:
                 return candidate
         return None
@@ -2938,6 +3049,8 @@ init python:
         if element.get("covered") or element.get("clickable") is False:
             return {"ok": False, "error": "UI element has no eligible click", "element": element}
         target = element
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         if element.get("semantic"):
             # Clickable means its action can run, not that the pointer gets there.
             point = _renforge_semantic_pointer_point(focus, element)
@@ -3153,7 +3266,10 @@ init python:
         expected_screenshot = payload.get("expected_screenshot") or payload.get("expected_frame_id")
         screenshot_digest = None
         frame_data = None
-        descriptor = expected_screenshot if isinstance(expected_screenshot, builtins.dict) and "width" in expected_screenshot else None
+        # Only the delivered-image metadata has original_width; any other dict
+        # (sha256, frame_id, id or base64, with or without a width) is a hash guard.
+        descriptor = (expected_screenshot if isinstance(expected_screenshot, builtins.dict)
+                      and "original_width" in expected_screenshot else None)
         if expected_screenshot not in (None, ""):
             frame_data = renpy.screenshot_to_bytes(None)
             if descriptor is not None:
@@ -3329,11 +3445,14 @@ init python:
         """Choose one listed control with text, by ``text`` or by ``index``.
 
         Text matches exactly (ignoring case) first, then as a substring; an
-        index counts the controls that have text. More than one match is
-        refused as ambiguous, and a disabled or covered control is refused.
+        index counts the controls that have text. When text matches several
+        controls, an index given with it picks among them. More than one match
+        is otherwise refused as ambiguous, and a disabled or covered control is
+        refused.
         When the caller sends interaction/session/observation ids, a stale
-        observation is refused. A semantic control (a menu item, a known
-        action) runs its action; anything else is clicked at its center.
+        observation is refused. A semantic control with a click operation (a
+        menu item, a known action) runs its action; anything else is clicked
+        at its center.
         """
         payload = payload or {}
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
@@ -3355,6 +3474,12 @@ init python:
             matches = [choices[index]]
         if not matches:
             return {"ok": False, "error": "no choice matching %r/%r" % (text, index)}
+        if (len(matches) > 1 and isinstance(index, builtins.int) and not isinstance(index, bool)
+                and 0 <= index < len(choices)):
+            # Text with the listed index (the dashboard sends both): the index
+            # picks among controls with that text; on its own text stays ambiguous.
+            picked = choices[index][1]
+            matches = [match for match in matches if match[1] is picked] or matches
         if len(matches) != 1:
             return {"ok": False, "error": "ambiguous choice; provide its listed index", "matches": [record["text"] for _focus, record in matches]}
         focus, record = matches[0]
@@ -3362,9 +3487,16 @@ init python:
             return {"ok": False, "error": "disabled"}
         if record.get("covered") or record.get("clickable") is False:
             return {"ok": False, "error": "covered"}
+        # The same rule as click_element: only a semantic control with a
+        # click operation runs its action.
+        runs_action = bool(record.get("semantic")) and "click" in record.get("operations", ())
+        if not runs_action and not _renforge_has_pointer_target(focus, record):
+            # Neither an action to run nor a point to click (a clipped entry
+            # of a screen that is not a menu).
+            return {"ok": False, "error": "no pointer target"}
         result = {"ok": True, "text": record["text"], "id": record["id"], "interaction": raw["interaction"]}
         try:
-            if record.get("semantic"):
+            if runs_action:
                 refusal = contract.guard_identity(raw, raw["interaction"])
                 if refusal:
                     return {"ok": False, "error": refusal, "observation": raw}
@@ -3374,10 +3506,11 @@ init python:
             else:
                 x, y = _renforge_click_focus(focus, record)
                 result.update(x=x, y=y, via="pointer")
-        except Exception as exc:
+        except BaseException as exc:
+            # Ren'Py 8.5's rollback, load and restart signals are BaseException.
             if not _renforge_is_script_control_flow(exc):
                 raise
-            result["via"] = "action" if record.get("semantic") else "pointer"
+            result["via"] = "action" if runs_action else "pointer"
             pointer = getattr(exc, "renforge_pointer", None)
             if pointer:
                 result.update(x=pointer[0], y=pointer[1])
@@ -3991,6 +4124,9 @@ init python:
             omit_by_reason["max_depth"] = counters["_omitted_max_depth"]
         if counters["_omitted_max_nodes"]:
             omit_by_reason["max_nodes"] = counters["_omitted_max_nodes"]
+        # The control collector's own cap, apart from max_nodes.
+        if inventory.get("controls_omitted"):
+            omit_by_reason["max_controls"] = inventory["controls_omitted"]
 
         return {
             "ok": True,
@@ -4749,10 +4885,11 @@ init python:
             return False
         return int(getattr(bridge, "observe_generation", 0) or 0) >= stale_from
 
-    def _renforge_observe_dialogue(screen_nodes, say_dismiss):
+    def _renforge_observe_dialogue(screen_nodes, say_dismiss, source=None):
         """The current line as {"who", "what"}, or None when there is none.
 
-        A say screen's scope (or its rendered who/what widgets) wins. Without
+        A ``source`` dict gets ``screen``: the say screen the line was read
+        from, None when it came from the stored line. A say screen's scope (or its rendered who/what widgets) wins. Without
         one, the line the say callbacks stored is used while its statement
         is still this interaction's, which also covers NVL and custom say
         screens; a hard pause shows no dialogue.
@@ -4763,6 +4900,10 @@ init python:
         scoped_who_set = False
         scoped_what = None
         scoped_rank = None
+        scoped_screen = None
+        # Text read from a rendered widget has its tags stripped already; a
+        # second pass would remove a literal "{b}" an escaped "{{b}}" became.
+        who_plain = what_plain = False
         for node in screen_nodes or []:
             if getattr(node, "hiding", False):
                 continue
@@ -4776,9 +4917,11 @@ init python:
             if scoped_rank is not None and rank >= scoped_rank:
                 continue
             scoped_rank = rank
+            scoped_screen = name
             scoped_who_set = "who" in scope
             scoped_who = scope.get("who") if scoped_who_set else None
             scoped_what = _renforge_flatten_what(scope.get("what"))
+            who_plain = what_plain = False
             widgets = getattr(node, "widgets", None)
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
             if who_widget is not None:
@@ -4786,11 +4929,13 @@ init python:
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
+                    who_plain = True
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
                 rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
+                    what_plain = True
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
         showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
@@ -4814,6 +4959,7 @@ init python:
             # A say screen that passes who=None is the narrator. Do not reuse
             # the previous speaker. A screen with only `what` still can.
             who = _renforge_display_name(scoped_who) if scoped_who_set else speaker_from_store()
+            who_plain = who_plain and scoped_who_set
             what = scoped_what
         else:
             # No say screen carries the line. The stored line is still this
@@ -4833,10 +4979,16 @@ init python:
                 if isinstance(stored, builtins.str) and stored:
                     what = stored
             who = speaker_from_store()
+            who_plain = what_plain = False
+            scoped_screen = None
         if isinstance(what, builtins.str):
-            what = _renforge_strip_say_tags(what) or None
+            what = (what if what_plain else _renforge_strip_say_tags(what)) or None
+        if isinstance(who, builtins.str):
+            who = (who if who_plain else _renforge_strip_say_tags(who)).strip() or None
         if who is None and what is None:
             return None
+        if source is not None:
+            source["screen"] = scoped_screen
         return {"who": who, "what": what}
 
 
@@ -4927,10 +5079,18 @@ init python:
         if not actions:
             return False
         # FileTakeScreenshot captures the save thumbnail just before a game
-        # opens its menu, even a custom one such as Show("pause_menu").
+        # opens its menu, even a custom one such as Show("pause_menu"). With
+        # it, the screen-opening actions are that menu; whatever else the
+        # list runs (a Jump, say) is judged as usual.
         if any(type(action).__name__ == "FileTakeScreenshot" and _renforge_engine_class(type(action))
                for action in actions):
-            return True
+            actions = [action for action in actions
+                       if not (type(action).__name__ in ("FileTakeScreenshot", "Show", "ShowMenu", "ToggleScreen")
+                               and _renforge_engine_class(type(action)))]
+            if not [action for action in actions
+                    if not (type(action).__name__ in _RENFORGE_NEUTRAL_ACTIONS
+                            and _renforge_engine_class(type(action)))]:
+                return True
         # SensitiveIf/SelectedIf only set a button's state, and a click sound
         # (Play("sound", ...)) only plays; neither makes a menu button a story
         # decision.
@@ -5002,10 +5162,11 @@ init python:
 
 
     def _renforge_action_contains(container, wanted):
+        """Whether ``container`` is ``wanted`` or an action list (nested lists too) that holds it."""
         if container is wanted:
             return True
         if _renforge_observe_is_sequence(container):
-            return any(item is wanted for item in container)
+            return any(item is wanted for item in _renforge_action_list(container))
         return False
 
 
@@ -5219,7 +5380,21 @@ init python:
                     pairs[pairs.index(drawn)] = (_renforge_focus_clone(
                         drawn[0], drawn[0].widget, owner, action=action, menu_action=action), drawn[1])
                     continue
-            focus = types.SimpleNamespace(widget=None, screen=owner, action=action, menu_action=action)
+            # A clipped button runs its whole action list when clicked, as in
+            # the matched case; with no button, the item's action is all there is.
+            run = (_renforge_focus_action_value(types.SimpleNamespace(widget=button, screen=owner))
+                   if button is not None else None)
+            if enabled and button is not None:
+                # The button's own `sensitive` (Button.is_sensitive) can disable
+                # it, and with it the actions beside the item's.
+                is_sensitive = getattr(button, "is_sensitive", None)
+                try:
+                    enabled = bool(is_sensitive()) if callable(is_sensitive) else (
+                        getattr(button, "sensitive", None) is not False)
+                except Exception:
+                    enabled = False
+            focus = types.SimpleNamespace(widget=None, screen=owner, action=action,
+                                          menu_action=action if run is None else run, menu_item_action=action)
             pairs.append((focus, {"screen": name, "layer": getattr(owner, "layer", None),
                 "role": "button", "type": "button", "text": caption,
                 "enabled": enabled, "clickable": enabled, "covered": False,
@@ -5236,13 +5411,15 @@ init python:
         Returns ``(pairs, truncated)``: ``(focus, record)`` for the focus list,
         inputs, bars/viewports/drags, unfocused Buttons, a game's own action
         widgets, click-anywhere key bindings and unmatched menu entries, in
-        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS.
+        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS. How many
+        controls the cap left out is kept in ``inventory["controls_omitted"]``.
         """
         if inventory is None:
             inventory = _renforge_scene_inventory()
         pairs = []
         seen_widgets = set()
         focus_truncated = False
+        focus_omitted = 0
         menu = _renforge_menu_entries(inventory)
         matched_menu = set()
         contexts = {id(node): (layer, name, screen) for node, layer, name, screen, _parents in inventory["nodes"]}
@@ -5264,7 +5441,11 @@ init python:
                     record["menu_index"] = index
                     record["text"] = caption
                     record["semantic"] = True
-                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=action)
+                    # Run what the button runs (`action [SetVariable(...),
+                    # i.action]` keeps its siblings); the item's own action
+                    # stays its identity, which a rebuilt list does not change.
+                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=value,
+                                                  menu_item_action=action)
                     break
                 if _renforge_action_wraps(value, action):
                     # The item, but a click runs the game's own callback.
@@ -5301,10 +5482,29 @@ init python:
                 record["center"] = _renforge_bounds_center(record["bounds"])
             pairs.append((focus, record))
 
+        def omit(focus):
+            """Mark a control the cap left out as seen, so later collectors do not list it again."""
+            widget = getattr(focus, "widget", None)
+            if widget is None:
+                return
+            seen_widgets.add(id(widget))
+            context = contexts.get(id(widget))
+            screen = getattr(focus, "screen", None)
+            if screen is None and context:
+                screen = context[2]
+            value = _renforge_focus_action_value(focus) if menu else None
+            for entry_number, (owner, _index, _caption, action) in enumerate(menu):
+                if owner is screen and (_renforge_action_contains(value, action)
+                                        or _renforge_action_wraps(value, action)):
+                    matched_menu.add(entry_number)
+                    break
+
         for focus, record in _renforge_focus_list_records():
             if len(pairs) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
                 focus_truncated = True
-                break
+                focus_omitted += 1
+                omit(focus)
+                continue
             add(focus, record)
         for widget, record in _renforge_observe_input_records(seen_widgets, inventory):
             add(types.SimpleNamespace(widget=widget, screen=contexts.get(id(widget), (None, None, None))[2]), record)
@@ -5322,6 +5522,7 @@ init python:
         _renforge_mark_coverage(pairs, inventory)
         truncated = (focus_truncated or len(pairs) > _RENFORGE_OBSERVE_MAX_CONTROLS
                      or inventory.get("menu_truncated", False) or inventory["geometry"]["truncated"])
+        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_OBSERVE_MAX_CONTROLS)
         pairs = pairs[:_RENFORGE_OBSERVE_MAX_CONTROLS]
         assigned = _renforge_runtime.interaction.assign_control_ids([record for _focus, record in pairs])
         for (_focus, record), identified in zip(pairs, assigned):
@@ -6069,7 +6270,10 @@ init python:
         stable, reason = _renforge_observe_stability()
         inventory = _renforge_scene_inventory()
         screens, say_dismiss, walk_truncated, screen_nodes = _renforge_collect_interaction(inventory)
-        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss)
+        # The say screen the line came from: only its texts repeat the line.
+        dialogue_source = {}
+        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss, dialogue_source)
+        dialogue_screen = dialogue_source.get("screen") if dialogue else None
         reveal_flags = [getattr(node.widgets.get("what"), "slow", None)
                         for node in screen_nodes
                         if isinstance(getattr(node, "widgets", None), builtins.dict) and "what" in node.widgets]
@@ -6123,6 +6327,7 @@ init python:
             "label": label,
             "lifecycle": _renforge_game_lifecycle(),
             "dialogue": dialogue,
+            "dialogue_screen": dialogue_screen,
             "text_revealing": text_revealing,
             "screens": screens,
             "say_dismiss": say_dismiss,
@@ -6138,6 +6343,9 @@ init python:
             },
             "frame_hash": None,
             "event_seq": int(getattr(bridge, "event_seq", 0) or 0) if bridge is not None else 0,
+            # Dialogue and readout text has its tags stripped here; the host
+            # must not strip it again (an escaped brace would be lost).
+            "plain_text": True,
         }
         reply["session_id"] = bridge.session_id if bridge is not None else None
         reply["say_id"] = getattr(bridge, "say_id", None)
@@ -6165,7 +6373,7 @@ init python:
             "input_candidates": candidates,
             "lifecycle": reply["lifecycle"],
             "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
-            "actions": [id(_renforge_focus_action_value(focus)) for focus, _record in pairs],
+            "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
             "input_values": [getattr(getattr(focus, "widget", None), "content", None)
                              for focus, record in pairs if record.get("role") == "input"],
         }
@@ -6202,25 +6410,6 @@ init python:
         return (reply, pairs) if with_pairs else reply
 
 
-    _RENFORGE_EXPLAIN_TEXT_CHARS = 160
-    _RENFORGE_EXPLAIN_KEYWORDS = ("action", "clicked", "sensitive", "hovered", "unhovered", "selected", "alternate", "value", "id")
-
-
-    def _renforge_explain_str(value):
-        if value is None:
-            return ""
-        if isinstance(value, builtins.str):
-            return value
-        return builtins.str(value)
-
-
-    def _renforge_explain_text(value):
-        text = " ".join(_renforge_explain_str(value).split())
-        if len(text) > _RENFORGE_EXPLAIN_TEXT_CHARS:
-            text = text[:_RENFORGE_EXPLAIN_TEXT_CHARS - 3] + "..."
-        return text
-
-
     def _renforge_explain_location_tuple(location):
         """Normalize a ``(file, line)`` pair; None when the value is not one."""
         if not _renforge_observe_is_sequence(location) or len(location) < 2:
@@ -6249,494 +6438,11 @@ init python:
         return {"file": pair[0], "line": pair[1]}
 
 
-    def _renforge_explain_pysrc(code):
-        source = getattr(code, "source", None)
-        if isinstance(source, builtins.str):
-            return source
-        return None
-
-
-    def _renforge_explain_code_text(code):
-        source = _renforge_explain_pysrc(code)
-        if source is None:
-            return ""
-        for line in source.splitlines():
-            if line.strip():
-                return line.strip()
-        return ""
-
-
-    def _renforge_explain_name(raw):
-        if isinstance(raw, (builtins.list, builtins.tuple)):
-            return " ".join(_renforge_explain_str(part) for part in raw)
-        return _renforge_explain_str(raw)
-
-
-    def _renforge_explain_branch(index, cond, first):
-        """Kind and condition text for entry ``index`` of an if-chain."""
-        if index > 0 and cond in (None, "True"):
-            return "else", ""
-        return (first if index == 0 else "elif"), _renforge_explain_str(cond)
-
-
-    def _renforge_explain_emit(state, depth, kind, loc, text):
-        if len(state["entries"]) >= state["limit"]:
-            state["truncated"] = True
-            return
-        where = loc or {}
-        entry = {"depth": depth, "kind": kind, "line": where.get("line"), "text": _renforge_explain_text(text)}
-        if where.get("file") != state.get("file"):
-            # Entries name their file only when it differs from the result's own.
-            entry["file"] = where.get("file")
-        state["entries"].append(entry)
-
-
-    def _renforge_explain_label_walk(block, depth, state):
-        for node in block or ():
-            if state["truncated"]:
-                return
-            try:
-                _renforge_explain_label_node(node, depth, state)
-            except Exception:
-                continue
-
-
-    def _renforge_explain_label_node(node, depth, state):
-        kind = node.__class__.__name__
-        loc = _renforge_explain_loc(node)
-        emit = _renforge_explain_emit
-        if kind in ("Say", "TranslateSay"):
-            who = getattr(node, "who", None)
-            what = getattr(node, "what", None)
-            if who:
-                text = "%s: %s" % (_renforge_explain_str(who), _renforge_explain_str(what))
-            else:
-                text = _renforge_explain_str(what)
-            emit(state, depth, "say", loc, text)
-        elif kind == "Menu":
-            emit(state, depth, "menu", loc, "")
-            for item in getattr(node, "items", None) or ():
-                if state["truncated"]:
-                    return
-                caption, condition, block = item[0], item[1], item[2]
-                if block is None:
-                    emit(state, depth, "caption", loc, _renforge_explain_str(caption))
-                    continue
-                text = _renforge_explain_str(caption)
-                if condition not in (None, "True"):
-                    text = "%s if %s" % (text, _renforge_explain_str(condition))
-                    _renforge_explain_note(state, condition=condition)
-                emit(state, depth, "choice", loc, text)
-                _renforge_explain_label_walk(block, depth + 1, state)
-        elif kind == "If":
-            for index, entry in enumerate(getattr(node, "entries", None) or ()):
-                branch, cond_text = _renforge_explain_branch(index, entry[0], "if")
-                _renforge_explain_note(state, condition=cond_text)
-                emit(state, depth, branch, loc, cond_text)
-                _renforge_explain_label_walk(entry[1], depth + 1, state)
-        elif kind == "While":
-            _renforge_explain_note(state, condition=getattr(node, "condition", None))
-            emit(state, depth, "while", loc, getattr(node, "condition", None))
-            _renforge_explain_label_walk(getattr(node, "block", None), depth + 1, state)
-        elif kind in ("Jump", "Call"):
-            target = getattr(node, "label", None) if kind == "Call" else getattr(node, "target", None)
-            prefix = "expression " if getattr(node, "expression", None) else ""
-            emit(state, depth, kind.lower(), loc, prefix + _renforge_explain_str(target))
-        elif kind == "Return":
-            emit(state, depth, "return", loc, getattr(node, "expression", None))
-        elif kind in ("Python", "EarlyPython"):
-            emit(state, depth, "python", loc, _renforge_explain_code_text(getattr(node, "code", None)))
-        elif kind in ("Show", "Scene", "Hide"):
-            imspec = getattr(node, "imspec", None)
-            name = ""
-            if imspec and imspec[0]:
-                name = " ".join(_renforge_explain_str(part) for part in imspec[0])
-            emit(state, depth, kind.lower(), loc, name)
-        elif kind == "Translate":
-            _renforge_explain_label_walk(getattr(node, "block", None), depth, state)
-        elif kind in ("EndTranslate", "Pass"):
-            return
-        elif kind == "UserStatement":
-            emit(state, depth, "statement", loc, getattr(node, "line", None))
-        elif kind == "Label":
-            emit(state, depth, "label", loc, getattr(node, "name", None))
-        else:
-            emit(state, depth, kind, loc, "")
-
-
     def _renforge_explain_namemap():
+        """The loaded script's name-to-node map (labels and statements), or an empty dict."""
         script = getattr(getattr(renpy, "game", None), "script", None)
         namemap = getattr(script, "namemap", None)
         return namemap if namemap is not None else {}
-
-
-    def _renforge_explain_screens():
-        """``(name, variant, screen)`` for every defined screen."""
-        screen_module = getattr(getattr(renpy, "display", None), "screen", None)
-        screens = getattr(screen_module, "screens", None)
-        if screens is None:
-            return []
-        found = []
-        for key, screen in screens.items():
-            try:
-                name, variant = key[0], key[1]
-            except (TypeError, IndexError):
-                continue
-            found.append((_renforge_explain_name(name), variant, screen))
-        return found
-
-
-    def _renforge_explain_sort_key(item):
-        return (item.get("file") or "", item.get("line") or 0, item.get("name") or "")
-
-
-    def _renforge_explain_index(query=None, limit=200):
-        """Labels and screens, optionally filtered by a case-insensitive name substring."""
-        needle = query.casefold() if query else None
-        labels = []
-        for key, value in _renforge_explain_namemap().items():
-            # Ren'Py keys the namemap by the node itself, which hashes as its name.
-            name = key if isinstance(key, builtins.str) else getattr(value, "name", None)
-            if not isinstance(name, builtins.str) or name.startswith("_"):
-                continue
-            if value.__class__.__name__ != "Label":
-                continue
-            if needle and needle not in name.casefold():
-                continue
-            where = _renforge_explain_loc(value) or {}
-            labels.append({"name": name, "file": where.get("file"), "line": where.get("line")})
-        labels.sort(key=_renforge_explain_sort_key)
-        label_total = len(labels)
-
-        layers = list(getattr(renpy.config, "layers", None) or ()) + list(getattr(renpy.config, "top_layers", None) or ())
-        screens = []
-        for name, variant, screen in _renforge_explain_screens():
-            if name.startswith("_") or (needle and needle not in name.casefold()):
-                continue
-            where = _renforge_explain_loc(screen) or {}
-            params = getattr(screen, "parameters", None)
-            shown_on = []
-            for layer in layers:
-                try:
-                    if renpy.get_screen(name, layer=layer) is not None:
-                        shown_on.append(layer)
-                except Exception:
-                    continue
-            screens.append({
-                "name": name,
-                "variant": variant,
-                "file": where.get("file"),
-                "line": where.get("line"),
-                "parameters": _renforge_explain_parameters(params) if params else None,
-                "shown_on": shown_on,
-            })
-        screens.sort(key=_renforge_explain_sort_key)
-
-        files = {}
-        for item in labels + screens:
-            if item.get("file") is not None:
-                files[item["file"]] = True
-        base = getattr(renpy.config, "basedir", "") or ""
-        on_disk = sum(1 for name in files if os.path.exists(os.path.join(base, name)))
-        screen_total = len(screens)
-        return {
-            "ok": True,
-            "query": query,
-            "labels": labels[:limit],
-            "label_total": label_total,
-            "screens": screens[:limit],
-            "screen_total": screen_total,
-            "truncated": label_total > limit or screen_total > limit,
-            "files": {"total": len(files), "on_disk": on_disk},
-        }
-
-
-    def _renforge_explain_label(name, limit):
-        node = _renforge_explain_namemap().get(name)
-        if node is None or node.__class__.__name__ != "Label":
-            return {"ok": False, "error": "unknown label"}
-        where = _renforge_explain_loc(node) or {}
-        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file")}
-        block = getattr(node, "block", None)
-        fell_into = []
-        hops = 0
-        while not block and hops < 50:
-            # Ren'Py runs on past a label with no block: into the statements
-            # after it, or into the next label's own block.
-            hops += 1
-            follow = getattr(node, "next", None)
-            if follow is None:
-                break
-            if follow.__class__.__name__ == "Label":
-                node = follow
-                fell_into.append(getattr(follow, "name", None))
-                block = getattr(follow, "block", None)
-                continue
-            block = []
-            while follow is not None and follow.__class__.__name__ != "Label" and len(block) < 2000:
-                block.append(follow)
-                follow = getattr(follow, "next", None)
-        _renforge_explain_label_walk(block, 0, state)
-        return {
-            "ok": True,
-            "label": name,
-            "file": where.get("file"),
-            "line": where.get("line"),
-            "statements": state["entries"],
-            "truncated": state["truncated"],
-            **({"falls_into": fell_into} if fell_into else {}),
-            **_renforge_explain_noted(state),
-        }
-
-
-    def _renforge_explain_sl_text(node):
-        parts = [_renforge_explain_str(item) for item in getattr(node, "positional", None) or ()]
-        text = " ".join(parts)
-        for pair in getattr(node, "keyword", None) or ():
-            key = _renforge_explain_str(pair[0])
-            if key in _RENFORGE_EXPLAIN_KEYWORDS:
-                text += " %s %s" % (key, _renforge_explain_str(pair[1]))
-        return text.strip()
-
-
-    def _renforge_explain_screen_walk(nodes, depth, state):
-        for node in nodes or ():
-            if state["truncated"]:
-                return
-            try:
-                _renforge_explain_screen_node(node, depth, state)
-            except Exception:
-                continue
-
-
-    def _renforge_explain_screen_node(node, depth, state):
-        kind = node.__class__.__name__
-        loc = _renforge_explain_loc(node)
-        emit = _renforge_explain_emit
-        children = getattr(node, "children", None)
-        if kind == "SLDisplayable":
-            name = getattr(node, "name", None)
-            if not isinstance(name, builtins.str):
-                name = getattr(name, "__name__", None) or _renforge_explain_str(name)
-            emit(state, depth, name, loc, _renforge_explain_sl_text(node))
-            _renforge_explain_screen_walk(children, depth + 1, state)
-        elif kind in ("SLIf", "SLShowIf"):
-            first = "showif" if kind == "SLShowIf" else "if"
-            for index, entry in enumerate(getattr(node, "entries", None) or ()):
-                branch, cond_text = _renforge_explain_branch(index, entry[0], first)
-                _renforge_explain_note(state, condition=cond_text)
-                # A branch can set its parent's properties, such as a button's action.
-                keywords = _renforge_explain_sl_text(types.SimpleNamespace(
-                    keyword=getattr(entry[1], "keyword", None)))
-                emit(state, depth, branch, loc, (cond_text + " : " + keywords) if keywords else cond_text)
-                _renforge_explain_screen_walk(getattr(entry[1], "children", None), depth + 1, state)
-        elif kind == "SLFor":
-            text = "%s in %s" % (_renforge_explain_str(getattr(node, "variable", None)),
-                                 _renforge_explain_str(getattr(node, "expression", None)))
-            _renforge_explain_note(state, binds=getattr(node, "variable", None))
-            emit(state, depth, "for", loc, text)
-            _renforge_explain_screen_walk(children, depth + 1, state)
-        elif kind == "SLUse":
-            emit(state, depth, "use", loc, _renforge_explain_str(getattr(node, "target", None)))
-            _renforge_explain_screen_walk(getattr(getattr(node, "block", None), "children", None), depth + 1, state)
-        elif kind == "SLPython":
-            emit(state, depth, "python", loc, _renforge_explain_code_text(getattr(node, "code", None)))
-        elif kind == "SLDefault":
-            text = "%s = %s" % (_renforge_explain_str(getattr(node, "variable", None)),
-                                _renforge_explain_str(getattr(node, "expression", None)))
-            emit(state, depth, "default", loc, text)
-        elif kind == "SLBlock" or children is not None:
-            _renforge_explain_screen_walk(children, depth, state)
-        else:
-            emit(state, depth, kind, loc, "")
-
-
-    def _renforge_explain_screen(name, limit):
-        match = None
-        for screen_name, variant, screen in _renforge_explain_screens():
-            if screen_name != name:
-                continue
-            if match is None or (variant is None and match[1] is not None):
-                match = (screen_name, variant, screen)
-        if match is None:
-            return {"ok": False, "error": "unknown screen"}
-        screen_name, variant, screen = match
-        where = _renforge_explain_loc(screen) or {}
-        head = {
-            "ok": True,
-            "screen": screen_name,
-            "variant": variant,
-            "file": where.get("file"),
-            "line": where.get("line"),
-            "parameters": _renforge_explain_parameters(getattr(screen, "parameters", None)) or None,
-        }
-        ast = getattr(screen, "ast", None)
-        if ast is None:
-            head.update({"nodes": [], "truncated": False, "reason": "screen defined in Python"})
-            return head
-        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file")}
-        _renforge_explain_screen_walk(getattr(ast, "children", None), 0, state)
-        head.update({"nodes": state["entries"], "truncated": state["truncated"]})
-        head.update(_renforge_explain_noted(state))
-        return head
-
-
-    def _renforge_explain_branches(node):
-        """``(label, children)`` pairs a screen-language node descends into."""
-        kind = node.__class__.__name__
-        if kind in ("SLIf", "SLShowIf"):
-            branches = []
-            for index, entry in enumerate(getattr(node, "entries", None) or ()):
-                branch, cond_text = _renforge_explain_branch(index, entry[0], "if")
-                label = "%s %s" % (branch, cond_text) if cond_text else branch
-                branches.append((label, getattr(entry[1], "children", None)))
-            return branches
-        if kind == "SLFor":
-            label = "for %s in %s" % (_renforge_explain_str(getattr(node, "variable", None)),
-                                      _renforge_explain_str(getattr(node, "expression", None)))
-            return [(label, getattr(node, "children", None))]
-        if kind == "SLUse":
-            label = "use %s" % _renforge_explain_str(getattr(node, "target", None))
-            return [(label, getattr(getattr(node, "block", None), "children", None))]
-        children = getattr(node, "children", None)
-        return [(None, children)] if children is not None else []
-
-
-    def _renforge_explain_find(nodes, wanted, path):
-        """Depth-first search for the SLDisplayable at ``wanted``; returns (node, conditions)."""
-        for node in nodes or ():
-            try:
-                if (node.__class__.__name__ == "SLDisplayable"
-                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
-                    return node, path
-                for label, children in _renforge_explain_branches(node):
-                    next_path = path + [label] if label else path
-                    found = _renforge_explain_find(children, wanted, next_path)
-                    if found is not None:
-                        return found
-            except Exception:
-                continue
-        return None
-
-
-    def _renforge_explain_statement(wanted):
-        """The screen-language statement at ``(file, line)``, with its enclosing conditions."""
-        seen = set()
-        for screen_name, _variant, screen in _renforge_explain_screens():
-            ast = getattr(screen, "ast", None)
-            if ast is None or id(ast) in seen:
-                continue
-            seen.add(id(ast))
-            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [])
-            if found is None:
-                continue
-            node, conditions = found
-            where = _renforge_explain_loc(node) or {}
-            return {
-                "defined_in_screen": screen_name,
-                "statement": {
-                    "kind": _renforge_explain_name(getattr(node, "name", None)),
-                    "file": where.get("file"),
-                    "line": where.get("line"),
-                    "positional": [_renforge_explain_text(item) for item in getattr(node, "positional", None) or ()],
-                    "keywords": {
-                        _renforge_explain_str(pair[0]): _renforge_explain_text(pair[1])
-                        for pair in getattr(node, "keyword", None) or ()
-                    },
-                },
-                "conditions": list(conditions),
-            }
-        return {"statement": None, "reason": "location not found in screen definitions"}
-
-
-    def _renforge_h_explain_control(control_id):
-        focus, element, error = _renforge_resolve_ui_element({"id": control_id}, "explain")
-        if error:
-            return error
-        widget = getattr(focus, "widget", None)
-        # Every fact observe knows about the control; observe itself is compact.
-        summary = {key: value for key, value in element.items() if not key.startswith("_")}
-        if element.get("control_id"):
-            summary["id"] = element["control_id"]
-        wanted = _renforge_source_tuple(widget) if widget is not None else None
-        if wanted is None:
-            return {
-                "ok": True,
-                "control": summary,
-                "statement": None,
-                "reason": "built in Python; no screen-language location",
-            }
-        return dict(_renforge_explain_statement(wanted), ok=True, control=summary)
-
-
-    def _renforge_h_explain_source(source):
-        """Explain a ``file:line`` reported as ``source`` by observe or input candidates."""
-        filename, _sep, line = source.rpartition(":")
-        try:
-            wanted = _renforge_explain_location_tuple((filename, builtins.int(line)))
-        except ValueError:
-            wanted = None
-        if not filename or wanted is None:
-            return {"ok": False, "error": "source must look like file:line"}
-        found = _renforge_explain_statement(wanted)
-        if found.get("statement") is None:
-            script = _renforge_explain_script_statement(wanted)
-            if script is not None:
-                return dict(script, ok=True, source=source)
-        return dict(found, ok=True, source=source)
-
-
-    def _renforge_explain_script_statement(wanted):
-        """The script statements at ``(file, line)``, with their full text."""
-        script = getattr(getattr(renpy, "game", None), "script", None)
-        found = []
-        noted = {"_conditions": [], "_bound": []}
-        for node in getattr(script, "all_stmts", None) or ():
-            where = _renforge_explain_loc(node)
-            if where is None or (where["file"], where["line"]) != wanted:
-                continue
-            texts = _renforge_explain_node_texts(node)
-            entry = {"kind": node.__class__.__name__,
-                     "text": "\n".join(text for _kind, text in texts)[:4000]}
-            if entry["kind"] in ("Menu", "If", "While"):
-                # What each branch does, as explain(label) would list it.
-                state = {"entries": [], "limit": 300, "truncated": False, "file": where["file"]}
-                _renforge_explain_label_walk([node], 0, state)
-                entry["statements"] = state["entries"]
-                for key, items in _renforge_explain_noted(state).items():
-                    noted[key].extend(items)
-            found.append(entry)
-            if len(found) >= 8:
-                break
-        if not found:
-            return None
-        return {"statement": None, "script": found, **noted}
-
-
-    def _renforge_explain_node_texts(node):
-        """Searchable text a script statement carries: dialogue, Python, conditions, captions."""
-        kind = node.__class__.__name__
-        texts = []
-        what = getattr(node, "what", None)
-        if isinstance(what, builtins.str):
-            texts.append(("say", what))
-        source = _renforge_explain_pysrc(getattr(node, "code", None))
-        if source:
-            texts.append(("python", source))
-        if kind == "If":
-            for entry in getattr(node, "entries", None) or ():
-                if isinstance(entry[0], builtins.str):
-                    texts.append(("if", entry[0]))
-        elif kind == "Menu":
-            for item in getattr(node, "items", None) or ():
-                caption = item[0] if isinstance(item[0], builtins.str) else ""
-                condition = item[1] if isinstance(item[1], builtins.str) else ""
-                texts.append(("choice", "%s if %s" % (caption, condition) if condition not in ("", "True") else caption))
-        elif kind in ("Jump", "Call"):
-            target = getattr(node, "target", None) if kind == "Jump" else getattr(node, "label", None)
-            if isinstance(target, builtins.str):
-                texts.append((kind.lower(), target))
-        return texts
 
 
     def _renforge_label_last_line(label, first):
@@ -6820,6 +6526,823 @@ init python:
         if enclosing is None and falls_through:
             return preceding
         return enclosing
+
+
+    _RENFORGE_EXPLAIN_TEXT_CHARS = 160
+    _RENFORGE_EXPLAIN_KEYWORDS = ("action", "clicked", "sensitive", "hovered", "unhovered", "selected", "alternate", "value", "id")
+
+
+    def _renforge_explain_str(value):
+        """Text of a syntax-tree value: empty for None, a string as it is, else ``str()``."""
+        if value is None:
+            return ""
+        if isinstance(value, builtins.str):
+            return value
+        return builtins.str(value)
+
+
+    def _renforge_explain_text(value):
+        """One line of text for an entry: whitespace collapsed, cut to ``_RENFORGE_EXPLAIN_TEXT_CHARS``."""
+        text = " ".join(_renforge_explain_str(value).split())
+        if len(text) > _RENFORGE_EXPLAIN_TEXT_CHARS:
+            text = text[:_RENFORGE_EXPLAIN_TEXT_CHARS - 3] + "..."
+        return text
+
+
+    def _renforge_explain_pysrc(code):
+        """The source string of a compiled Python block, or None when it has none."""
+        source = getattr(code, "source", None)
+        if isinstance(source, builtins.str):
+            return source
+        return None
+
+
+    def _renforge_explain_code_text(code):
+        """The first non-blank line of a Python block's source, or an empty string."""
+        source = _renforge_explain_pysrc(code)
+        if source is None:
+            return ""
+        for line in source.splitlines():
+            if line.strip():
+                return line.strip()
+        return ""
+
+
+    def _renforge_explain_name(raw):
+        """A screen or displayable name; a tuple name (``("say", "bubble")``) is joined with spaces."""
+        if isinstance(raw, (builtins.list, builtins.tuple)):
+            return " ".join(_renforge_explain_str(part) for part in raw)
+        return _renforge_explain_str(raw)
+
+
+    def _renforge_explain_branch(index, cond, first):
+        """Kind and condition text for entry ``index`` of an if-chain."""
+        if index > 0 and cond in (None, "True"):
+            return "else", ""
+        return (first if index == 0 else "elif"), _renforge_explain_str(cond)
+
+
+    def _renforge_explain_emit(state, depth, kind, loc, text):
+        """Append one entry to a walk's ``state``, or mark it truncated once ``limit`` entries are in."""
+        if len(state["entries"]) >= state["limit"]:
+            state["truncated"] = True
+            return
+        where = loc or {}
+        entry = {"depth": depth, "kind": kind, "line": where.get("line"), "text": _renforge_explain_text(text)}
+        if where.get("file") != state.get("file"):
+            # Entries name their file only when it differs from the result's own.
+            entry["file"] = where.get("file")
+        state["entries"].append(entry)
+
+
+    def _renforge_explain_label_walk(block, depth, state):
+        """Walk the statements of a script block; a node that cannot be read is skipped."""
+        for node in block or ():
+            if state["truncated"]:
+                return
+            try:
+                _renforge_explain_label_node(node, depth, state)
+            except Exception:
+                continue
+
+
+    def _renforge_explain_label_node(node, depth, state):
+        """Emit one script statement and walk the blocks of a menu, ``if``, ``while`` or ``translate``."""
+        kind = node.__class__.__name__
+        loc = _renforge_explain_loc(node)
+        emit = _renforge_explain_emit
+        if kind in ("Say", "TranslateSay"):
+            who = getattr(node, "who", None)
+            what = getattr(node, "what", None)
+            if who:
+                text = "%s: %s" % (_renforge_explain_str(who), _renforge_explain_str(what))
+            else:
+                text = _renforge_explain_str(what)
+            emit(state, depth, "say", loc, text)
+        elif kind == "Menu":
+            emit(state, depth, "menu", loc, "")
+            for item in getattr(node, "items", None) or ():
+                if state["truncated"]:
+                    return
+                caption, condition, block = item[0], item[1], item[2]
+                if block is None:
+                    emit(state, depth, "caption", loc, _renforge_explain_str(caption))
+                    continue
+                text = _renforge_explain_str(caption)
+                if condition not in (None, "True"):
+                    text = "%s if %s" % (text, _renforge_explain_str(condition))
+                    _renforge_explain_note(state, condition=condition)
+                emit(state, depth, "choice", loc, text)
+                _renforge_explain_label_walk(block, depth + 1, state)
+        elif kind == "If":
+            for index, entry in enumerate(getattr(node, "entries", None) or ()):
+                branch, cond_text = _renforge_explain_branch(index, entry[0], "if")
+                _renforge_explain_note(state, condition=cond_text)
+                emit(state, depth, branch, loc, cond_text)
+                _renforge_explain_label_walk(entry[1], depth + 1, state)
+        elif kind == "While":
+            _renforge_explain_note(state, condition=getattr(node, "condition", None))
+            emit(state, depth, "while", loc, getattr(node, "condition", None))
+            _renforge_explain_label_walk(getattr(node, "block", None), depth + 1, state)
+        elif kind in ("Jump", "Call"):
+            target = getattr(node, "label", None) if kind == "Call" else getattr(node, "target", None)
+            prefix = "expression " if getattr(node, "expression", None) else ""
+            emit(state, depth, kind.lower(), loc, prefix + _renforge_explain_str(target))
+        elif kind == "Return":
+            emit(state, depth, "return", loc, getattr(node, "expression", None))
+        elif kind in ("Python", "EarlyPython"):
+            emit(state, depth, "python", loc, _renforge_explain_code_text(getattr(node, "code", None)))
+        elif kind in ("Show", "Scene", "Hide"):
+            imspec = getattr(node, "imspec", None)
+            name = ""
+            if imspec and imspec[0]:
+                name = " ".join(_renforge_explain_str(part) for part in imspec[0])
+            emit(state, depth, kind.lower(), loc, name)
+        elif kind == "Translate":
+            _renforge_explain_label_walk(getattr(node, "block", None), depth, state)
+        elif kind in ("EndTranslate", "Pass"):
+            return
+        elif kind == "UserStatement":
+            emit(state, depth, "statement", loc, getattr(node, "line", None))
+        elif kind == "Label":
+            emit(state, depth, "label", loc, getattr(node, "name", None))
+        else:
+            emit(state, depth, kind, loc, "")
+
+
+    def _renforge_explain_screens():
+        """``(name, variant, screen)`` for every defined screen."""
+        screen_module = getattr(getattr(renpy, "display", None), "screen", None)
+        screens = getattr(screen_module, "screens", None)
+        if screens is None:
+            return []
+        found = []
+        for key, screen in screens.items():
+            try:
+                name, variant = key[0], key[1]
+            except (TypeError, IndexError):
+                continue
+            found.append((_renforge_explain_name(name), variant, screen))
+        return found
+
+
+    def _renforge_explain_index_parameters(params):
+        """A screen's parameters for the index, or None when there are none or
+        they cannot be written out, so one screen never fails the index."""
+        if not params:
+            return None
+        try:
+            return _renforge_explain_parameters(params)
+        except Exception:
+            return None
+
+
+    def _renforge_explain_sort_key(item):
+        """Index order: file, then line, then name."""
+        return (item.get("file") or "", item.get("line") or 0, item.get("name") or "")
+
+
+    def _renforge_explain_index(query=None, limit=200):
+        """Labels and screens, optionally filtered by a case-insensitive name substring."""
+        needle = query.casefold() if query else None
+        labels = []
+        for key, value in _renforge_explain_namemap().items():
+            # Ren'Py keys the namemap by the node itself, which hashes as its name.
+            name = key if isinstance(key, builtins.str) else getattr(value, "name", None)
+            if not isinstance(name, builtins.str) or name.startswith("_"):
+                continue
+            if value.__class__.__name__ != "Label":
+                continue
+            if needle and needle not in name.casefold():
+                continue
+            where = _renforge_explain_loc(value) or {}
+            labels.append({"name": name, "file": where.get("file"), "line": where.get("line")})
+        labels.sort(key=_renforge_explain_sort_key)
+        label_total = len(labels)
+
+        layers = list(getattr(renpy.config, "layers", None) or ()) + list(getattr(renpy.config, "top_layers", None) or ())
+        screens = []
+        for name, variant, screen in _renforge_explain_screens():
+            if name.startswith("_") or (needle and needle not in name.casefold()):
+                continue
+            where = _renforge_explain_loc(screen) or {}
+            params = getattr(screen, "parameters", None)
+            shown_on = []
+            for layer in layers:
+                try:
+                    if renpy.get_screen(name, layer=layer) is not None:
+                        shown_on.append(layer)
+                except Exception:
+                    continue
+            screens.append({
+                "name": name,
+                "variant": variant,
+                "file": where.get("file"),
+                "line": where.get("line"),
+                "parameters": _renforge_explain_index_parameters(params),
+                "shown_on": shown_on,
+            })
+        screens.sort(key=_renforge_explain_sort_key)
+
+        files = {}
+        for item in labels + screens:
+            if item.get("file") is not None:
+                files[item["file"]] = True
+        base = getattr(renpy.config, "basedir", "") or ""
+        on_disk = sum(1 for name in files if os.path.exists(os.path.join(base, name)))
+        screen_total = len(screens)
+        return {
+            "ok": True,
+            "query": query,
+            "labels": labels[:limit],
+            "label_total": label_total,
+            "screens": screens[:limit],
+            "screen_total": screen_total,
+            "truncated": label_total > limit or screen_total > limit,
+            "files": {"total": len(files), "on_disk": on_disk},
+        }
+
+
+    def _renforge_explain_label(name, limit):
+        """A label's statements, flattened depth first; an empty label follows Ren'Py's fall-through.
+
+        The fall-through stops after 50 labels or 2000 statements; when it
+        stops with statements still after it, ``truncated`` is true."""
+        node = _renforge_explain_namemap().get(name)
+        if node is None or node.__class__.__name__ != "Label":
+            return {"ok": False, "error": "unknown label"}
+        where = _renforge_explain_loc(node) or {}
+        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file")}
+        block = getattr(node, "block", None)
+        fell_into = []
+        hops = 0
+        # True when a cap below stops the walk with statements still after it.
+        cut = False
+        while not block:
+            # Ren'Py runs on past a label with no block: into the statements
+            # after it, or into the next label's own block.
+            follow = getattr(node, "next", None)
+            if follow is None:
+                break
+            if hops >= 50:
+                cut = True
+                break
+            hops += 1
+            if follow.__class__.__name__ == "Label":
+                node = follow
+                fell_into.append(getattr(follow, "name", None))
+                block = getattr(follow, "block", None)
+                continue
+            block = []
+            while follow is not None and follow.__class__.__name__ != "Label":
+                if len(block) >= 2000:
+                    cut = True
+                    break
+                block.append(follow)
+                follow = getattr(follow, "next", None)
+        _renforge_explain_label_walk(block, 0, state)
+        return {
+            "ok": True,
+            "label": name,
+            "file": where.get("file"),
+            "line": where.get("line"),
+            "statements": state["entries"],
+            "truncated": state["truncated"] or cut,
+            **({"falls_into": fell_into} if fell_into else {}),
+            **_renforge_explain_noted(state),
+        }
+
+
+    def _renforge_explain_sl_text(node):
+        """A screen-language statement's positional arguments and its ``_RENFORGE_EXPLAIN_KEYWORDS`` properties."""
+        parts = [_renforge_explain_str(item) for item in getattr(node, "positional", None) or ()]
+        text = " ".join(parts)
+        for pair in getattr(node, "keyword", None) or ():
+            key = _renforge_explain_str(pair[0])
+            if key in _RENFORGE_EXPLAIN_KEYWORDS:
+                text += " %s %s" % (key, _renforge_explain_str(pair[1]))
+        return text.strip()
+
+
+    def _renforge_explain_for_target(node):
+        """``(target, children)`` of a screen ``for``.
+
+        Ren'Py 8 parses a tuple target (``for key, item in stock``) into a
+        synthetic ``_sl2_i`` and a leading ``key, item = _sl2_i`` statement.
+        That statement's text is read back, never run, as the target, and
+        it is left out of the children; a single name is the variable."""
+        variable = _renforge_explain_str(getattr(node, "variable", None))
+        children = builtins.list(getattr(node, "children", None) or ())
+        if variable == "_sl2_i" and children and children[0].__class__.__name__ == "SLPython":
+            source = _renforge_explain_pysrc(getattr(children[0], "code", None)) or ""
+            target, sep, rest = source.rpartition("=")
+            if sep and target.strip() and rest.strip() == variable:
+                return " ".join(target.split()), children[1:]
+        return variable, children
+
+
+    def _renforge_explain_screen_walk(nodes, depth, state):
+        """Walk screen-language nodes; a node that cannot be read is skipped."""
+        for node in nodes or ():
+            if state["truncated"]:
+                return
+            try:
+                _renforge_explain_screen_node(node, depth, state)
+            except Exception:
+                continue
+
+
+    def _renforge_explain_screen_node(node, depth, state):
+        """Emit one screen-language node and walk its children, branches or used screen."""
+        kind = node.__class__.__name__
+        loc = _renforge_explain_loc(node)
+        emit = _renforge_explain_emit
+        children = getattr(node, "children", None)
+        if kind == "SLDisplayable":
+            name = getattr(node, "name", None)
+            if not isinstance(name, builtins.str):
+                name = getattr(name, "__name__", None) or _renforge_explain_str(name)
+            emit(state, depth, name, loc, _renforge_explain_sl_text(node))
+            _renforge_explain_screen_walk(children, depth + 1, state)
+        elif kind in ("SLIf", "SLShowIf"):
+            first = "showif" if kind == "SLShowIf" else "if"
+            for index, entry in enumerate(getattr(node, "entries", None) or ()):
+                branch, cond_text = _renforge_explain_branch(index, entry[0], first)
+                _renforge_explain_note(state, condition=cond_text)
+                # A branch can set its parent's properties, such as a button's action.
+                keywords = _renforge_explain_sl_text(types.SimpleNamespace(
+                    keyword=getattr(entry[1], "keyword", None)))
+                emit(state, depth, branch, loc, (cond_text + " : " + keywords) if keywords else cond_text)
+                _renforge_explain_screen_walk(getattr(entry[1], "children", None), depth + 1, state)
+        elif kind == "SLFor":
+            target, children = _renforge_explain_for_target(node)
+            text = "%s in %s" % (target, _renforge_explain_str(getattr(node, "expression", None)))
+            _renforge_explain_note(state, binds=target)
+            emit(state, depth, "for", loc, text)
+            _renforge_explain_screen_walk(children, depth + 1, state)
+        elif kind == "SLUse":
+            emit(state, depth, "use", loc, _renforge_explain_str(getattr(node, "target", None)))
+            _renforge_explain_screen_walk(getattr(getattr(node, "block", None), "children", None), depth + 1, state)
+        elif kind == "SLPython":
+            emit(state, depth, "python", loc, _renforge_explain_code_text(getattr(node, "code", None)))
+        elif kind == "SLDefault":
+            text = "%s = %s" % (_renforge_explain_str(getattr(node, "variable", None)),
+                                _renforge_explain_str(getattr(node, "expression", None)))
+            emit(state, depth, "default", loc, text)
+        elif kind == "SLBlock" or children is not None:
+            _renforge_explain_screen_walk(children, depth, state)
+        else:
+            emit(state, depth, kind, loc, "")
+
+
+    def _renforge_explain_parameter_names(params):
+        """Names a screen's parameters bind.
+
+        Ren'Py 8.3's Signature keys its parameters by name; 8.0-8.2's
+        ParameterInfo keeps (name, default) pairs and the *args/**kwargs names."""
+        names = builtins.set()
+        pairs = getattr(params, "parameters", None)
+        if isinstance(pairs, builtins.dict):
+            names.update(key for key in pairs if isinstance(key, builtins.str))
+        elif _renforge_observe_is_sequence(pairs):
+            for pair in pairs:
+                if _renforge_observe_is_sequence(pair) and len(pair) == 2 and isinstance(pair[0], builtins.str):
+                    names.add(pair[0])
+        for extra in ("extrapos", "extrakw"):
+            value = getattr(params, extra, None)
+            if isinstance(value, builtins.str):
+                names.add(value)
+        return names
+
+
+    def _renforge_explain_assigned(code):
+        """Names a screen's ``$``/``python`` block assigns, found by parsing
+        its source text (never running it); none when it does not parse."""
+        import ast as _ast
+        source = _renforge_explain_pysrc(code)
+        if not source:
+            return builtins.set()
+        try:
+            tree = _ast.parse(source)
+        except SyntaxError:
+            return builtins.set()
+        return builtins.set(node.id for node in _ast.walk(tree)
+                            if isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Store))
+
+
+    def _renforge_explain_screen_locals(screen):
+        """Names a screen binds in its own scope: its parameters, its
+        ``default`` statements and the names its ``$``/``python`` blocks
+        assign. A condition reads these from the screen, not from the store,
+        so ``values`` leaves them out."""
+        names = _renforge_explain_parameter_names(getattr(screen, "parameters", None))
+        stack = builtins.list(getattr(getattr(screen, "ast", None), "children", None) or ())
+        while stack:
+            node = stack.pop()
+            try:
+                if node.__class__.__name__ == "SLDefault":
+                    variable = getattr(node, "variable", None)
+                    if isinstance(variable, builtins.str):
+                        names.add(variable)
+                elif node.__class__.__name__ == "SLPython":
+                    names |= _renforge_explain_assigned(getattr(node, "code", None))
+                for _label, children in _renforge_explain_branches(node):
+                    stack.extend(children or ())
+            except Exception:
+                continue
+        return names
+
+
+    def _renforge_explain_screen_named(name, live=False):
+        """``(name, variant, screen)`` for the screen called ``name``; None when there is none.
+
+        The variant-less definition comes first. With ``live`` (a control
+        shown now), the variant Ren'Py shows comes first instead: the first
+        of ``config.variants`` that defines the screen, as
+        ``renpy.display.screen.get_screen_variant`` picks it."""
+        named = [(screen_name, variant, screen) for screen_name, variant, screen in _renforge_explain_screens()
+                 if screen_name == name]
+        if live:
+            try:
+                variants = builtins.list(getattr(renpy.config, "variants", None) or ())
+            except Exception:
+                variants = []
+            for wanted in variants:
+                for match in named:
+                    if match[1] == wanted:
+                        return match
+        match = None
+        for candidate in named:
+            if match is None or (candidate[1] is None and match[1] is not None):
+                match = candidate
+        return match
+
+
+    def _renforge_explain_screen(name, limit):
+        """A screen's displayable tree, the variant-less definition first; none for a screen defined in Python."""
+        match = _renforge_explain_screen_named(name)
+        if match is None:
+            return {"ok": False, "error": "unknown screen"}
+        screen_name, variant, screen = match
+        where = _renforge_explain_loc(screen) or {}
+        head = {
+            "ok": True,
+            "screen": screen_name,
+            "variant": variant,
+            "file": where.get("file"),
+            "line": where.get("line"),
+            "parameters": _renforge_explain_parameters(getattr(screen, "parameters", None)) or None,
+        }
+        ast = getattr(screen, "ast", None)
+        if ast is None:
+            head.update({"nodes": [], "truncated": False, "reason": "screen defined in Python"})
+            return head
+        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file"),
+                 "bound": _renforge_explain_screen_locals(screen)}
+        _renforge_explain_screen_walk(getattr(ast, "children", None), 0, state)
+        head.update({"nodes": state["entries"], "truncated": state["truncated"]})
+        head.update(_renforge_explain_noted(state))
+        return head
+
+
+    def _renforge_explain_branches(node):
+        """``(label, children)`` pairs a screen-language node descends into."""
+        kind = node.__class__.__name__
+        if kind in ("SLIf", "SLShowIf"):
+            branches = []
+            for index, entry in enumerate(getattr(node, "entries", None) or ()):
+                branch, cond_text = _renforge_explain_branch(index, entry[0], "if")
+                label = "%s %s" % (branch, cond_text) if cond_text else branch
+                branches.append((label, getattr(entry[1], "children", None)))
+            return branches
+        if kind == "SLFor":
+            target, children = _renforge_explain_for_target(node)
+            label = "for %s in %s" % (target, _renforge_explain_str(getattr(node, "expression", None)))
+            return [(label, children)]
+        if kind == "SLUse":
+            label = "use %s" % _renforge_explain_str(getattr(node, "target", None))
+            return [(label, getattr(getattr(node, "block", None), "children", None))]
+        children = getattr(node, "children", None)
+        return [(None, children)] if children is not None else []
+
+
+    def _renforge_explain_find(nodes, wanted, path):
+        """Depth-first search of one screen's own tree for the SLDisplayable
+        at ``wanted``; returns ``(node, conditions)`` or None."""
+        for node in nodes or ():
+            try:
+                if (node.__class__.__name__ == "SLDisplayable"
+                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
+                    return node, path
+                for label, children in _renforge_explain_branches(node):
+                    next_path = path + [label] if label else path
+                    found = _renforge_explain_find(children, wanted, next_path)
+                    if found is not None:
+                        return found
+            except Exception:
+                continue
+        return None
+
+
+    # Paths to one statement that explain(id) reports; the rest are flagged.
+    _RENFORGE_EXPLAIN_PATHS = 8
+    # Screen searches one explain(id) makes; a cyclic ``use`` graph can have
+    # factorially many paths, and past this the paths are flagged as cut.
+    _RENFORGE_EXPLAIN_SEARCHES = 256
+
+
+    def _renforge_explain_add_path(found, item, ctx):
+        """Append ``item`` to ``found`` unless an identical path is there; flag
+        ``ctx["more"]`` instead once it holds ``_RENFORGE_EXPLAIN_PATHS``."""
+        for existing in found:
+            if existing[0] is item[0] and existing[1] == item[1]:
+                return
+        if len(found) >= _RENFORGE_EXPLAIN_PATHS:
+            ctx["more"] = True
+        else:
+            found.append(item)
+
+
+    def _renforge_explain_paths(name, wanted, ctx):
+        """Every path to the SLDisplayable at ``wanted`` in screen ``name``
+        and the screens it uses.
+
+        Returns ``(items, cuts)``: ``items`` are ``(node, conditions,
+        screens, scopes)``, the ``screens`` entered on the way (this one
+        first) as ``(name, variant, screen)``, and for each condition the
+        index in ``screens`` of the screen whose scope it is read in;
+        ``cuts`` names the screens, open further up, that this search did
+        not re-enter.
+
+        Ren'Py keeps a used screen's tree apart from the ``use`` statement's
+        inline (transcluded) block, so a plain ``use name`` is followed into
+        that screen; ``use expression`` names its screen only when it runs,
+        so it is not. ``ctx`` lives for one request. ``open`` holds the
+        screens being searched; a ``use`` back into one of them (a cycle) is
+        not followed. ``memo`` holds a screen's paths when they did not
+        depend on such a cut, so a screen shared by many paths is searched
+        once, while a screen on a conditional cycle (which Ren'Py does
+        render) is searched again from each entry, until
+        ``_RENFORGE_EXPLAIN_SEARCHES`` searches."""
+        if name in ctx["memo"]:
+            return ctx["memo"][name], builtins.set()
+        if name in ctx["open"]:
+            return [], builtins.set([name])
+        if ctx["searches"] >= _RENFORGE_EXPLAIN_SEARCHES:
+            ctx["more"] = True
+            return [], builtins.set()
+        ctx["searches"] += 1
+        # A live control: the screens it is in are the variants shown.
+        match = _renforge_explain_screen_named(name, live=True)
+        ast = getattr(match[2], "ast", None) if match is not None else None
+        found = []
+        cuts = builtins.set()
+        if ast is not None:
+            ctx["open"].add(name)
+            try:
+                _renforge_explain_collect(getattr(ast, "children", None), wanted, [], ctx, found, cuts)
+            finally:
+                ctx["open"].discard(name)
+        cuts.discard(name)
+        result = [(node, conditions, [match] + screens, scopes) for node, conditions, screens, scopes in found]
+        if not cuts:
+            ctx["memo"][name] = result
+        return result, cuts
+
+
+    def _renforge_explain_collect(nodes, wanted, path, ctx, found, cuts):
+        """Add to ``found`` each path under ``nodes`` to the SLDisplayable at
+        ``wanted``, following ``use`` as ``_renforge_explain_paths`` says, and
+        to ``cuts`` the open screens a ``use`` was not followed into."""
+        for node in nodes or ():
+            try:
+                if (node.__class__.__name__ == "SLDisplayable"
+                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
+                    _renforge_explain_add_path(found, (node, path, [], [0] * len(path)), ctx)
+                    continue
+                for label, children in _renforge_explain_branches(node):
+                    _renforge_explain_collect(children, wanted, path + [label] if label else path, ctx, found, cuts)
+                target = getattr(node, "target", None)
+                if node.__class__.__name__ == "SLUse" and type(target) is builtins.str:
+                    inner_paths, inner_cuts = _renforge_explain_paths(target, wanted, ctx)
+                    cuts |= inner_cuts
+                    for inner, conditions, screens, scopes in inner_paths:
+                        # The used screen's conditions are read in its own
+                        # scope: one screen further along ``screens``.
+                        _renforge_explain_add_path(found, (
+                            inner, path + ["use " + target] + conditions, screens,
+                            [0] * (len(path) + 1) + [scope + 1 for scope in scopes]), ctx)
+            except Exception:
+                continue
+
+
+    def _renforge_explain_common(paths):
+        """The leading conditions every path in ``paths`` shares."""
+        shared = builtins.list(paths[0])
+        for path in paths[1:]:
+            size = 0
+            while size < len(shared) and size < len(path) and shared[size] == path[size]:
+                size += 1
+            shared = shared[:size]
+        return shared
+
+
+    def _renforge_explain_statement_reply(node, screen_name, conditions, screens, scoped=None):
+        """The reply for a statement found in ``screen_name``; ``screens`` are
+        the screens on its paths, whose parameters and defaults ``values`` skips.
+
+        ``scoped``, when given, pairs each condition ``values`` reads with
+        the names local to the screen it is read in, so a name local to one
+        screen is still read from the store for a condition of another."""
+        bound = builtins.set()
+        if scoped is None:
+            seen = builtins.set()
+            for screen in screens:
+                if id(screen) not in seen:
+                    seen.add(id(screen))
+                    bound |= _renforge_explain_screen_locals(screen)
+        where = _renforge_explain_loc(node) or {}
+        return {
+            "defined_in_screen": screen_name,
+            "statement": {
+                "kind": _renforge_explain_name(getattr(node, "name", None)),
+                "file": where.get("file"),
+                "line": where.get("line"),
+                "positional": [_renforge_explain_text(item) for item in getattr(node, "positional", None) or ()],
+                "keywords": {
+                    _renforge_explain_str(pair[0]): _renforge_explain_text(pair[1])
+                    for pair in getattr(node, "keyword", None) or ()
+                },
+            },
+            "conditions": list(conditions),
+            "_bound": builtins.sorted(bound),
+            **({"_scoped": scoped} if scoped is not None else {}),
+        }
+
+
+    def _renforge_explain_statement(wanted, host=None):
+        """The screen-language statement at ``(file, line)``, with its enclosing conditions.
+
+        With ``host``, the screen a control is shown in, the search starts
+        there and follows its ``use`` statements, so the conditions include
+        the host's. When several paths lead to the statement (one screen used
+        under ``if`` and ``else``), none is claimed: ``conditions`` are the
+        leading conditions they all share and ``paths`` lists each. When paths
+        were left out (``paths_truncated``, past ``_RENFORGE_EXPLAIN_PATHS``
+        or ``_RENFORGE_EXPLAIN_SEARCHES``), an unseen path may share none, so
+        ``conditions`` is empty. Without a host, or when that finds nothing,
+        each screen's own tree is searched."""
+        if isinstance(host, builtins.str):
+            ctx = {"memo": {}, "open": builtins.set(), "more": False, "searches": 0}
+            found, _cuts = _renforge_explain_paths(host, wanted, ctx)
+            if found:
+                node, _conditions, screens, _scopes = found[0]
+                paths = [builtins.list(item[1]) for item in found]
+                shared = [] if ctx["more"] else _renforge_explain_common(paths)
+                locals_of = {}
+
+                def scope_locals(screen):
+                    if id(screen) not in locals_of:
+                        locals_of[id(screen)] = builtins.sorted(_renforge_explain_screen_locals(screen))
+                    return locals_of[id(screen)]
+
+                # values reads every path's conditions when there are several,
+                # else the shared ones, each in its own screen's scope.
+                read = found if len(paths) > 1 else [(None, found[0][1][:len(shared)], found[0][2], found[0][3])]
+                scoped = [[[text, scope_locals(item[2][scope][2])] for text, scope in zip(item[1], item[3])]
+                          for item in read]
+                reply = _renforge_explain_statement_reply(
+                    node, screens[-1][0], shared,
+                    [screen[2] for item in found for screen in item[2]], scoped)
+                if len(paths) > 1:
+                    reply["paths"] = paths
+                    reply["_paths"] = paths
+                if ctx["more"]:
+                    reply["paths_truncated"] = True
+                return reply
+        seen = set()
+        for screen_name, _variant, screen in _renforge_explain_screens():
+            ast = getattr(screen, "ast", None)
+            if ast is None or id(ast) in seen:
+                continue
+            seen.add(id(ast))
+            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [])
+            if found is not None:
+                return _renforge_explain_statement_reply(found[0], screen_name, found[1], [screen])
+        return {"statement": None, "reason": "location not found in screen definitions"}
+
+
+    def _renforge_h_explain_control(control_id):
+        """A control's full record and the screen-language statement that built it, with its enclosing conditions."""
+        focus, element, error = _renforge_resolve_ui_element({"id": control_id}, "explain",
+                                                             keys=_RENFORGE_EXPLAIN_ID_ORDER)
+        if error:
+            return error
+        widget = getattr(focus, "widget", None)
+        # Every fact observe knows about the control; observe itself is compact.
+        summary = {key: value for key, value in element.items() if not key.startswith("_")}
+        if element.get("control_id"):
+            summary["id"] = element["control_id"]
+        if widget is not None:
+            wanted = _renforge_source_tuple(widget)
+        else:
+            # A synthetic focus (a menu entry clipped out of view) has no
+            # widget; discovery recorded its button's source on the record.
+            wanted = _renforge_explain_parse_source(element.get("source"))
+        if wanted is None:
+            return {
+                "ok": True,
+                "control": summary,
+                "statement": None,
+                "reason": "built in Python; no screen-language location",
+            }
+        return dict(_renforge_explain_statement(wanted, element.get("screen")), ok=True, control=summary)
+
+
+    def _renforge_explain_parse_source(source):
+        """``(file, line)`` from a ``file:line`` string, or None when it is not one."""
+        if not isinstance(source, builtins.str):
+            return None
+        filename, _sep, line = source.rpartition(":")
+        try:
+            wanted = _renforge_explain_location_tuple((filename, builtins.int(line)))
+        except ValueError:
+            return None
+        return wanted if filename else None
+
+
+    def _renforge_h_explain_source(source, limit=200):
+        """Explain a ``file:line`` reported as ``source`` by observe or input candidates.
+
+        ``limit`` bounds the rows listed for a script statement's branches."""
+        wanted = _renforge_explain_parse_source(source)
+        if wanted is None:
+            return {"ok": False, "error": "source must look like file:line"}
+        found = _renforge_explain_statement(wanted)
+        if found.get("statement") is None:
+            script = _renforge_explain_script_statement(wanted, limit)
+            if script is not None:
+                return dict(script, ok=True, source=source)
+        return dict(found, ok=True, source=source)
+
+
+    def _renforge_explain_script_statement(wanted, limit=200):
+        """The script statements at ``(file, line)``, with their full text.
+
+        A menu, ``if`` or ``while`` also lists what each branch does; those
+        rows share ``limit``, and ``truncated`` says when it cut them."""
+        script = getattr(getattr(renpy, "game", None), "script", None)
+        found = []
+        state = {"entries": [], "limit": limit, "truncated": False, "file": wanted[0]}
+        for node in getattr(script, "all_stmts", None) or ():
+            where = _renforge_explain_loc(node)
+            if where is None or (where["file"], where["line"]) != wanted:
+                continue
+            texts = _renforge_explain_node_texts(node)
+            entry = {"kind": node.__class__.__name__,
+                     "text": "\n".join(text for _kind, text in texts)[:4000]}
+            if entry["kind"] in ("Menu", "If", "While"):
+                # What each branch does, as explain(label) would list it.
+                start = len(state["entries"])
+                _renforge_explain_label_walk([node], 0, state)
+                entry["statements"] = state["entries"][start:]
+            found.append(entry)
+            if len(found) >= 8:
+                break
+        if not found:
+            return None
+        return {"statement": None, "script": found, "truncated": state["truncated"],
+                **_renforge_explain_noted(state)}
+
+
+    def _renforge_explain_node_texts(node):
+        """Searchable text a script statement carries: dialogue, Python, ``if`` and ``while`` conditions, captions."""
+        kind = node.__class__.__name__
+        texts = []
+        what = getattr(node, "what", None)
+        if isinstance(what, builtins.str):
+            texts.append(("say", what))
+        source = _renforge_explain_pysrc(getattr(node, "code", None))
+        if source:
+            texts.append(("python", source))
+        if kind == "If":
+            for entry in getattr(node, "entries", None) or ():
+                if isinstance(entry[0], builtins.str):
+                    texts.append(("if", entry[0]))
+        elif kind == "While":
+            condition = getattr(node, "condition", None)
+            if isinstance(condition, builtins.str):
+                texts.append(("while", condition))
+        elif kind == "Menu":
+            for item in getattr(node, "items", None) or ():
+                caption = item[0] if isinstance(item[0], builtins.str) else ""
+                condition = item[1] if isinstance(item[1], builtins.str) else ""
+                texts.append(("choice", "%s if %s" % (caption, condition) if condition not in ("", "True") else caption))
+        elif kind in ("Jump", "Call"):
+            target = getattr(node, "target", None) if kind == "Jump" else getattr(node, "label", None)
+            if isinstance(target, builtins.str):
+                texts.append((kind.lower(), target))
+        return texts
 
 
     # Statements that only run in story flow, never at init time.
@@ -6929,6 +7452,10 @@ init python:
                             texts.extend(_renforge_explain_str(pair[1]) for pair in getattr(entry[1], "keyword", None) or ())
                     elif kind == "SLPython":
                         texts.append(_renforge_explain_pysrc(getattr(node, "code", None)) or "")
+                    elif kind == "SLFor":
+                        # The loop header as written, its tuple target read back.
+                        texts.append("%s in %s" % (_renforge_explain_for_target(node)[0],
+                                                   _renforge_explain_str(getattr(node, "expression", None))))
                     hit = next((text for text in texts if wanted in text.casefold()), None)
                     below = []
                     for _label, children in _renforge_explain_branches(node):
@@ -6949,46 +7476,244 @@ init python:
 
 
     _RENFORGE_VARIABLE_RE = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
+    # Bounds on one value read: entries per container and fields per object,
+    # nesting depth, characters per string, values in all, paths named in cut.
     _RENFORGE_VALUE_FIELDS = 40
+    _RENFORGE_VALUE_DEPTH = 3
+    _RENFORGE_VALUE_TEXT = 200
+    _RENFORGE_VALUE_NODES = 400
+    _RENFORGE_VALUE_CUTS = 20
+    # The engine's own slots for a type's MRO, namespace and name: reading
+    # them runs no metaclass or game code.
+    _RENFORGE_TYPE_MRO = builtins.type.__dict__["__mro__"]
+    _RENFORGE_TYPE_DICT = builtins.type.__dict__["__dict__"]
+    _RENFORGE_TYPE_NAME = builtins.type.__dict__["__name__"]
+    # Exact scalar types whose value and text are the builtin's own.
+    _RENFORGE_PLAIN_SCALARS = (builtins.str, builtins.int, builtins.float, builtins.bool, type(None))
+    # An int wider than this is shown as a marker: its decimal text can pass
+    # the interpreter's digit limit and fail the whole JSON reply.
+    _RENFORGE_VALUE_INT_BITS = 1024
 
-    def _renforge_explain_value(value, depth=0):
-        """A store value as data: plain values as they are, a game object as its
-        simple public fields. Nothing is called, so no game code runs."""
+    def _renforge_explain_is_one_of(cls, kinds):
+        """True when ``cls`` is one of ``kinds``, compared by identity: ``in``
+        would call a game metaclass's ``__eq__`` or ``__hash__``."""
+        for kind in kinds:
+            if cls is kind:
+                return True
+        return False
+
+    def _renforge_explain_type_name(value):
+        """The name of ``value``'s type, read from the type's own slot."""
+        try:
+            name = _RENFORGE_TYPE_NAME.__get__(type(value))
+        except Exception:
+            return "object"
+        if type(name) is not builtins.str or not name:
+            return "object"
+        return name[:80]
+
+    def _renforge_explain_static(cls, name):
+        """``(True, entry)`` for the first class in ``cls``'s MRO whose namespace
+        holds ``name``, else ``(False, None)``. Nothing is looked up through
+        ``getattr``, so no ``__getattr__``, property or descriptor runs."""
+        for klass in _RENFORGE_TYPE_MRO.__get__(cls):
+            namespace = _RENFORGE_TYPE_DICT.__get__(klass)
+            if name in namespace:
+                return True, namespace[name]
+        return False, None
+
+    def _renforge_explain_fields(value):
+        """An object's instance ``__dict__``, read through the engine's own
+        ``__dict__`` slot; None when the class has none or replaces it."""
+        found, entry = _renforge_explain_static(type(value), "__dict__")
+        # Only the interpreter's own slot kinds; a class that replaces
+        # ``__dict__`` with a property or other descriptor is not read.
+        if not found or not _renforge_explain_is_one_of(
+                type(entry), (types.GetSetDescriptorType, types.MemberDescriptorType)):
+            return None
+        fields = entry.__get__(value, type(value))
+        return fields if issubclass(type(fields), builtins.dict) else None
+
+    def _renforge_explain_engine_containers():
+        """Container types whose methods are engine code: the builtins and
+        Ren'Py's revertable ones (a name an older Ren'Py lacks is skipped)."""
+        kinds = [builtins.list, builtins.tuple, builtins.set, builtins.frozenset, builtins.dict]
+        revertable = getattr(renpy, "revertable", None)
+        for name in ("RevertableList", "RevertableDict", "RevertableDefaultDict", "RevertableSet"):
+            kind = getattr(revertable, name, None)
+            if isinstance(kind, builtins.type):
+                kinds.append(kind)
+        return builtins.tuple(kinds)
+
+    def _renforge_explain_container(value):
+        """``(size, iterator)`` over a list, tuple, set, frozenset or dict
+        (items for a dict), read through the builtin base type's own methods
+        so a subclass's overrides never run; None for anything else."""
+        cls = type(value)
+        for base in (builtins.dict, builtins.list, builtins.tuple, builtins.set, builtins.frozenset):
+            if issubclass(cls, base):
+                if base is builtins.dict:
+                    return builtins.dict.__len__(value), builtins.iter(builtins.dict.items(value))
+                return base.__len__(value), base.__iter__(value)
+        return None
+
+    def _renforge_explain_entry(mapping, name):
+        """``(True, value)`` for the string key ``name`` of a dict, else ``(False, None)``.
+
+        The entries are scanned through the builtin dict's own iteration and
+        only exact string keys are compared, so a key object the game defines
+        is never hashed or compared (its ``__eq__`` would run on a hash
+        collision in a plain lookup)."""
+        for key, item in builtins.dict.items(mapping):
+            if type(key) is builtins.str and key == name:
+                return True, item
+        return False, None
+
+    def _renforge_explain_key(key, state=None, path=""):
+        """A dict key as text: a plain scalar as itself, anything else as ``<type>``.
+
+        Key text is cut to ``_RENFORGE_VALUE_TEXT`` characters like a value,
+        and a huge int key is its ``<int: N bits>`` marker; either cut is
+        recorded in ``state`` at ``path``."""
+        kind = type(key)
+        if not _renforge_explain_is_one_of(kind, _RENFORGE_PLAIN_SCALARS):
+            return "<%s>" % _renforge_explain_type_name(key)
+        if kind is builtins.int and key.bit_length() > _RENFORGE_VALUE_INT_BITS:
+            if state is not None:
+                _renforge_explain_cut(state, path)
+            return "<int: %d bits>" % key.bit_length()
+        text = key if kind is builtins.str else builtins.repr(key)
+        if len(text) > _RENFORGE_VALUE_TEXT:
+            if state is not None:
+                _renforge_explain_cut(state, path)
+            text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+        return text
+
+    def _renforge_explain_cut(state, path):
+        """Record that the value at ``path`` was cut short."""
+        state["truncated"] = True
+        if len(state["cut"]) < _RENFORGE_VALUE_CUTS and path not in state["cut"]:
+            state["cut"].append(path)
+
+    def _renforge_explain_value(value, depth=0, state=None, path=""):
+        """A store value as bounded data, read without running game code.
+
+        Plain values come back as they are (strings cut to
+        ``_RENFORGE_VALUE_TEXT`` characters). A container lists its first
+        ``_RENFORGE_VALUE_FIELDS`` entries down to ``_RENFORGE_VALUE_DEPTH``
+        levels, read through the builtin base type, so a game's own container
+        class shows as ``{"type", "entries"}`` without its methods running.
+        The top-level game object lists its simple public fields from its
+        instance ``__dict__``; deeper objects show as ``<type>``. A cycle is
+        ``<cycle>``. ``state`` counts values against ``_RENFORGE_VALUE_NODES``
+        and records the paths it cut in ``cut``."""
         import enum as _enum
         import itertools as _itertools
-        if isinstance(value, _enum.Enum):
-            return "%s.%s" % (type(value).__name__, value.name)
-        if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
-            return value
-        if isinstance(value, (builtins.list, builtins.tuple, builtins.set, builtins.frozenset)):
-            # Only the first entries are listed, so only they are taken.
-            items = builtins.list(_itertools.islice(value, _RENFORGE_VALUE_FIELDS))
-            return [_renforge_explain_value(item, depth + 1) for item in items] if depth < 2 else _renforge_jsonable(items)
-        if isinstance(value, builtins.dict):
-            items = builtins.list(_itertools.islice(value.items(), _RENFORGE_VALUE_FIELDS))
-            return {str(k): (_renforge_explain_value(v, depth + 1) if depth < 2 else _renforge_jsonable(v)) for k, v in items}
-        fields = getattr(value, "__dict__", None)
-        if isinstance(fields, builtins.dict) and depth < 1:
-            simple = {}
-            for key, item in fields.items():
-                if not isinstance(key, builtins.str) or key.startswith("_") or callable(item):
+        if state is None:
+            state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
+        state["nodes"] += 1
+        if state["nodes"] > _RENFORGE_VALUE_NODES:
+            _renforge_explain_cut(state, path)
+            return "<...>"
+        cls = type(value)
+        if issubclass(cls, _enum.Enum):
+            fields = _renforge_explain_fields(value)
+            if fields is None:
+                fields = {}
+            # Scanned for the exact string key: a lookup would compare a
+            # game-defined key that shares the hash of "_name_".
+            _found, member = _renforge_explain_entry(fields, "_name_")
+            return "%s.%s" % (_renforge_explain_type_name(value),
+                              member if type(member) is builtins.str else "?")
+        if _renforge_explain_is_one_of(cls, _RENFORGE_PLAIN_SCALARS) or issubclass(
+                cls, (builtins.str, builtins.int, builtins.float)):
+            if issubclass(cls, builtins.str):
+                text = builtins.str.__str__(value)
+                if len(text) > _RENFORGE_VALUE_TEXT:
+                    _renforge_explain_cut(state, path)
+                    text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+                return text
+            if cls is builtins.bool or value is None:
+                return value
+            if issubclass(cls, builtins.int):
+                number = builtins.int.__index__(value)
+                if number.bit_length() > _RENFORGE_VALUE_INT_BITS:
+                    _renforge_explain_cut(state, path)
+                    return "<int: %d bits>" % number.bit_length()
+                return number
+            return builtins.float.__float__(value)
+        container = _renforge_explain_container(value)
+        if container is not None:
+            size, iterator = container
+            is_dict = issubclass(cls, builtins.dict)
+            if id(value) in state["open"]:
+                return "<cycle>"
+            if depth >= _RENFORGE_VALUE_DEPTH:
+                _renforge_explain_cut(state, path)
+                return "<%s: %d entries>" % (_renforge_explain_type_name(value), size)
+            if size > _RENFORGE_VALUE_FIELDS:
+                _renforge_explain_cut(state, path)
+            state["open"].add(id(value))
+            try:
+                if is_dict:
+                    view = {}
+                    for key, item in _itertools.islice(iterator, _RENFORGE_VALUE_FIELDS):
+                        text = _renforge_explain_key(key, state, path)
+                        name, count = text, 1
+                        while name in view:
+                            # Keys cut to the same text are told apart by a
+                            # suffix that still fits the text cap.
+                            count += 1
+                            suffix = " (%d)" % count
+                            base = text
+                            if len(text) + len(suffix) > _RENFORGE_VALUE_TEXT:
+                                base = text[:_RENFORGE_VALUE_TEXT - 3 - len(suffix)] + "..."
+                            name = base + suffix
+                        view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, name))
+                else:
+                    view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
+                            for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_VALUE_FIELDS))]
+            finally:
+                state["open"].discard(id(value))
+            if _renforge_explain_is_one_of(cls, _renforge_explain_engine_containers()):
+                return view
+            # A container class the game defines: its entries as the base type holds them.
+            return {"type": _renforge_explain_type_name(value), "entries": view}
+        if depth >= 1:
+            return "<%s>" % _renforge_explain_type_name(value)
+        fields = _renforge_explain_fields(value)
+        if fields is None:
+            return {"type": _renforge_explain_type_name(value), "fields": None,
+                    "unread": "no instance fields to read without running game code"}
+        simple = {}
+        state["open"].add(id(value))
+        try:
+            for key, item in builtins.dict.items(fields):
+                if type(key) is not builtins.str or key.startswith("_") or callable(item):
                     continue
                 if len(simple) >= _RENFORGE_VALUE_FIELDS:
+                    _renforge_explain_cut(state, path)
                     break
-                simple[key] = _renforge_explain_value(item, depth + 1)
-            return {"type": _renforge_type_label(value), "fields": simple}
-        return "<%s>" % _renforge_type_label(value)
+                simple[key] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, key))
+        finally:
+            state["open"].discard(id(value))
+        return {"type": _renforge_explain_type_name(value), "fields": simple}
 
     def _renforge_explain_variable(path):
-        """Read one store variable or dotted attribute path, never calling anything.
+        """Read one store variable or dotted attribute path, never running game code.
 
         The walk stays in game data: it never steps into a module (renpy is in
         the store, and renpy.os.environ is the environment the game inherited)
         or reads a private (``_``) attribute after the first name, matching
         the public fields _renforge_explain_value lists. Dict keys are data
-        and may start with ``_``."""
+        and may start with ``_``. Attributes are looked up statically, in the
+        instance ``__dict__`` and the class namespaces, so no ``__getattr__``,
+        property, descriptor or method of a game class runs; a dict is read
+        through the builtin dict's own methods. The value is bounded as
+        ``_renforge_explain_value`` describes: ``size`` and ``truncated`` mark
+        a long top-level container, and ``cut`` names deeper values cut short."""
         import re as _re
-        if not isinstance(path, builtins.str) or not _re.fullmatch(_RENFORGE_VARIABLE_RE, path.strip()):
+        if type(path) is not builtins.str or not _re.fullmatch(_RENFORGE_VARIABLE_RE, path.strip()):
             return {"error": "not a variable name"}
         parts = path.strip().split(".")
         store = vars(renpy.store)
@@ -6996,35 +7721,52 @@ init python:
             return {"error": "not defined"}
         value = store[parts[0]]
         for part in parts[1:]:
-            if isinstance(value, types.ModuleType):
-                return {"error": "not data (%s)" % _renforge_type_label(value)}
-            fields = getattr(value, "__dict__", None)
-            if isinstance(value, builtins.dict) and part in value:
-                value = value[part]
-            elif part.startswith("_"):
+            cls = type(value)
+            if issubclass(cls, types.ModuleType):
+                return {"error": "not data (%s)" % _renforge_explain_type_name(value)}
+            if issubclass(cls, builtins.dict):
+                found, entry = _renforge_explain_entry(value, part)
+                if found:
+                    value = entry
+                    continue
+            if part.startswith("_"):
                 return {"error": "no field %s" % part}
-            elif isinstance(fields, builtins.dict) and part in fields:
-                value = fields[part]
-            else:
-                # A plain class attribute (a default the instance never set);
-                # properties and methods are never read, since that runs code.
-                missing = found = builtins.object()  # a class default can itself be None
-                for cls in getattr(type(value), "__mro__", ()):
-                    if part in vars(cls):
-                        found = vars(cls)[part]
-                        break
-                if found is missing or isinstance(found, (property, builtins.staticmethod, builtins.classmethod)) \
-                        or callable(found) or hasattr(found, "__get__"):
-                    return {"error": "no field %s" % part}
-                value = found
-        if callable(value) or isinstance(value, types.ModuleType):
-            return {"error": "not data (%s)" % _renforge_type_label(value)}
-        result = {"value": _renforge_explain_value(value)}
-        if isinstance(value, (builtins.list, builtins.tuple, builtins.set, builtins.frozenset, builtins.dict)) \
-                and len(value) > _RENFORGE_VALUE_FIELDS:
-            # Only the first entries are listed; read others by path (ran.some_key).
-            result.update({"size": len(value), "truncated": True})
+            fields = _renforge_explain_fields(value)
+            found, entry = _renforge_explain_entry(fields, part) if fields is not None else (False, None)
+            if found:
+                value = entry
+                continue
+            # A plain class attribute (a default the instance never set);
+            # properties, methods and other descriptors are never read, since
+            # that runs code.
+            found, entry = _renforge_explain_static(cls, part)
+            if not found or callable(entry) or _renforge_explain_static(type(entry), "__get__")[0]:
+                return {"error": "no field %s" % part}
+            value = entry
+        if callable(value) or issubclass(type(value), types.ModuleType):
+            return {"error": "not data (%s)" % _renforge_explain_type_name(value)}
+        state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
+        root = ".".join(parts)
+        result = {"value": _renforge_explain_value(value, 0, state, root)}
+        container = _renforge_explain_container(value)
+        if container is not None and container[0] > _RENFORGE_VALUE_FIELDS:
+            # Only the first entries are listed; read others by path (flags.some_key).
+            result["size"] = container[0]
+        if state["truncated"]:
+            result["truncated"] = True
+            # The variable itself being long is what size says.
+            cut = [item for item in state["cut"] if item != root]
+            if cut:
+                result["cut"] = cut
         return result
+
+    def _renforge_explain_read(path):
+        """``_renforge_explain_variable``, with a failed read reported for that
+        name alone: ``{"error": "not readable (<exception type>)"}``."""
+        try:
+            return _renforge_explain_variable(path)
+        except Exception as exc:
+            return {"error": "not readable (%s)" % _renforge_explain_type_name(exc)}
 
     def _renforge_condition_names(text):
         """Variables a condition reads (names and dotted paths, not calls)."""
@@ -7108,64 +7850,128 @@ init python:
         return {"_conditions": builtins.list(state.get("conditions") or ()),
                 "_bound": builtins.sorted(state.get("bound") or ())}
 
-    def _renforge_explain_condition_values(result):
+    def _renforge_explain_condition_values(result, cut=None):
         """Current values of the variables behind the conditions in a result.
 
         ``conditions`` are the conditions enclosing an explained control
-        (``"if x > 3"``, ``"for i in items"``); ``_conditions`` and ``_bound``
+        (``"if x > 3"``, ``"for i in items"``), or ``_paths`` holds them for
+        each path when there are several; ``_conditions`` and ``_bound``
         are the raw conditions and loop targets a label, screen or script
-        walk recorded."""
+        walk recorded. A name whose read fails is left out; the names whose
+        value was cut short, or left out once the values pass
+        ``_RENFORGE_EXPLAIN_REPLY_BYTES``, are appended to ``cut`` when it
+        is given."""
         texts = []
         # Names a for loop binds are the loop's own, not store variables.
         bound = builtins.set(result.get("_bound") or ())
-        for text in result.get("conditions") or ():
-            if text.startswith("for "):
-                bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
-            else:
-                texts.append(text)
-        texts.extend(result.get("_conditions") or ())
+        scoped = result.get("_scoped")
+        if scoped is not None:
+            # Each condition with the names local to the screen it is read in.
+            paths = [[(text, builtins.frozenset(local)) for text, local in path] for path in scoped]
+        else:
+            # A statement reached by several paths reads the conditions of each.
+            paths = [[(text, builtins.frozenset()) for text in path]
+                     for path in result.get("_paths") or [result.get("conditions") or ()]]
+        for path in paths:
+            for text, local in path:
+                if text.startswith("for "):
+                    bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
+                else:
+                    texts.append((text, local))
+        texts.extend((text, builtins.frozenset()) for text in result.get("_conditions") or ())
         values = {}
-        for text in texts:
+        budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
+        for text, local in texts:
             for name in _renforge_condition_names(text):
-                if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or name.split(".")[0] in bound:
+                root = name.split(".")[0]
+                if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or root in bound or root in local:
                     continue
-                read = _renforge_explain_variable(name)
-                if "value" in read:
-                    values[name] = read["value"]
+                read = _renforge_explain_read(name)
+                if "value" not in read:
+                    continue
+                if not _renforge_explain_spend(budget, read["value"]):
+                    # Past the reply's byte budget: named as cut, read it alone.
+                    if cut is not None and name not in cut:
+                        cut.append(name)
+                    continue
+                values[name] = read["value"]
+                if read.get("truncated") and cut is not None:
+                    cut.append(name)
         return values
 
     _RENFORGE_EXPLAIN_VARIABLES_MAX = 100
+    # Bytes of encoded values one reply carries, across all names: each
+    # value is bounded on its own, but many names (or many names for one
+    # wide value) could still encode past the client's 64 MiB frame cap.
+    _RENFORGE_EXPLAIN_REPLY_BYTES = 16 * 1024 * 1024
+
+    def _renforge_explain_spend(budget, value):
+        """Take ``value``'s encoded size from ``budget`` (a one-item list).
+
+        The size is measured as the bridge sends replies: JSON with non-ASCII
+        escaped, so a character outside the BMP costs 12 bytes. False, with
+        nothing taken, when the value does not fit."""
+        size = len(json.dumps(value))
+        if size > budget[0]:
+            budget[0] = -1
+            return False
+        budget[0] -= size
+        return True
 
     def _renforge_h_explain(payload):
-        """Explain game content from the loaded syntax trees, never evaluating it.
+        """Explain game content from the loaded syntax trees, never evaluating its code.
+
+        The one exception is ``id``: the control is found through the observe
+        inventory, which calls each button action's ``get_selected()`` and
+        ``get_sensitive()``, as Ren'Py does on every interaction.
 
         Payload: ``variables`` (a list of store names or dotted fields, read
         as data; pass it alone) or one selector handled by
         ``_renforge_h_explain_selected``. Label, screen, control and source
         results also carry ``values``, the current values of the plain
-        variables their conditions read. Errors: ``variables must be a list
-        of names``, ``pass variables alone, ...`` and the selector errors."""
+        variables their conditions read. All the values in one reply share
+        ``_RENFORGE_EXPLAIN_REPLY_BYTES``. Errors: ``variables must be a list
+        of names``, ``variables must not be empty``, ``pass variables alone,
+        ...`` and the selector errors."""
         payload = payload or {}
         if payload.get("variables") is not None:
             names = payload["variables"]
-            if isinstance(names, builtins.str) or not isinstance(names, (builtins.list, builtins.tuple)) or not names:
+            if isinstance(names, builtins.str) or not isinstance(names, (builtins.list, builtins.tuple)):
                 return {"ok": False, "error": "variables must be a list of names"}
+            if not names:
+                return {"ok": False, "error": "variables must not be empty"}
             if any(payload.get(key) is not None for key in ("label", "screen", "id", "source", "search", "query")):
                 return {"ok": False,
                         "error": "pass variables alone, without label, screen, id, source, search or query"}
             wanted = names[:_RENFORGE_EXPLAIN_VARIABLES_MAX]
-            return {"ok": True, "variables": {str(name): _renforge_explain_variable(name) for name in wanted},
-                    "truncated": len(names) > len(wanted)}
+            # One name whose read fails is an error entry; the others still return.
+            reads = {}
+            budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
+            spent = False
+            for name in wanted:
+                read = _renforge_explain_read(name)
+                if not _renforge_explain_spend(budget, read):
+                    # The reply's byte budget is spent: this name and the rest are left out.
+                    spent = True
+                    break
+                reads[str(name)] = read
+            return {"ok": True, "variables": reads, "truncated": spent or len(names) > len(wanted)}
         result = _renforge_h_explain_selected(payload)
         if isinstance(result, builtins.dict) and result.get("ok") is not False:
-            values = _renforge_explain_condition_values(result)
+            cut = []
+            values = _renforge_explain_condition_values(result, cut)
             if values:
                 # What the conditions above read right now.
                 result["values"] = values
+            if cut:
+                # Values cut short; variables=[...] reads them alone, with their cut paths.
+                result["values_truncated"] = cut
         if isinstance(result, builtins.dict):
             # Walk notes feed values only; they are not part of the reply.
             result.pop("_conditions", None)
             result.pop("_bound", None)
+            result.pop("_paths", None)
+            result.pop("_scoped", None)
         return result
 
     def _renforge_h_explain_selected(payload):
@@ -7199,7 +8005,7 @@ init python:
         if selectors[0] == "screen":
             return _renforge_explain_screen(payload["screen"], limit)
         if selectors[0] == "source":
-            return _renforge_h_explain_source(payload["source"])
+            return _renforge_h_explain_source(payload["source"], limit)
         if selectors[0] == "search":
             if not payload["search"].strip():
                 return {"ok": False, "error": "search must not be empty"}
@@ -7233,7 +8039,15 @@ init python:
         return {"ok": True, "interaction": raw["interaction"]}
 
     def _renforge_progress_public(operation):
-        return {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        """The operation as observe and the progression command report it.
+
+        ``id``, ``active``, ``stop`` and ``steps``, plus ``error`` (the fault
+        text) when a bridge fault ended it with stop ``error``.
+        """
+        public = {key: operation[key] for key in ("id", "active", "stop", "steps")}
+        if operation.get("error"):
+            public["error"] = operation["error"]
+        return public
 
     _RENFORGE_PROGRESS_PERIODIC_MS = 5
     _RENFORGE_PROGRESS_RECLICK_S = 0.3
@@ -7275,6 +8089,36 @@ init python:
             setattr(prefs, name, value)
 
     def _renforge_progress_tick():
+        """Run one progression check; a bridge fault in it never reaches the game.
+
+        The check runs on the engine's periodic callback, outside any request.
+        A fault there (an observation or classification that raises) would
+        show the game's error screen, so it ends the progression instead, with
+        the settings restored, stop ``error`` and the fault text in
+        ``error``. Script control flow passes through.
+        """
+        try:
+            _renforge_progress_check()
+        except Exception as exc:
+            if _renforge_is_script_control_flow(exc):
+                raise
+            bridge = _renforge_runtime.bridge
+            operation = bridge.progression if bridge is not None else None
+            if operation is not None and operation["active"]:
+                operation["error"] = _renforge_fault_text(exc)
+            _renforge_progress_finish("error")
+
+    def _renforge_fault_text(exc):
+        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        return text
+
+    def _renforge_progress_check():
         """Advance the active progression by one check; runs on every drain.
 
         Stops it (``timeout``, ``max_steps``, ``loop``, ``unsupported`` or a
@@ -7354,6 +8198,8 @@ init python:
                 for event in reversed(bridge.events):
                     if event.get("type") == "say" and event.get("say_id") == bridge.say_id:
                         event.update(dialogue)
+                        # The observed copy has its text tags removed already.
+                        event["plain_text"] = True
                         break
             if not getattr(renpy.config, "allow_skipping", True) or not getattr(renpy.store, "_skipping", True):
                 # The game turned skipping off (in a battle, say): click
@@ -7410,12 +8256,16 @@ init python:
         if not _renforge_runtime.interaction.is_real_number(timeout) or not 0.05 <= timeout <= 120:
             return {"ok": False, "error": "invalid_budget"}
         expires_at = payload.get("expires_at")
+        # The lease ends a fixed time after this reading of the clock, so the
+        # observation below spends the budget rather than extending it.
+        started = _renforge_time.monotonic()
         if expires_at is not None:
             if not _renforge_runtime.interaction.is_real_number(expires_at):
                 return {"ok": False, "error": "invalid_budget"}
             timeout = min(timeout, expires_at - _renforge_time.time())
             if timeout <= 0:
                 return {"ok": False, "error": "expired"}
+        deadline = started + timeout
         raw = _renforge_observe_raw(False, include_readout=False)
         refusal = _renforge_runtime.interaction.guard_identity(raw, payload.get("interaction"),
             session_id=payload.get("session_id"), observation_id=payload.get("observation_id"))
@@ -7429,9 +8279,13 @@ init python:
         saved = {name: getattr(prefs, name) for name in ("skip_unseen", "skip_after_choices", "transitions", "text_cps") if hasattr(prefs, name)}
         if "skip_unseen" not in saved or "skip_after_choices" not in saved:
             return {"ok": False, "error": "unsupported"}
+        if _renforge_time.monotonic() >= deadline:
+            # The budget (``timeout``, or the caller's ``expires_at``) ended
+            # while the frame was read: nothing has changed yet.
+            return {"ok": False, "error": "expired"}
         bridge.progression = {
             "id": operation_id, "active": True, "stop": None, "steps": 0,
-            "deadline": _renforge_time.monotonic() + timeout, "max_steps": max_steps,
+            "deadline": deadline, "max_steps": max_steps,
             "preferences": prefs, "saved_preferences": saved, "enabled_generation": None,
             "skip_delay": getattr(renpy.config, "skip_delay", None),
             "visited": builtins.dict(), "clicked": None,
@@ -7682,27 +8536,106 @@ init python:
         return built
 
 
+    def _renforge_drag_click_args(clicked, widget):
+        """The arguments ``clicked`` takes: ``(widget,)``, ``()``, or None when unknown.
+
+        Read from the callable's signature, so the call form is chosen before
+        anything runs. None (no readable signature, or neither form binds)
+        leaves the choice to the engine's own try-and-retry.
+        """
+        signature = getattr(inspect, "signature", None)
+        if signature is None or not callable(clicked):
+            return None
+        try:
+            bound = signature(clicked)
+        except (TypeError, ValueError):
+            return None
+        for args in ((widget,), ()):
+            try:
+                bound.bind(*args)
+            except TypeError:
+                continue
+            return args
+        return None
+
+    def _renforge_click_drag(focus, grabbed=False):
+        """Run a Drag's ``clicked`` callback as Ren'Py's ``Drag.event`` does.
+
+        The callback gets the Drag when its signature takes one argument,
+        nothing when it takes none, so it runs once and a ``TypeError`` it
+        raises itself reaches the caller unchanged. Only when the signature
+        cannot be read does the engine's own rule apply: try with the Drag,
+        then without it on ``TypeError``. ``grabbed`` is the click on a
+        draggable drag, which the engine calls directly, so a list of actions
+        (not callable) runs once with no argument. Returns True when a
+        callback ran; a returned value ends the interaction. The callback
+        runs with the focus's screen pushed.
+        """
+        widget = getattr(focus, "widget", None)
+        clicked = getattr(widget, "clicked", None)
+        if clicked is None:
+            return False
+
+        def _run():
+            if grabbed and not callable(clicked):
+                called, rv = _renforge_call_action(clicked, ())
+            else:
+                args = _renforge_drag_click_args(clicked, widget)
+                if args is not None:
+                    called, rv = _renforge_call_action(clicked, args)
+                else:
+                    try:
+                        called, rv = _renforge_call_action(clicked, (widget,))
+                    except TypeError:
+                        called, rv = _renforge_call_action(clicked, ())
+            if not called:
+                return False
+            _renforge_end_action_result(rv)
+            return True
+
+        return _renforge_with_focus_screen(focus, _run)
+
+
+    def _renforge_drop_reachable(widget, target, joined):
+        """Whether Ren'Py could drop ``widget``'s drag on ``target``.
+
+        The engine looks for a drop only among the children of the source's
+        own drag group, and never among the drags that move with it.
+        """
+        group = getattr(widget, "drag_group", None)
+        members = getattr(group, "children", None) if group is not None else None
+        if not _renforge_observe_is_sequence(members):
+            return False
+        if not any(member is target for member in members):
+            return False
+        return not any(member is target for member in joined)
+
+
     def _renforge_act_drop(payload, focus, result, pairs):
         """Drop a drag on the drag ``drop`` names (``""`` releases it on nothing).
 
-        Runs the source's ``dragged`` callback, then the target's
-        ``dropped`` when ``dragged`` returned nothing. With no ``drop`` key a
-        drag that has a ``clicked`` action is clicked instead. ``result`` is
-        act's success reply; it gains ``drop`` (or operation ``click``) and
-        is returned. Refusals: ``missing`` (no such target), ``unsupported``
-        (target not droppable or refusing, or no callback to run)."""
+        Runs the ``dragged`` callback of the first drag that moves with the
+        source (the source itself when it moves alone), then the target's
+        ``dropped`` when ``dragged`` returned nothing, as Ren'Py does. With
+        no ``drop`` key a drag that has a ``clicked`` callback is clicked
+        instead. ``result`` is act's success reply; it gains ``drop`` (or
+        operation ``click``) and is returned. Refusals: ``missing`` (no such
+        target), ``unsupported`` (a target that is not droppable, outside the
+        source's drag group, moving with it, or refusing, or no callback to
+        run)."""
         widget = getattr(focus, "widget", None)
         wanted, interaction = result["id"], result["interaction"]
         if "drop" not in payload:
             clicked = getattr(widget, "clicked", None)
             if clicked is not None:
-                if not _renforge_invoke_focus_action(focus):
+                if not _renforge_click_drag(focus, grabbed=True):
                     return _renforge_act_refusal("unsupported", interaction, wanted)
                 result["operation"] = "click"
                 return result
             payload = dict(payload)
             payload["drop"] = ""
         drop_name = payload.get("drop")
+        joined = _renforge_drag_joined(widget)
         target = None
         if isinstance(drop_name, builtins.str) and drop_name:
             match = next(((other_focus, other) for other_focus, other in pairs if other.get("id") == drop_name), None)
@@ -7712,17 +8645,20 @@ init python:
             target = getattr(other_focus, "widget", None)
             if other.get("role") != "drag" or not other.get("droppable") or not other.get("enabled", True) or other.get("covered"):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
+            if not _renforge_drop_reachable(widget, target, joined):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
             drop_allowable = getattr(target, "drop_allowable", None)
-            if callable(drop_allowable) and not drop_allowable(target, _renforge_drag_joined(widget)):
+            if callable(drop_allowable) and not drop_allowable(target, joined):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
             result["drop"] = drop_name
         else:
             result["drop"] = None
-        dragged = getattr(widget, "dragged", None)
+        # Ren'Py runs the first joined drag's callback, not the handle's.
+        lead = joined[0] if joined else widget
+        dragged = getattr(lead, "dragged", None)
         dropped = getattr(target, "dropped", None) if target is not None else None
         if dragged is None and dropped is None:
             return _renforge_act_refusal("unsupported", interaction, wanted)
-        joined = _renforge_drag_joined(widget)
         rv = None
         if dragged is not None:
             called, rv = _renforge_call_action(dragged, (joined, target))
@@ -7739,18 +8675,40 @@ init python:
 
 
     def _renforge_control_fingerprints(pairs):
-        """What makes a control the same one: widget, action, and availability."""
+        """What makes a control the same one: widget, identifying action, and availability.
+
+        A matched menu entry is identified by its own item action, as its
+        ``observation_id`` is, not by the button's whole action list (a
+        screen may rebuild an equal list on every evaluation).
+        """
         return builtins.dict(
-            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_action_value(focus)),
+            (record.get("id"), (id(getattr(focus, "widget", None)), id(_renforge_focus_identity_action(focus)),
                                 bool(record.get("enabled", True))))
             for focus, record in pairs if record.get("id"))
+
+    def _renforge_drop_destination(payload, pairs):
+        """The drop target id an act request names, or None.
+
+        Either ``drop`` itself, or the play tool's single ``input`` when the
+        control it acts on takes a drop.
+        """
+        drop = payload.get("drop")
+        if isinstance(drop, builtins.str):
+            return drop or None
+        value = payload.get("input")
+        if not isinstance(value, builtins.str) or not value:
+            return None
+        record = next((record for _focus, record in pairs if record.get("id") == payload.get("id")), None)
+        if record is None or "drop" not in (record.get("operations") or ()):
+            return None
+        return value
 
     def _renforge_accept_unchanged_control(payload, raw, pairs):
         """Let an action chosen from a recent observation through when only
         unrelated parts of the screen changed since (a notification closing,
         a HUD animating). Same session and interaction, and the target
-        control is the same widget with the same action and availability.
-        Anything else stays stale."""
+        control (and a drop's destination) is the same widget with the same
+        action and availability. Anything else stays stale."""
         wanted = payload.get("observation_id")
         control = payload.get("id")
         if not wanted or not control or wanted == raw.get("observation_id"):
@@ -7759,9 +8717,16 @@ init python:
         old = (getattr(bridge, "recent_observations", None) or {}).get(wanted)
         if old is None or old[0] != raw.get("session_id") or old[1] != raw.get("interaction"):
             return payload
+        current = _renforge_control_fingerprints(pairs)
         before = old[2].get(control)
-        if before is None or before != _renforge_control_fingerprints(pairs).get(control):
+        if before is None or before != current.get(control):
             return payload
+        # A drop names a second control: it must be unchanged too.
+        destination = _renforge_drop_destination(payload, pairs)
+        if destination is not None:
+            target = old[2].get(destination)
+            if target is None or target != current.get(destination):
+                return payload
         payload = builtins.dict(payload)
         payload["observation_id"] = raw["observation_id"]
         return payload
@@ -7835,10 +8800,11 @@ init python:
             hold = None
         event_names = _renforge_post_key(keycode, hold, folded if folded in _RENFORGE_ACT_KEY_LETTERS else "")
         if bridge is not None:
+            # By the key's pygame attribute: aliases ("esc", "escape") are one key.
             if hold is True:
-                bridge.held_keys.add(folded)
+                bridge.held_keys.add(attr_name)
             else:
-                bridge.held_keys.discard(folded)
+                bridge.held_keys.discard(attr_name)
         return {
             "ok": True,
             "operation": "key",
@@ -7859,14 +8825,18 @@ init python:
         a pointer click), or text. Replies ``{"ok": True, "operation", "id",
         "interaction", ...}``; refusals carry ``error`` (``stale``,
         ``missing``, ``unsupported``, ``value_required``, ``text_required``,
-        ``unsupported_input`` and the interaction contract's guards). When
+        ``unsupported_input``, ``no_pointer_target`` and the interaction contract's guards). When
         the action steers the script (a Jump), the success reply rides on
         the exception as ``renforge_result``."""
         payload = payload or {}
         contract = _renforge_runtime.interaction
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         payload = _renforge_accept_unchanged_control(payload, raw, pairs)
-        payload, refusal = _renforge_expand_act_input(payload, pairs)
+        # Validate what the caller sent (an ``input`` with an unknown axis,
+        # say) before expansion drops it, then what expansion produced.
+        refusal = contract.validate_act_payload(payload)
+        if refusal is None:
+            payload, refusal = _renforge_expand_act_input(payload, pairs)
         if refusal is None:
             refusal = contract.validate_act_payload(payload)
         if refusal:
@@ -7874,8 +8844,9 @@ init python:
         interaction = raw["interaction"]
         bridge = _renforge_runtime.bridge
         key = payload.get("key")
+        # Held keys are tracked by physical key, so "esc" releases "escape".
         releasing = (payload.get("hold") is False and isinstance(key, builtins.str)
-                     and key.strip().casefold() in getattr(bridge, "held_keys", set()))
+                     and _RENFORGE_ACT_KEY_ATTRS.get(key.strip().casefold()) in getattr(bridge, "held_keys", set()))
         # A key we hold must be releasable after it changes the interaction.
         # Session ownership still applies; unrelated key-up requests are guarded.
         if releasing:
@@ -7934,8 +8905,11 @@ init python:
                 "screen": control.get("screen"),
                 "action": control.get("action"),
             }
+            # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
+            is_drag = _renforge_observe_normalize_role(control.get("role")) == "drag"
+            invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
             try:
-                if _renforge_invoke_focus_action(focus):
+                if invoke(focus):
                     result["via"] = "action"
                     return result
             except Exception as exc:
@@ -7944,6 +8918,10 @@ init python:
                 result["via"] = "action"
                 setattr(exc, "renforge_result", result)
                 raise
+            if not _renforge_has_pointer_target(focus, control):
+                # No action ran and there is no point to click (a clipped
+                # entry or a click-anywhere binding without an action).
+                return _renforge_act_refusal("no_pointer_target", interaction, wanted)
             result["via"] = "pointer"
             try:
                 x, y = _renforge_click_focus(focus, control)
@@ -8123,7 +9101,13 @@ init python:
         renpy.jump(label)
 
     def renforge_drain_bridge():
-        # Runs on the MAIN thread via config.periodic_callbacks.
+        """Run queued requests on the MAIN thread (a config.periodic_callbacks entry).
+
+        Every request gets a reply. A script control-flow signal a request
+        raises (see _renforge_is_script_control_flow) is answered as success
+        and re-raised to the engine; any other BaseException is answered as an
+        error and re-raised too.
+        """
         bridge = _renforge_runtime.bridge
         if bridge is None:
             return
@@ -8146,6 +9130,11 @@ init python:
             correlation = None
             explicit_correlation = None
             propagate = None
+            # A request drained inside another's nested interaction (an
+            # observe while an action's menu is open) hands the outer
+            # request's context back when it ends.
+            outer_correlation = getattr(bridge, "current_correlation_id", None)
+            outer_request = getattr(bridge, "current_request", None)
             try:
                 if handler is None:
                     req.error = "unknown_command: %s" % req.command
@@ -8177,24 +9166,32 @@ init python:
                     ):
                         result = builtins.dict(result)
                         result.setdefault("interaction_id", explicit_correlation)
-                    req.result = result
-            except Exception as exc:
+                    # A nested interaction may have answered already (the
+                    # listener can be sending that reply): leave it alone.
+                    if not req.event.is_set():
+                        req.result = result
+            except BaseException as exc:
+                answered = req.event.is_set()
                 if _renforge_is_script_control_flow(exc):
                     preserved_result = getattr(exc, "renforge_result", None)
-                    if isinstance(preserved_result, builtins.dict):
+                    if not answered and isinstance(preserved_result, builtins.dict):
                         preserved_result = builtins.dict(preserved_result)
                         preserved_result["ended_interaction"] = True
                         if explicit_correlation is not None:
                             preserved_result.setdefault("interaction_id", explicit_correlation)
                         req.result = preserved_result
-                    else:
+                    elif not answered:
                         req.result = {"ok": True, "ended_interaction": True}
                     propagate = exc
                 else:
-                    req.error = "%s: %s" % (type(exc).__name__, exc)
+                    if not answered:
+                        req.error = "%s: %s" % (type(exc).__name__, exc)
+                    if not isinstance(exc, Exception):
+                        # SystemExit and the like: answer, then let it through.
+                        propagate = exc
             finally:
-                bridge.current_correlation_id = None
-                bridge.current_request = None
+                bridge.current_correlation_id = outer_correlation
+                bridge.current_request = outer_request
                 pending = getattr(bridge, "pointer_click", None)
                 if pending is None:
                     _renforge_reset_testmouse_state()
@@ -9264,13 +10261,71 @@ init python:
             except Exception:
                 pass
 
+    def _renforge_older_engine_line():
+        """The line a say statement shows, for Ren'Py 8.0-8.2, whose callbacks omit it, as written.
+
+        The statement stores its text on ``_last_raw_what`` before the
+        callbacks run. Only sayers that record their line also set
+        ``_last_say_what``; ``extend`` does not, and shows the previous line,
+        the interjection and its own text. The text is reported as written,
+        with ``[...]`` interpolations unsubstituted: substituting it here would
+        run the game's expressions again (a ``[next_line_number()]`` would
+        advance on every callback), and the engine keeps no copy of the
+        substituted line. 8.3+ pass the displayed line as ``what``. None when
+        neither is known.
+        """
+        try:
+            raw = getattr(renpy.store, "_last_raw_what", None)
+            recorded = getattr(renpy.store, "_last_say_what", None)
+        except Exception:
+            return None
+        if not isinstance(raw, builtins.str) or not raw:
+            return recorded if isinstance(recorded, builtins.str) and recorded else None
+        try:
+            node = renpy.game.script.lookup(renpy.game.context().current)
+            sayer = getattr(node, "who", None)
+        except Exception:
+            sayer = None
+        extends = sayer == "extend"
+        if not extends and isinstance(sayer, builtins.str) and sayer.isidentifier():
+            # `define more = extend`: a plain store name bound to the same
+            # callable. A lookup only; the sayer expression is never evaluated.
+            extend = getattr(renpy.store, "extend", None)
+            extends = extend is not None and getattr(renpy.store, sayer, None) is extend
+        if extends and isinstance(recorded, builtins.str):
+            interjection = getattr(renpy.config, "extend_interjection", "") or ""
+            return recorded + interjection + raw
+        return raw
+
+    def _renforge_callback_fault(bridge, where, exc):
+        """Report a bridge fault in an engine callback as one ``bridge.error`` event.
+
+        The text is cut to 300 characters. Each fault repeated on the
+        following interactions is reported once, even while another fault
+        alternates with it; after an interaction that starts cleanly it is
+        reported again.
+        """
+        text = _renforge_fault_text(exc)
+        reported = getattr(bridge, "callback_faults", None)
+        if not isinstance(reported, builtins.set):
+            reported = bridge.callback_faults = builtins.set()
+        if (where, text) in reported:
+            return
+        if len(reported) >= 32:
+            # Faults whose text changes every time: keep the set small.
+            reported.clear()
+        reported.add((where, text))
+        bridge.push_event("bridge.error", {"where": where, "error": text})
+
     def _renforge_install_callbacks(bridge):
+        """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
         _renforge_progress_finish("cancelled")
 
         def _renforge_on_quit():
             _renforge_progress_finish("cancelled")
 
         def _renforge_on_label(name, abnormal):
+            """Record the label reached as a ``label`` event; a new start or a load clears any ending."""
             bridge.current_label = name
             bridge.push_event("label", {"label": name})
             if name in ("start", "_after_load", "_after_warp", "_start_replay"):
@@ -9304,16 +10359,17 @@ init python:
                 pass
 
         def _renforge_on_say(event, **kwargs):
+            """Record each line once, as a ``say`` event with its speaker's display name."""
             # Callbacks fire several times per line ("begin"/"show"/"end"); record
             # the text once, on the first event that carries it. 8.3+ passes
             # what. 8.0–8.2 do not, and the statement has already stored it.
             what = kwargs.get("what")
+            as_written = False
             if not isinstance(what, builtins.str) or not what:
-                try:
-                    stored = getattr(renpy.store, "_last_say_what", None)
-                except Exception:
-                    stored = None
-                what = stored if isinstance(stored, builtins.str) else None
+                # Reported as written: substituting the stored line would run
+                # its [expressions] again (see _renforge_older_engine_line).
+                what = _renforge_older_engine_line()
+                as_written = True
             if event == "begin":
                 bridge.say_id += 1
                 bridge.say_recorded = False
@@ -9332,7 +10388,8 @@ init python:
             if event in ("begin", "show") and what and not bridge.say_recorded:
                 bridge.say_recorded = True
                 previous_say = bridge.last_say
-                what = _renforge_render_say_text(what)
+                if not as_written:
+                    what = _renforge_render_say_text(what)
                 bridge.last_say = what
                 who_expr = None
                 try:
@@ -9361,6 +10418,7 @@ init python:
                     )
 
         def _renforge_exception_handler(short_msg, full_msg, traceback_fn):
+            """Report a game exception as an ``exception`` event, then defer to the previous handler."""
             bridge.pending_ending = None
             _renforge_progress_finish("crash")
             bridge.push_event("exception", {"short": short_msg, "full": full_msg})
@@ -9373,40 +10431,86 @@ init python:
             return False  # not handled: let Ren'Py show its normal error screen
 
         def _renforge_on_start_interact():
+            """Count the interaction, stamp screens, confirm an ending, answer a nested request.
+
+            The engine calls this unguarded on every interaction, so a bridge
+            fault is reported as a ``bridge.error`` event and never reaches
+            the game; script control flow passes through.
+            """
             # Once per ui.interact, before the redraw loop. restart_interaction
-            # stays inside that call and must not change the observe generation.
-            _renforge_ensure_after_load_hook()
-            operation = bridge.progression
-            if operation is not None and operation["active"]:
-                # Freeze skip before the next interaction is constructed. The
-                # periodic check resumes it only for known narrative.
-                renpy.config.skipping = None
-                if operation["enabled_generation"] == bridge.observe_generation:
-                    operation["steps"] += 1
-                    operation["enabled_generation"] = None
-                if operation["steps"] >= operation["max_steps"]:
-                    _renforge_progress_finish("max_steps")
-            bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
-            _renforge_stamp_screens()
-            _renforge_commit_ending()
-            if not getattr(bridge, "transitions_applied", False):
-                # Preferences exist by the first interaction. The launcher asks
-                # for this only when the session's preferences are isolated.
-                bridge.transitions_applied = True
-                import os as _os
-                if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
-                    prefs = getattr(renpy.store, "_preferences", None)
-                    if prefs is not None and hasattr(prefs, "transitions"):
-                        prefs.transitions = 0
+            # stays inside that call and must not change the generation.
+            previous_generation = int(getattr(bridge, "observe_generation", 0))
+            bridge.observe_generation = previous_generation + 1
+
+            def advance_progression():
+                """Count the line renforge_act skipped past; finish at its step limit."""
+                operation = bridge.progression
+                if operation is not None and operation["active"]:
+                    try:
+                        # Skipping ends with the line it was turned on for; the next
+                        # check turns it on again for the next one.
+                        renpy.config.skipping = None
+                        if operation["enabled_generation"] == previous_generation:
+                            operation["steps"] += 1
+                            operation["enabled_generation"] = None
+                        if operation["steps"] >= operation["max_steps"]:
+                            _renforge_progress_finish("max_steps")
+                    except Exception as exc:
+                        # As in _renforge_progress_tick: end the progression,
+                        # restoring what it changed, with the fault text.
+                        if _renforge_is_script_control_flow(exc):
+                            raise
+                        if operation["active"]:
+                            operation["error"] = _renforge_fault_text(exc)
+                        _renforge_progress_finish("error")
+
+            def apply_transitions_off():
+                """Once per launch, turn transitions off when the launcher asks for it."""
+                if not getattr(bridge, "transitions_applied", False):
+                    # Once per launch: the launcher asks for it only when the
+                    # session's preferences are its own, never the player's.
+                    bridge.transitions_applied = True
+                    import os as _os  # a reload_script store wipe removes module globals
+                    if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
+                        prefs = getattr(renpy.store, "_preferences", None)
+                        if prefs is not None and hasattr(prefs, "transitions"):
+                            prefs.transitions = 0
+
+            # Each step on its own: a screen-stamping fault must not keep a
+            # root return from being confirmed as an ending.
+            faulted = False
+            for step in (_renforge_ensure_after_load_hook, advance_progression, _renforge_stamp_screens,
+                         _renforge_commit_ending, apply_transitions_off):
+                try:
+                    step()
+                except Exception as exc:
+                    if _renforge_is_script_control_flow(exc):
+                        raise
+                    faulted = True
+                    _renforge_callback_fault(bridge, "start_interact", exc)
             # A handler whose action opened a nested interaction (ShowMenu
             # outside the game menu, call_in_new_context) would not return
             # until that interaction ends. Reply now; observe shows its state.
-            req = getattr(bridge, "nested_reply_request", None)
-            if req is not None and not req.event.is_set():
-                bridge.nested_reply_request = None
-                req.result = {"ok": True, "nested_interaction": True, "command": req.command,
-                              "note": "the action opened a nested interaction; observe to see it"}
-                req.event.set()
+            try:
+                req = getattr(bridge, "nested_reply_request", None)
+                if req is not None and not req.event.is_set():
+                    bridge.nested_reply_request = None
+                    early = {"ok": True, "nested_interaction": True, "command": req.command,
+                             "note": "the action opened a nested interaction; observe to see it"}
+                    # Echo an id the caller sent, as the normal reply does;
+                    # never one the bridge made up.
+                    explicit = _renforge_correlation_from_payload(getattr(req, "payload", None))
+                    if explicit is not None:
+                        early["interaction_id"] = explicit
+                    req.result = early
+                    req.event.set()
+            except Exception as exc:
+                faulted = True
+                _renforge_callback_fault(bridge, "start_interact", exc)
+            if not faulted:
+                # A clean interaction ends a run of repeats; a fault is
+                # reported again if it comes back.
+                bridge.callback_faults = builtins.set()
 
         # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
         # no list; assigning one would not be called.

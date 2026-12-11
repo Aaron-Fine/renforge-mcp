@@ -1,9 +1,10 @@
-"""Project scans never walk into a linked folder, Windows junctions included.
+"""Project scans never walk into a linked folder that leads out, Windows junctions included.
 
-os.walk and pathlib's ``**`` already skip a symlinked folder, but a Windows
-junction is not a symlink, so the scans would read the tree it points to.
-These tests mark a real folder as a link through util.files.is_link, the
-check that also sees junctions, so they run on every platform.
+A Windows junction is not a symlink, and os.walk may enter one. These tests
+mark a real folder as a link leading out through util.files.is_link and
+resolves_inside, the checks walk_project makes, so they run on every
+platform. walk_nofollow, which renforge_mod's own folders still use, never
+enters any linked folder.
 """
 
 from __future__ import annotations
@@ -40,8 +41,13 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     (tl_junction / "strings.rpy").write_text(
         f'translate french strings:\n    old "{SECRET}"\n    new "{SECRET}"\n', encoding="utf-8"
     )
-    real = files.is_link
+    # The scans now walk a link that stays inside game/ (as Ren'Py does), so
+    # the stand-in junction also reports that it leads out of the project.
+    real, real_inside = files.is_link, files.resolves_inside
     monkeypatch.setattr(files, "is_link", lambda path: Path(path).name == "junction" or real(path))
+    monkeypatch.setattr(
+        files, "resolves_inside", lambda path, root: Path(path).name != "junction" and real_inside(path, root)
+    )
     return root
 
 

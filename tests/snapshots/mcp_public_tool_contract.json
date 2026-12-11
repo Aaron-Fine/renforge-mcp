@@ -894,7 +894,47 @@
           "type": "string"
         },
         "name": {
-          "description": "Variable name to set.",
+          "description": "Store variable to set: a Python identifier that is not a keyword. A dotted name such as `a.b` is refused.",
+          "not": {
+            "enum": [
+              "False",
+              "None",
+              "True",
+              "and",
+              "as",
+              "assert",
+              "async",
+              "await",
+              "break",
+              "class",
+              "continue",
+              "def",
+              "del",
+              "elif",
+              "else",
+              "except",
+              "finally",
+              "for",
+              "from",
+              "global",
+              "if",
+              "import",
+              "in",
+              "is",
+              "lambda",
+              "nonlocal",
+              "not",
+              "or",
+              "pass",
+              "raise",
+              "return",
+              "try",
+              "while",
+              "with",
+              "yield"
+            ]
+          },
+          "pattern": "^(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*$",
           "type": "string"
         },
         "value": {
@@ -1190,7 +1230,7 @@
     }
   },
   "renforge_observe": {
-    "description": "Look at the running game: one compact snapshot of the current interaction. Read forward first. dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause that ends by itself; act with no id waits it out. choose: the game waits for a decision; act on one of controls (or a key from keys). none: nothing known moves it on; check omitted, input_candidates, and the screenshot. dialogue is the current line (who, what). controls are the gameplay buttons, choices, inputs, bars, and drags, each with the id to pass to renforge_act, its text, action, operations (click, text, value, drop), and source (file:line). chrome is the game's interface (quick menu, and buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes controls only when nothing else moves the game on (a disclaimer's Continue). Buttons on screens kept up across lines (a phone or codex HUD) stay controls, but never stop a line from being continued. keys lists the screens' own key bindings (\"Press SPACE to continue\") with the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason) means the screen is still changing: observe again before acting on a control. seen=true means this line, menu, or hub already finished once since launch, so the playthrough is going in circles. lifecycle.phase is playing, main_menu, ended, or unknown; ended needs a confirmed root script return, so a main menu alone is not an ending. game_error is set while Ren'Py's exception screen is up. Pass observation_id to renforge_act. screenshot=true attaches a PNG (frame_hash is its SHA-256; frame describes the capture). Fields that are empty or at their default are left out; renforge_explain(id=...) returns a control's full record and the code behind it. Text tags are removed from dialogue and readout. input_candidates are custom displayables that handle input themselves; their action is unknown.",
+    "description": "Look at the running game: one compact snapshot of the current interaction. Read forward first. dismiss: a line or pause the player clicks past; renforge_act with no id continues. wait: a pause that normally ends by itself; act with no id waits it out (a hard pause with no delay does not end by itself). choose: the game waits for a decision; act on one of controls (or a key from keys). none: nothing known moves it on; check omitted, keys, input_candidates, and the screenshot. dialogue is the current line (who, what). controls are the gameplay buttons, choices, inputs, bars, and drags, each with the id to pass to renforge_act, its text, action, operations (click, text, value, drop), and source (file:line). chrome is the game's interface (quick menu, and buttons whose only actions open menus, save, skip, or roll back), reduced to id and text; it becomes controls only when nothing else moves the game on (a disclaimer's Continue). Buttons on screens kept up across lines (kept_up, such as a phone or codex HUD) stay controls, but never stop a line from being continued. keys lists the screens' own key bindings (\"Press SPACE to go on\") with the binding, its action, and the key/<name> to send. readout is other text on screen. stable=false (with unstable_reason transition, pause, or not_ready) means the screen is still changing: observe again before acting on a control. label is the label holding the running statement. seen=true means this line, menu, or hub already finished once since launch, so the playthrough is going in circles. lifecycle.phase is playing, main_menu, ended, or unknown; ended needs a confirmed root script return, so a main menu alone is not an ending. game_error is set while Ren'Py's exception screen is up. Pass observation_id to renforge_act. screenshot=true attaches a PNG (frame_hash is its SHA-256; frame describes the capture). Fields that are empty or at their default are left out; renforge_explain(id=...) returns a control's full record and the code behind it. Text tags are removed from dialogue and readout. input_candidates are custom displayables that handle input themselves; their action is unknown. Without a running game the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.",
     "annotations": {
       "readOnlyHint": true,
       "idempotentHint": true,
@@ -1217,7 +1257,7 @@
     }
   },
   "renforge_act": {
-    "description": "The one play step: act on a control, a key, or nothing, then continue to the next decision. Pass observation_id from the renforge_observe (or previous renforge_act) snapshot you decided on; acting on a control in a changed game refuses with error=stale and returns the current observation, while continuing (no id) proceeds from the current state. id is a control or chrome id from that snapshot (an id it does not list is refused with error=missing and the current observation), or key/<name> for a physical key (a-z, up, down, left, right, escape, return, space, tab; the observation's keys say which ones a screen binds). value is the control's input: text for an input field (submitted with Enter), a number for a bar, {x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or true/false to hold/release a key; a control that takes none ignores it. Omit id to continue from the observed state: narration and pauses are skipped, and a line that only has optional buttons beside it is clicked past as a reader would. After the input the game progresses with bounded native skip (preferences restored) until a choice, input, custom screen, ending, a line already passed in this call (stop=loop), or the time budget; it never selects a control on its own. Buttons on screens kept up across lines (a phone or codex HUD) do not stop a clickable line. Returns ok, action_outcome (succeeded, refused, unknown, or none), the next compact observation, observation_status, and progress (stop, steps, crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue (a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; main_menu is a menu without ending evidence. Never repeat a successful or uncertain action only because the follow-up observation failed.",
+    "description": "The one play step: act on a control, a key, or nothing, then continue to the next decision. Pass observation_id from the renforge_observe (or previous renforge_act) snapshot you decided on; acting on a control in a changed game refuses with error=stale and returns the current observation, while continuing (no id) proceeds from the current state. id is a control or chrome id from that snapshot (an id it does not list is refused with error=missing and the current observation), or key/<name> for a physical key (a-z, up, down, left, right, escape, return, space, tab; the observation's keys say which ones a screen binds). value is the control's input: text for an input field (submitted with Enter), a number for a bar, {x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from the observed state: narration and pauses are skipped, and a line that only has optional buttons beside it is clicked past as a reader would. After the input the game progresses with bounded native skip (preferences restored) until a choice, input, custom screen, ending, a line already passed in this call (stop=loop), or the time budget; it never selects a control on its own. Buttons on screens kept up across lines (a phone or codex HUD) do not stop a clickable line. Returns ok, action_outcome (succeeded, refused, unknown, or none), the next compact observation, observation_status, and progress (stop, steps, crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue (a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; main_menu is a menu without ending evidence; error means the game raised an exception (observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own progression check failed (the top-level ok is the action). Never repeat a successful or uncertain action only because the follow-up observation failed. Without a running game the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.",
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -1930,7 +1970,7 @@
     }
   },
   "renforge_click_element": {
-    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold). Use `renforge_click_at` only as coordinate fallback.",
+    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold). A control with neither an action to run nor a point to click is refused with `UI element has no pointer target`. Use `renforge_click_at` only as coordinate fallback.",
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -1992,7 +2032,7 @@
     }
   },
   "renforge_hover_element": {
-    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it.",
+    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it, or when it has neither bounds nor a focus rectangle.",
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -2711,7 +2751,7 @@
     }
   },
   "renforge_explain": {
-    "description": "Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for games that ship only .rpa/.rpyc files. With no selector it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, plus file counts showing how many sources exist on disk. `label` returns the statements of a label, flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. `id` (a control id from renforge_observe) or `source` (a file:line from a control or input candidate) returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it. `search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. Results for a label, screen, id, or source also carry `values`: the current values of the plain variables their conditions read. `variables` reads named store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen can be checked against the state of the playthrough; game objects come back as their simple public fields, and a long list or dict lists its first entries with `size` and `truncated` (read a key by path: `ran.scene_a`). Nothing is called or evaluated. Output is bounded by `limit`.",
+    "description": "Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating their code; only `id` runs game code, because it finds the control as renforge_observe does, which asks each button's action whether it is selected or sensitive, as Ren'Py itself does on every interaction. Works for games that ship only .rpa/.rpyc files. With no selector it returns labels and screens with file:line, filtered by a case-insensitive `query` name substring, plus file counts showing how many sources exist on disk. `label` returns the statements of a label, flattened depth-first with file, line and text. `screen` returns the displayable tree of a screen. `id` (a control id from renforge_observe) or `source` (a file:line from a control or input candidate) returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it; when several `use` paths lead to an `id` control, `conditions` keeps only their shared leading conditions and `paths` lists each (`paths_truncated` when some were left out). `search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. Results for a label, screen, id, or source also carry `values` when any could be read: the current values of the plain variables their conditions read (`values_truncated` names those cut short). `variables` reads named store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen can be checked against the state of the playthrough. Values are read without running game code: attributes come from the instance and class namespaces, so no function, method, property or `__getattr__` of the game runs; a list, dict or set class the game defines shows its `type` and the `entries` its base type holds; the variable's own game object comes back as its simple public instance fields, and objects inside it as `<type>`; a dict key other than a plain string, number, bool or None shows as `<type>`. Each value lists at most 40 entries per container, 3 levels deep, 200 characters per string or dict key, and 400 values in all (an int wider than 1024 bits shows as `<int: N bits>`); a long top-level container adds `size`, and `truncated` with `cut` names what was cut short (a string key that is a plain name can be read by path: `flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`.",
     "annotations": {
       "readOnlyHint": true,
       "idempotentHint": true,
@@ -2727,12 +2767,12 @@
         },
         "label": {
           "default": "",
-          "description": "Label name to explain. Pass at most one of label, screen, id, or source.",
+          "description": "Label name to explain. Pass at most one of label, screen, id, source, or search.",
           "type": "string"
         },
         "screen": {
           "default": "",
-          "description": "Screen name to explain. Pass at most one of label, screen, id, or source.",
+          "description": "Screen name to explain. Pass at most one of label, screen, id, source, or search.",
           "type": "string"
         },
         "id": {
@@ -2775,11 +2815,7 @@
             }
           ],
           "default": null,
-          "description": "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. Pass it alone, without label, screen, id, source, search or query. At most 100 names are read; with more, the reply has `truncated: true`.",
-          "items": {
-            "type": "string"
-          },
-          "type": "array"
+          "description": "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. Pass it alone, without label, screen, id, source, search or query. At most 100 names are read, and reading stops once the values reach 16 MiB encoded; names left out make the reply `truncated: true`."
         }
       },
       "required": [
@@ -3181,7 +3217,7 @@
           "type": "string"
         },
         "steps": {
-          "description": "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, `assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`.",
+          "description": "Ordered action objects. Supported actions: `set`, `eval`, `click`, `click_at`, `advance`, `scroll`, `wait`, `assert`, `select_choice`, `capture`, `save`, `load`, `control`, and `send_input`. A `set` step maps store variable names (Python identifiers that are not keywords) to values and writes nothing if any name is refused.",
           "items": {
             "oneOf": [
               {
@@ -3189,6 +3225,49 @@
                 "properties": {
                   "set": {
                     "minProperties": 1,
+                    "propertyNames": {
+                      "not": {
+                        "enum": [
+                          "False",
+                          "None",
+                          "True",
+                          "and",
+                          "as",
+                          "assert",
+                          "async",
+                          "await",
+                          "break",
+                          "class",
+                          "continue",
+                          "def",
+                          "del",
+                          "elif",
+                          "else",
+                          "except",
+                          "finally",
+                          "for",
+                          "from",
+                          "global",
+                          "if",
+                          "import",
+                          "in",
+                          "is",
+                          "lambda",
+                          "nonlocal",
+                          "not",
+                          "or",
+                          "pass",
+                          "raise",
+                          "return",
+                          "try",
+                          "while",
+                          "with",
+                          "yield"
+                        ]
+                      },
+                      "pattern": "^(?:[A-Za-z_]|[^\\x00-\\x7F])(?:[A-Za-z0-9_]|[^\\x00-\\x7F])*$",
+                      "type": "string"
+                    },
                     "type": "object"
                   },
                   "timeout": {

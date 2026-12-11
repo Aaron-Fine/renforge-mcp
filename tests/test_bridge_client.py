@@ -797,3 +797,52 @@ def test_from_project_without_a_launch_says_to_launch(tmp_path: Path) -> None:
     with pytest.raises(BridgeNotRunningError) as excinfo:
         BridgeClient.from_project(root)
     assert excinfo.value.code == "NO_RUNNING_GAME"
+
+
+@pytest.mark.parametrize("hash_guard", [{"expected_screenshot": "ab" * 32}, {"expected_screenshot_hash": "ab" * 32}])
+def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypatch, hash_guard):
+    """The descriptor also sets the coordinate space; dropping it for the hash would misplace the click."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+    monkeypatch.setattr(client, "request", lambda command, payload: sent.append(payload) or {"ok": True})
+    descriptor = {"frame_id": "f", "width": 50, "height": 25, "original_width": 100, "original_height": 50,
+                  "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor, **hash_guard)
+    assert reply["ok"] is False and "cannot be combined" in reply["error"]
+    assert sent == []
+    # A hash alone still works, and the request carries it.
+    assert client.click_at(10, 10, **hash_guard) == {"ok": True}
+    assert len(sent) == 1 and sent[0]["expected_screenshot"] == "ab" * 32
+
+
+def test_bridge_client_act_keeps_submit_for_a_string_input():
+    """A string ``input_value`` may become text on the bridge, so ``submit=False`` goes with it."""
+    requests = []
+
+    def handler(line, conn):
+        requests.append(json.loads(line))
+        conn.sendall(b'{"ok": true, "operation": "text"}\n')
+
+    thread, port, _sock = _start_test_server(handler)
+    BridgeClient(BridgeConfig(port=port, token="act-token")).act(
+        control_id="form/name", observation_id="o1", input_value="Jun", submit=False)
+    thread.join(timeout=1.0)
+    assert requests[0]["payload"] == {"observation_id": "o1", "id": "form/name", "input": "Jun", "submit": False}
+
+
+def test_bridge_client_explain_sends_an_empty_variables_list_for_the_bridge_to_refuse():
+    token = "explain-token"
+    captured = []
+
+    def handler(line, conn):
+        captured.append(json.loads(line))
+        conn.sendall(b'{"ok": true}\n')
+
+    thread, port, sock = _start_test_server(handler)
+    client = BridgeClient(BridgeConfig(port=port, token=token))
+
+    client.explain(variables=[])
+
+    thread.join(timeout=1.0)
+    assert captured[0]["payload"] == {"variables": []}

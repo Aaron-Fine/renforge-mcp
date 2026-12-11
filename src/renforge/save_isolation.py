@@ -46,7 +46,9 @@ from .util.files import (
     open_regular_at_nofollow,
     receipt_path,
     replace_file_at_nofollow,
+    resolves_inside,
     scan_directory_nofollow,
+    scan_target,
 )
 
 EXISTING_TOKENS: frozenset[str] = frozenset({"existing", "default"})
@@ -561,7 +563,9 @@ def location_is_renforge_owned(path: str | Path) -> bool:
         return False
     if resolved != root and resolved.is_relative_to(root):
         return True
-    return path_in_session_root(resolved)
+    # The path as given, not resolved: one reaching a session root through a
+    # link is not in it (see path_in_session_root).
+    return path_in_session_root(path)
 
 
 def isolation_owned_components(
@@ -671,35 +675,65 @@ def path_in_session_root(value: str | Path) -> bool:
     """True only for a path inside a session root this module creates.
 
     Session roots are ``tempfile.mkdtemp(prefix=SESSION_PREFIX)`` folders, so
-    nothing outside one is session-private. A path that cannot be resolved
-    is not either: callers deciding whether storage is isolated must treat an
-    unknown location as the player's.
+    nothing outside one is session-private. The root must exist as a real
+    folder and, on POSIX, belong to this user (see :func:`_session_root_is_ours`),
+    and the path must name it directly, never through a link.
+    A path that cannot be resolved is not session-private either: callers
+    deciding whether storage is isolated must treat an unknown location as
+    the player's.
     """
     try:
-        resolved = Path(value).expanduser().resolve()
-        temp = Path(tempfile.gettempdir()).resolve()
+        expanded = Path(value).expanduser()
+        if ".." in expanded.parts:
+            # `<root>/link/../home` collapses to `<root>/home` both ways, yet
+            # it passes through the link; no session path is spelled with `..`.
+            return False
+        resolved = expanded.resolve()
+        named_temp = Path(os.path.abspath(tempfile.gettempdir()))
+        temp = named_temp.resolve()
         relative = resolved.relative_to(temp)
+        spelled = Path(os.path.abspath(expanded))
     except (OSError, RuntimeError, ValueError, TypeError):
         return False
     if not (relative.parts and relative.parts[0].startswith(SESSION_PREFIX)):
         return False
+    if not _spelled_without_links(spelled, relative, (temp, named_temp)):
+        return False
     return _session_root_is_ours(temp / relative.parts[0])
 
 
-def _session_root_is_ours(root: Path) -> bool:
-    """On POSIX, a root another user made in the shared temp dir is not one.
+def _spelled_without_links(spelled: Path, relative: Path, temps: tuple[Path, ...]) -> bool:
+    """Whether *spelled* names ``<temp>/<relative>`` itself, not a link to it.
 
-    ``mkdtemp`` makes a session root as this user, so a root that is missing,
-    a link, not a folder, or someone else's fails closed. Windows keeps a
-    per-user temp dir and is not checked here.
+    A path that only reaches a session root through a link is not
+    session-private: whoever owns the link can point it elsewhere after this
+    check. The temp dir may be spelled either as ``tempfile`` names it or
+    resolved; below it every component must be the real entry's name.
     """
-    if not hasattr(os, "getuid"):
-        return True
+    return any(
+        os.path.normcase(spelled) == os.path.normcase(temp / relative) for temp in temps
+    )
+
+
+def _session_root_is_ours(root: Path) -> bool:
+    """Whether *root* is a session root as ``mkdtemp`` makes one.
+
+    On every OS it must be an existing folder, not a link or a Windows
+    junction (reparse point); a root that is missing, unreadable or anything
+    else fails closed. On POSIX it must also be this user's, since another
+    user may make a folder of that name in a shared temp dir. Windows keeps a
+    per-user temp dir, so the owner is not compared there.
+    """
     try:
         st = root.lstat()
     except OSError:
         return False
-    return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid()
+    if not stat.S_ISDIR(st.st_mode):
+        return False
+    if getattr(st, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+        return False
+    getuid = getattr(os, "getuid", None)
+    return getuid is None or st.st_uid == getuid()
 
 
 def path_is_host_home(value: str | Path, *, home: Path | None = None) -> bool:
@@ -810,22 +844,31 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     game folder is the game's own, so a FIFO swapped in or a huge sparse file
     must not hang or exhaust an observational listing.
     """
-    game_dir = Path(project_root) / "game"
-    if not game_dir.is_dir():
+    root = Path(project_root)
+    game_dir = root / "game"
+    # A game/ that links out of the project, or a script that links out of
+    # game/, is not read, as in the project scans.
+    if not game_dir.is_dir() or not resolves_inside(game_dir, root):
         return None
-    # Resolve the folder only (a linked game library is fine); the script
-    # itself is opened without following a link out of the project.
     try:
-        game_dir = game_dir.resolve()
-    except (OSError, RuntimeError, ValueError):
+        game_real = game_dir.resolve()
+    except (OSError, RuntimeError):
         return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
-        if path in seen:
+        # The path checked is the path read: a script in the resolved game/
+        # (which may itself be a link inside the project), or the resolved
+        # target of a link to one. The reader refuses a linked folder on the
+        # way, so it is given the real path.
+        target = scan_target(path, game_real)
+        if target is None:
             continue
-        seen.add(path)
-        text = _read_script_bounded(path)
+        real = target if target != path else game_real / path.name
+        if real in seen:
+            continue
+        seen.add(real)
+        text = _read_script_bounded(real)
         if text is None:
             continue
         match = SAVE_DIRECTORY_RE.search(text)
@@ -946,10 +989,9 @@ def slot_name_error(slot: str) -> str | None:
     of the file ``page`` rather than a save file. The bridge's
     ``_renforge_slot_name_error`` keeps the same rule.
     """
-    # Both separators on every OS (os.sep and os.altsep are among them), a
-    # colon, and a Windows drive such as "C:", which os.path.join honours there.
-    if (any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}
-            or PureWindowsPath(slot).drive):
+    # Both separators on every OS (os.sep and os.altsep are among them) and a
+    # colon. Every Windows drive ("C:", "\\\\server\\share") has one of them.
+    if any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}:
         return "slot must be a save slot name such as 1-1 or quick-1, not a path"
     return None
 
@@ -1418,6 +1460,17 @@ import renpy
 
 _savedir = os.environ["RENFORGE_SAVEDIR"]
 renpy.config.savedir = _savedir
+_renforge_persistent_init = renpy.persistent.init
+
+
+def _renforge_private_persistent_init(*args, **kwargs):
+    # A game's python early block can set config.savedir after this adapter
+    # ran; persistent data is read from it before save locations are set up.
+    renpy.config.savedir = _savedir
+    return _renforge_persistent_init(*args, **kwargs)
+
+
+renpy.persistent.init = _renforge_private_persistent_init
 
 
 def _renforge_one_save_location():
@@ -1451,10 +1504,13 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
     Ren'Py writes the game's persistent data (and save tokens) whenever it
     starts, even for ``lint``. Without this, a lint run rewrites the player's
     ``~/.renpy/<game>/persistent`` and ``game/saves/persistent``. The command
-    gets a disposable HOME and one disposable save location instead. Callers
-    that need their own ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
+    gets a disposable HOME, one disposable save location (reapplied before
+    persistent data loads, whatever the game's ``python early`` sets) and a
+    disposable ``RENPY_PATH_TO_SAVES`` and ``RENPY_MULTIPERSISTENT``, all
+    removed when the block exits. Callers that need their own
+    ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-tool-") as root:
+    with tempfile.TemporaryDirectory(prefix="renforge-tool-", ignore_cleanup_errors=True) as root:
         base = Path(root)
         adapter_dir = base / "adapter"
         adapter_dir.mkdir()
@@ -1465,6 +1521,14 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
         saves.mkdir()
         env = _home_environ(home, host_env=None)
         env["RENFORGE_SAVEDIR"] = str(saves)
+        # Ren'Py roots its save folder and its save tokens here when set, so an
+        # inherited host value would send token writes to the player's location.
+        env["RENPY_PATH_TO_SAVES"] = str(saves)
+        # MultiPersistent prefers this over HOME, so an inherited host value
+        # would reach the player's shared data.
+        multipersistent = base / "multipersistent"
+        multipersistent.mkdir()
+        env["RENPY_MULTIPERSISTENT"] = str(multipersistent)
         existing = os.environ.get("RENPY_SEARCHPATH", "")
         env["RENPY_SEARCHPATH"] = f"{adapter_dir}::{existing}" if existing else str(adapter_dir)
         yield env

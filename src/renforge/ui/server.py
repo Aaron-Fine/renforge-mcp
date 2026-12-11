@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import os
+import stat
 from contextlib import asynccontextmanager
 import json
 import string
@@ -30,7 +31,7 @@ from ..save_isolation import STATE_MODE_TOKENS, launch_state_mode_error
 from ..state import project_state_dir
 from ..tools import live
 from ..tools import project_ops
-from ..util.files import resolves_inside, walk_nofollow
+from ..util.files import resolves_inside, scan_stat, walk_project
 from .activity import read_recent_activity, tail_activity
 from .graph import build_story_map, resolve_game_file_path, resolve_warp_target
 from .errors import error_response
@@ -208,17 +209,23 @@ def _browse_project_directories(project_root: Path, root_id: str | None, raw_pat
     }
 
 
+def _is_scanned_script(path: Path, game_real: Path) -> bool:
+    stats = scan_stat(path, game_real)
+    return stats is not None and stat.S_ISREG(stats.st_mode)
+
+
 def _list_script_files(project_root: Path) -> dict[str, Any]:
     game_root = project_root / "game"
     # A game/ link that leads out of the project would list another tree.
     if not game_root.is_dir() or not resolves_inside(game_root, project_root):
         return {"ok": True, "files": []}
     try:
+        game_real = game_root.resolve()
         files = sorted(
             "game/" + (Path(folder) / name).relative_to(game_root).as_posix()
-            for folder, _dirs, names in walk_nofollow(game_root)
+            for folder, _dirs, names in walk_project(game_root, game_real)
             for name in names
-            if name.endswith(".rpy") and (Path(folder) / name).is_file()
+            if name.endswith(".rpy") and _is_scanned_script(Path(folder) / name, game_real)
         )
     except OSError:
         return {"ok": False, "error": "could not list project scripts", "files": []}
@@ -561,10 +568,12 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
                 status_code=400,
                 details={"parameter": "language"},
             )
-        if invalid_language(language):
+        refused = invalid_language(language)
+        if refused:
+            # It names a folder under game/tl; "/" or ".." would leave it.
             return language, error_response(
                 code="translation_language_invalid",
-                error="language must be a Ren'Py language name",
+                error=refused["error"],
                 status_code=400,
                 details={"language": language},
             )
@@ -946,6 +955,9 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         if not await _check_token(request):
             return _unauthorized(request)
         result = await asyncio.to_thread(live.stop_game, str(runtime.root))
+        if result.get("code") == "BRIDGE_TEARDOWN_INCOMPLETE":
+            # The dashboard translates error_code; MCP callers keep `code`.
+            result = {**result, "error_code": "live_stop_incomplete"}
         return JSONResponse(result)
 
     async def saves_import(request: Request):
@@ -970,9 +982,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         payload = _as_dict(await _read_json(request))
         text = payload.get("text")
         index = payload.get("index")
-        # An empty text would match every choice.
-        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         index_ok = index is None or (isinstance(index, int) and not isinstance(index, bool) and index >= 0)
+        # A blank text would match every choice. Beside a usable index (the
+        # dashboard sends both, and a caption can be blank) it is dropped and
+        # the index selects; alone it is refused.
+        if index_ok and index is not None and isinstance(text, str) and not text.strip():
+            text = None
+        text_ok = text is None or (isinstance(text, str) and bool(text.strip()))
         if not text_ok or not index_ok or (text is None and index is None):
             return error_response(
                 code="select_choice_invalid",
@@ -1001,10 +1017,10 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
             return _unauthorized(request)
         payload = _as_dict(await _read_json(request))
         name = payload.get("name")
-        if not isinstance(name, str) or not name.isidentifier():
+        if not live.is_variable_name(name):
             return error_response(
                 code="set_var_name_invalid",
-                error="name must be a Python identifier",
+                error="name must be a Python identifier that is not a keyword",
                 status_code=400,
                 details={"name": name},
             )
@@ -1017,14 +1033,13 @@ def create_ui_app(project_root: Path, ui_token: str, dashboard_url: str | None =
         width = payload.get("width", 0)
         height = payload.get("height", 0)
         for field, value in (("width", width), ("height", height)):
-            if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < 0):
+            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
                 return error_response(
                     code="screenshot_size_invalid",
                     error=f"{field} must be a non-negative integer",
                     status_code=400,
                     details={field: value},
                 )
-        width, height = width or 0, height or 0
         try:
             png = live.screenshot_png(str(runtime.root), width=width, height=height)
         except Exception:

@@ -53,6 +53,15 @@ def build_wrappers(context):
             out["progress"] = dict(progress, last_observation=compact_observation(progress["last_observation"]))
         return out
 
+    def _with_compact_observation(fn):
+        """``fn`` with an observation its reply carries made compact (a refused choice or click)."""
+        def call(*args, **kwargs):
+            result = fn(*args, **kwargs)
+            if isinstance(result, dict) and isinstance(result.get("observation"), dict):
+                return _compact(result)
+            return result
+        return call
+
     def renforge_advance(project_path: str) -> dict:
         """Advance the current dialogue."""
         return _log_tool_call(
@@ -265,7 +274,7 @@ def build_wrappers(context):
             name="renforge_select_choice",
             params={"project_path": project_path, "text": text, "index": index, "interaction": interaction, "session_id": session_id, "observation_id": observation_id},
             project_root=project_path,
-            fn=live.select_choice,
+            fn=_with_compact_observation(live.select_choice),
             args=(project_path,),
             kwargs={
                 "text": text or None,
@@ -334,7 +343,7 @@ def build_wrappers(context):
                 "effect_timeout": effect_timeout,
             },
             project_root=project_path,
-            fn=live.click_element,
+            fn=_with_compact_observation(live.click_element),
             args=(project_path,),
             kwargs={
                 "text": text or None,

@@ -276,7 +276,7 @@ class BridgeClient:
         limit: int | None = None,
         variables: list[str] | None = None,
     ) -> dict:
-        """Explain game content from the loaded syntax trees, without evaluating it.
+        """Explain game content from the loaded syntax trees, without evaluating its code.
 
         With no selector this indexes labels and screens, filtered by ``query``.
         ``label`` and ``screen`` name one definition; ``id`` names a control
@@ -297,7 +297,8 @@ class BridgeClient:
             payload["search"] = search
         if limit is not None:
             payload["limit"] = limit
-        if variables:
+        if variables is not None:
+            # An explicit empty list is sent so the bridge can refuse it.
             payload["variables"] = list(variables)
         return self._normalize_error_reply(self.request("explain", payload))
 
@@ -385,7 +386,8 @@ class BridgeClient:
             payload["session_id"] = session_id
         if observation_id is not None:
             payload["observation_id"] = observation_id
-        if text is not None:
+        # A string input may become text on the bridge, so it carries submit too.
+        if text is not None or isinstance(input_value, str):
             payload["submit"] = submit
         if control_id is not None:
             payload["id"] = control_id
@@ -514,6 +516,14 @@ class BridgeClient:
     def list_menu_choices(self) -> list[dict[str, Any]]:
         """Return visible controls backed by the active Ren'Py menu's ``items``."""
         return self._checked("list_menu_choices")["choices"]
+
+    def list_menu_choices_info(self) -> dict[str, Any]:
+        """Return the menu ``choices`` with the ``observation_id`` of the frame they were listed from.
+
+        Passed to :meth:`select_choice` with a listed ``index``, that id makes
+        the bridge refuse the index once the frame changed.
+        """
+        return self._checked("list_menu_choices")
 
     def select_choice(self, text: str | None = None, index: int | None = None,
                       *, interaction: int | None = None, session_id: str | None = None,
@@ -794,8 +804,15 @@ class BridgeClient:
         guard object containing ``sha256``/``base64``), while
         ``expected_state`` is a subset of ``get_state()`` that must still
         match. A failed guard returns ``{"ok": False, "error": ...}`` and no
-        click is sent to Ren'Py.
+        click is sent to Ren'Py. A frame descriptor cannot be combined with
+        ``expected_screenshot`` or ``expected_screenshot_hash``: it also sets
+        the coordinate space, so the combination is refused rather than one
+        guard silently dropped.
         """
+        is_descriptor = isinstance(expected_frame_id, dict) and "original_width" in expected_frame_id
+        if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
+            return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
+                                          "with expected_screenshot or expected_screenshot_hash"}
         payload: dict[str, Any] = {
             "x": x,
             "y": y,

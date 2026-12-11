@@ -12,8 +12,9 @@ from .. import build as _build
 from .. import docs as _docs
 from .. import translation as _tr
 from ..assets import analyze_assets
+from ..launch_env import LaunchError
 from ..project import RenpyProject
-from ..sdk import RenpySdk, get_or_install_sdk
+from ..sdk import RenpySdk, get_or_install_sdk, require_supported_runtime
 
 
 def _project(project_path: str) -> tuple[RenpyProject | None, dict | None]:
@@ -27,6 +28,15 @@ def _sdk_project(project_path: str, version: str) -> tuple[RenpySdk | None, Renp
     project, err = _project(project_path)
     if err:
         return None, None, err
+    # A game or SDK older than Ren'Py 8.0 is refused, as for a launch,
+    # before any download.
+    try:
+        require_supported_runtime(version, project_root=project.abs_root)
+    except LaunchError as exc:
+        return None, None, exc.to_dict()
+    except Exception as exc:
+        # A malformed version selector: the same error reply as the SDK lookup's.
+        return None, None, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     try:
         return get_or_install_sdk(version, project_root=project.abs_root), project, None
     except Exception as exc:
@@ -53,6 +63,9 @@ def languages(project_path: str) -> dict[str, Any]:
 
 
 def translation_stats(project_path: str, language: str, version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err
@@ -60,6 +73,9 @@ def translation_stats(project_path: str, language: str, version: str = "stable")
 
 
 def generate_translations(project_path: str, language: str, version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err
@@ -67,6 +83,9 @@ def generate_translations(project_path: str, language: str, version: str = "stab
 
 
 def export_dialogue(project_path: str, language: str = "None", version: str = "stable") -> dict[str, Any]:
+    refused = _tr.invalid_language(language)
+    if refused:
+        return refused  # before any SDK lookup or download
     sdk, project, err = _sdk_project(project_path, version)
     if err:
         return err

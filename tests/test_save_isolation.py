@@ -742,6 +742,49 @@ def test_parse_save_directory_accepts_tabs_and_crlf(tmp_path):
     assert parse_save_directory(tmp_path) == "Game-123"
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_parse_save_directory_reads_no_link_that_leads_out_of_the_project(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "options.rpy").write_text('define config.save_directory = "outside-1"\n', encoding="utf-8")
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "shared.rpy").write_text('define config.save_directory = "shared-1"\n', encoding="utf-8")
+
+    (project / "game" / "options.rpy").symlink_to(outside / "options.rpy")
+    # Inside the project but outside game/: not read either.
+    (project / "game" / "shared.rpy").symlink_to(project / "shared.rpy")
+    assert parse_save_directory(project) is None
+    # A link to a script inside game/ is read, as Ren'Py reads it.
+    (project / "game" / "lib").mkdir()
+    (project / "game" / "lib" / "settings.rpy").write_text(
+        'define config.save_directory = "inside-1"\n', encoding="utf-8"
+    )
+    (project / "game" / "zz.rpy").symlink_to(project / "game" / "lib" / "settings.rpy")
+    assert parse_save_directory(project) == "inside-1"
+
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / "game").symlink_to(outside, target_is_directory=True)
+    assert parse_save_directory(linked) is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_parse_save_directory_reads_through_a_game_folder_linked_inside_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    real_game = project / "src_game"
+    (real_game / "lib").mkdir(parents=True)
+    (project / "game").symlink_to(real_game, target_is_directory=True)
+    (real_game / "options.rpy").write_text('define config.save_directory = "plain-1"\n', encoding="utf-8")
+    assert parse_save_directory(project) == "plain-1"
+
+    # A linked options.rpy, read through the linked game/.
+    (real_game / "options.rpy").unlink()
+    (real_game / "lib" / "settings.rpy").write_text('define config.save_directory = "linked-2"\n', encoding="utf-8")
+    (real_game / "options.rpy").symlink_to(real_game / "lib" / "settings.rpy")
+    assert parse_save_directory(project) == "linked-2"
+
+
 def test_parse_save_directory_does_not_join_lines(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
@@ -2125,6 +2168,99 @@ def test_import_stops_reading_a_slot_iterable_past_the_limit(tmp_path: Path) -> 
     assert len(consumed) == save_isolation.SELECTOR_MAX_SLOTS + 1
 
 
+def _module_os_without(monkeypatch, module, **overrides) -> None:
+    """Swap *module*'s own ``os`` for a copy with *overrides*; the real os stays as it is."""
+    import types
+
+    names = {name: value for name, value in vars(os).items() if name not in overrides}
+    names.update({name: value for name, value in overrides.items() if value is not None})
+    monkeypatch.setattr(module, "os", types.SimpleNamespace(**names))
+
+
+def test_a_session_root_must_exist_as_a_real_folder(tmp_path: Path, monkeypatch) -> None:
+    # On every OS: a missing root, a file, or a link/junction in the root's
+    # place is not a session root, so storage there counts as the player's.
+    import stat
+    import tempfile
+    from types import SimpleNamespace
+
+    import renforge.save_isolation as save_isolation
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root = tmp_path / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+    (tmp_path / "renforge-session-file").write_text("", encoding="utf-8")
+    assert save_isolation._session_root_is_ours(tmp_path / "renforge-session-file") is False
+
+    # A Windows junction reads as a folder with the reparse-point attribute.
+    class _Junction:
+        def lstat(self):
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o700,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                st_uid=root.lstat().st_uid,
+            )
+
+    assert save_isolation._session_root_is_ours(_Junction()) is False  # type: ignore[arg-type]
+
+    # Without getuid (Windows) the owner is not compared, but the rest still is.
+    _module_os_without(monkeypatch, save_isolation, getuid=None)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_linked_session_root_is_not_a_session_root(tmp_path: Path) -> None:
+    from renforge.save_isolation import _session_root_is_ours
+
+    real = tmp_path / "real"
+    real.mkdir()
+    linked = tmp_path / "renforge-session-linked"
+    linked.symlink_to(real, target_is_directory=True)
+    assert _session_root_is_ours(linked) is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_path_that_reaches_a_session_root_through_a_link_is_not_in_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Whoever owns the link can point it elsewhere after the check, so only
+    # a path that names the root itself counts.
+    import tempfile
+
+    import renforge.save_isolation as save_isolation
+
+    temp = tmp_path / "temp"
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    root = temp / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.location_is_renforge_owned(root / "saves") is True
+
+    (temp / "alias").symlink_to(root, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "alias" / "saves") is False
+    # The fork's owned-location check asks with the path as given, too.
+    assert save_isolation.location_is_renforge_owned(temp / "alias" / "saves") is False
+    (temp / "up").symlink_to(temp, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "up" / root.name / "saves") is False
+    (root / "inner").symlink_to(root / "saves", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "inner") is False
+
+    # `..` after a link collapses to a path inside the root, but still passes
+    # through the link.
+    (root / "child").mkdir()
+    (root / "hop").symlink_to(root / "child", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "hop" / ".." / "saves") is False
+
+    # The temp dir itself may be named through a link, as on macOS.
+    (tmp_path / "named").symlink_to(temp, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "named"))
+    assert save_isolation.path_in_session_root(tmp_path / "named" / root.name / "saves") is True
+    assert save_isolation.path_in_session_root(root / "saves") is True
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
 def test_a_session_root_another_user_made_is_not_renforge_owned(tmp_path: Path, monkeypatch) -> None:
     # The shared temp dir lets anyone make a renforge-session-* folder;
@@ -2162,3 +2298,55 @@ def test_the_host_slot_rule_refuses_a_colon_and_keeps_ordinary_names(slot: str, 
     from renforge.save_isolation import slot_name_error
 
     assert (slot_name_error(slot) is None) is valid
+
+
+def test_renpy_tool_environment_overrides_an_inherited_multipersistent(monkeypatch, tmp_path: Path) -> None:
+    """RENPY_MULTIPERSISTENT beats HOME for MultiPersistent; a host value would let lint write the player's."""
+    host = tmp_path / "host-multipersistent"
+    monkeypatch.setenv("RENPY_MULTIPERSISTENT", str(host))
+    with renpy_tool_environment() as env:
+        mp = Path(env["RENPY_MULTIPERSISTENT"])
+        assert mp != host
+        assert mp.is_dir()
+        assert mp.parent == Path(env["RENFORGE_SAVEDIR"]).parent
+    assert not mp.exists()
+
+
+def test_renpy_tool_environment_overrides_an_inherited_path_to_saves(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py roots saves and save tokens at RENPY_PATH_TO_SAVES; a host value would reach the player's."""
+    host = tmp_path / "host-saves"
+    monkeypatch.setenv("RENPY_PATH_TO_SAVES", str(host))
+    with renpy_tool_environment() as env:
+        saves = Path(env["RENPY_PATH_TO_SAVES"])
+        assert saves != host
+        assert saves == Path(env["RENFORGE_SAVEDIR"])
+        assert saves.is_dir()
+    assert not saves.exists()
+
+
+def test_the_tool_saves_adapter_reapplies_the_savedir_before_persistent_loads() -> None:
+    """A game's ``python early`` may set config.savedir after the adapter ran, before persistent.init()."""
+    import builtins
+    import types
+
+    loaded_from = []
+    renpy = types.ModuleType("renpy")
+    renpy.config = types.SimpleNamespace(savedir=None)
+    renpy.persistent = types.SimpleNamespace(init=lambda: loaded_from.append(renpy.config.savedir) or "persistent")
+    renpy.savelocation = types.SimpleNamespace()
+    environ = {"RENFORGE_SAVEDIR": "/private/saves"}
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "renpy":
+            return renpy
+        if name == "os":
+            return types.SimpleNamespace(environ=environ)
+        return real_import(name, *args, **kwargs)
+
+    exec(compile(TOOL_SAVES_ADAPTER_SOURCE, "autorun.py", "exec"),
+         {"__builtins__": {**vars(builtins), "__import__": fake_import}})
+    assert renpy.config.savedir == "/private/saves"
+    renpy.config.savedir = "/player/saves"  # the game's python early
+    assert renpy.persistent.init() == "persistent"
+    assert loaded_from == ["/private/saves"]

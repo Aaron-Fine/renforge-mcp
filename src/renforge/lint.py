@@ -6,7 +6,8 @@ from typing import Any, Dict, List
 
 from .project import RenpyProject
 from .save_isolation import renpy_tool_environment
-from .sdk import get_or_install_sdk
+from .launch_env import LaunchError
+from .sdk import get_or_install_sdk, require_supported_runtime
 from .util.subprocess import run_command
 
 
@@ -34,6 +35,11 @@ def parse_lint_output(text: str) -> List[Dict[str, Any]]:
         ),
         re.compile(
             r"^\s*(?P<file>[^:\n]+):(?P<line>\d+):\s*(?P<message>.*?)\s*$",
+            re.IGNORECASE,
+        ),
+        # Same form with an explicit severity: "game/script.rpy:12 error: message".
+        re.compile(
+            r"^\s*(?P<file>[^:\n]+\.rpym?):(?P<line>\d+)\s+(?P<severity>warning|error|info|critical)\s*:\s*(?P<message>.*?)\s*$",
             re.IGNORECASE,
         ),
         # Ren'Py 8 lint: "game/script.rpy:12 The jump is to nonexistent label 'x'."
@@ -171,6 +177,16 @@ def run_lint(project_root: str | Path, *, version: str = "stable", timeout: int 
     try:
         project = RenpyProject(Path(project_root).expanduser().resolve())
     except Exception as exc:
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    # As for a launch: a game or SDK older than 8.0 is refused before any
+    # download, and Ren'Py never runs on it.
+    try:
+        require_supported_runtime(version, project_root=project.abs_root)
+    except LaunchError as exc:
+        return exc.to_dict()
+    except Exception as exc:
+        # A malformed version selector: the same error reply as the SDK lookup's.
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     try:

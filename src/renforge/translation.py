@@ -15,7 +15,7 @@ from typing import Any
 from .project import RenpyProject
 from .save_isolation import renpy_tool_environment
 from .sdk import RenpySdk
-from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
+from .util.files import read_project_text, resolves_inside, scan_target, walk_project
 from .util.subprocess import run_command
 
 _TL_DIR = "tl"
@@ -53,11 +53,17 @@ def _quoted_text(line: str) -> str | None:
 
 def list_languages(project_path: str | Path) -> list[str]:
     """Return the translation languages present under ``game/tl/``."""
-    tl = Path(project_path).expanduser().resolve() / "game" / _TL_DIR
-    if not tl.is_dir():
+    root = Path(project_path).expanduser().resolve()
+    game = root / "game"
+    tl = game / _TL_DIR
+    # A link that leads out of the project, or out of game/, would list another tree.
+    if not tl.is_dir() or not resolves_inside(game, root) or not resolves_inside(tl, game):
         return []
+    game_real = game.resolve()
     return sorted(
-        d.name for d in tl.iterdir() if d.is_dir() and d.name not in _RESERVED
+        d.name
+        for d in tl.iterdir()
+        if d.name not in _RESERVED and scan_target(d, game_real, suffix=None) is not None and d.is_dir()
     )
 
 
@@ -149,9 +155,12 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     if invalid_language(language):
         return []
     root = Path(project_path).expanduser().resolve()
-    tl_dir = root / "game" / "tl" / language
-    if not tl_dir.is_dir() or not resolves_inside(tl_dir, root):
+    game = root / "game"
+    tl_dir = game / "tl" / language
+    # A link that leads out of the project, or out of game/, would read another tree.
+    if not tl_dir.is_dir() or not resolves_inside(game, root) or not resolves_inside(tl_dir, game):
         return []
+    game_real = game.resolve()
 
     strings = []
     string_idx = 1
@@ -171,10 +180,11 @@ def list_translation_strings(project_path: str | Path, language: str) -> list[di
     )
     
     # scan for any .rpy files under the language directory
-    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_nofollow(tl_dir) for name in names)
-    for rpy_file in sorted(path for path in rpy_files if path.suffix == ".rpy"):
+    rpy_files = (Path(folder) / name for folder, _dirs, names in walk_project(tl_dir, game_real) for name in names)
+    for rpy_file in sorted(path for path in rpy_files if path.name.endswith(".rpy")):
         try:
-            content = read_text_nofollow(rpy_file)
+            # Refuses a link that leads out of game/ or to a non-script.
+            content = read_project_text(rpy_file, game_real)
         except Exception:
             continue
             

@@ -526,6 +526,196 @@ versioning.
 
 ### Fixed
 
+- Autopilot selects a menu choice by caption and listed index. A caption no
+  other entry shares finds its entry even when a control that went away
+  shifted the indexes. For a repeated caption, where the index picks, it
+  also sends the `observation_id` of the frame the menu was listed from (now
+  in the bridge's `list_menu_choices` reply), so the bridge refuses an index
+  from a changed frame as stale instead of selecting another branch;
+  autopilot then lists the menu again and retries, up to three attempts, and
+  ends the run with the error in `choice_errors` when the menu itself
+  changed. Menus whose frame changes on every read (a timed choice's timer)
+  are still explored when their captions are unique.
+- `renforge_act`'s progression: when the final screenshot
+  request loses the bridge (or the game exits) after the frames settled,
+  progression fails (`stop="transport_error"`, or `exited`/`crash`) and the
+  settled frame is returned as `last_observation`, not as the current
+  observation; a bridge that answers the screenshot with an error still
+  leaves the result alone. Continuing without a control charges opening the
+  bridge client to the caller's deadline, and starts no progression when too
+  little is left.
+- The transcript cursor (`progress.crossed`) is kept per bridge process, so a
+  late reply for a replaced bridge no longer resets the new one's and makes
+  its next progression repeat lines already reported.
+- `renforge_get_errors` includes `bridge.error` events (a bridge fault in an
+  engine callback), which it skipped while moving its cursor past them.
+- `renforge_explain(id=...)` resolves observe's control id before a
+  published UI-element id, so a widget published under the same string
+  (`hub/door`) no longer takes another control's lookup; on such a
+  collision the observe control wins (docs/MCP.md says so). It traces a shown
+  control through the screen variant Ren'Py shows (the first of
+  `config.variants` that defines it), not the variant-less one; a static
+  `screen=` lookup still lists the variant-less definition. A name local to
+  a used screen (a parameter, say) is left out of `values` only for that
+  screen's conditions: the host's own read of the store variable is
+  reported.
+- A failed launch whose bridge files came off but whose session folder was
+  held for a moment no longer keeps the project lock while that folder is
+  retried, so the automatic relaunch is not refused with
+  `BRIDGE_PROJECT_LOCKED`; the folder is retried in the background within
+  the same 60-second bound.
+- A stop's cleanup listing prunes a session folder whose link state cannot
+  be read instead of failing before the removal starts (the lock was kept),
+  and on Windows the project bridge lock again refuses any reparse point,
+  a cloud-file placeholder included.
+- Project scans (translation strings, scan, references, assets, story map)
+  walk each real folder once: the folders reached without a link first,
+  then each linked folder not walked yet, under the link's path. So a link
+  inside `game/` whose target holds a folder another link already led to
+  (`tl/french/a` to `shared/sub`, then `tl/french/b` to `shared`) is no
+  longer skipped, a folder reachable both ways keeps its own path, links
+  cannot multiply a scan's work, and loops still end.
+- `renforge_translation_stats`, `renforge_generate_translations`,
+  `renforge_export_dialogue`, `renforge_web_build`, `renforge_distribute`
+  and the dashboard's lint answer a malformed `version` selector with an
+  error reply again instead of raising.
+- The story map's cache key includes a shipped game's `lib/` runtimes, which
+  pick a dual Python 2/3 build's engine, so adding one rebuilds the map.
+- The shadow's linked-directory scans charge a link resolution that fails,
+  or leads to a file, to their shared time budget.
+- Stripping text tags from long readouts is linear: each escaped-brace
+  search is kept until the scan passes it.
+- The dashboard returns its structured 400 for a rejected value nested
+  deeper than Python's recursion limit.
+- A progression start whose `timeout` ran out while the bridge read the
+  start frame is refused `expired` before preferences or the timer change,
+  with or without `expires_at`.
+- `renforge_select_choice`, `renforge_click_element`,
+  `renforge_hover_element` and `renforge_act` refuse a control with
+  neither an action to run nor a point to click (`no pointer target`,
+  `UI element has no pointer target`, `no_pointer_target`) instead of
+  failing inside Ren'Py's focus-position lookup.
+- A failed launch's cleanup retries its session folder as well as the
+  bridge files within the reaper's 60-second bound and logs what it could
+  not remove; an interrupted exclusive write keeps the original error when
+  the partial file cannot be removed; the dashboard names an incomplete
+  stop (`live_stop_incomplete`).
+- `renforge_translation_stats`, `renforge_generate_translations` and
+  `renforge_export_dialogue` refuse an invalid language before any SDK
+  lookup or download; no-follow reads open non-blocking, so a file swapped
+  for a FIFO is refused without waiting.
+- Dashboard and scenario input (review fixes from fixes round 2): an
+  infinite or NaN value anywhere in a request body is a 400 that echoes the
+  value as text; a `null` screenshot width or height is refused; a choice
+  with blank text is selected by its index; `renforge_set_var`,
+  `/api/set-var` and a scenario `set` step refuse a Python keyword as a
+  name (the schemas say so), and a `set` step checks every name before
+  writing any; an `advance` step object with a key other than `count`
+  fails; every new error message has a zh-CN string.
+- `renforge_lint` keeps an explicit severity on a Ren'Py 8 lint line
+  (`game/x.rpy:12 error: message` is an error, not a warning).
+- `renforge_explain` (review fixes from the play-loop explain branch): value
+  reads run no game code (instance and class namespaces only; a game's own
+  container class shows its `type` and base-type `entries`), are bounded
+  (40 entries, 3 levels, 200-character strings and keys, 400 values, ints
+  over 1024 bits as a marker, one 16 MiB reply budget) and name what was
+  cut; a fall-through cut by its caps is `truncated`; `search` covers
+  `while` conditions, screen loop headers and screen-language arguments;
+  `source` rows are bounded by `limit`; a clipped menu entry is traced from
+  its recorded source; a control is traced through the screens its host
+  `use`s, once per screen, with `paths` / `paths_truncated` and only the
+  shared leading `conditions`; screen parameters, defaults, loop targets
+  and Python assignments stay out of `values`; `variables=[]` is refused.
+  The tool description and the `variables` schema (nullable) change.
+- `renforge_act` (review fixes from the play-loop act branch): a fault in
+  the progression's periodic check ends it with `stop: "error"` and
+  `progress.error` instead of reaching the game; the top-level `ok` is the
+  action and `progress.ok` the progression; only observations the agent
+  receives move the transcript cursor, which never moves back; crossed
+  dialogue is tag-stripped once; drops check the target and run callbacks
+  the way Ren'Py does, and a drag click passes the drag in the call form
+  its callback takes; a recent drop or menu entry is checked before a
+  token is refreshed; generic input is validated before it is expanded and
+  held keys are tracked by physical key; the lease clock starts before the
+  start observation; `submit` is kept with a string input; a refused
+  stuck-pause nudge is retried at most three times; play stays inside its
+  budget; a bridge error reply (`bridge_error`) is told apart from a lost
+  connection.
+- Observation and the live tools (review fixes from the play-loop observe
+  branch): a matched menu button runs its whole action list; a bridge fault
+  in the interaction-start callback is reported once as a `bridge.error`
+  event and never reaches the game, and a screen-stamping fault no longer
+  keeps an ending from being confirmed; text tags are stripped once, so
+  escaped braces survive (`plain_text` in the bridge reply); a semantic
+  control without a click operation is not run as an action; autopilot and
+  `renforge_select_choice` pick among same captions by listed index; a save
+  screenshot beside a story action is not chrome; a hash-guard dict with a
+  width is not a frame descriptor; an early nested reply echoes the
+  caller's `interaction_id`, is not overwritten when the handler ends, and
+  a request drained inside it keeps the outer correlation; a clipped menu
+  button the game made insensitive is disabled; kept-up screens are told
+  apart by name and layer; quick save/load/rollback run as an action emits
+  its business event; `renforge_screenshot`, `renforge_diff_screenshots`,
+  capture, image search and `renforge_wait_until` return `NO_RUNNING_GAME`
+  without a game; a refused choice or click carries a classified, compact
+  observation.
+- Control discovery (review fixes from the play-loop collector): a repeated
+  control's id skips one a named control already holds; `{{`/`}}` are read
+  during the tag scan, so private-use characters survive; a menu action
+  nested in an action list (`action [[item.action]]`) matches its entry;
+  published UI-element ids resolve before canonical control ids, and those
+  before widget names; screenshot points are bounded before rounding
+  (x=99.75 on a 100 px image is inside); text sent to an input the game made
+  not editable returns `text_rejected`; a hover probe a later modal screen
+  takes does not reach the control; focus masks are scanned again on a new
+  frame; `renforge_scene_tree` reports controls the 400-control cap left out
+  as `omitted.by_reason.max_controls`, counted once.
+- A launch delegated to the dashboard sends this server's startup deadline
+  (`RENFORGE_STARTUP_TIMEOUT`, default 180 s) when the caller gave none,
+  instead of letting the dashboard use its own environment's value.
+- A Ren'Py 7.4 build, which carries an `(8, 0, 0)` version line beside its
+  own and ships no Python 3 runtime, is read as 7.4 and refused as pre-8.
+  Lint, translation statistics and generation, dialogue export, web build,
+  distribution and the dashboard's story-map dump refuse a pre-8 game
+  (`UNSUPPORTED_RENPY_VERSION`) before resolving or running an SDK, and the
+  story map is rebuilt when the engine-version files (`renforge.json`,
+  `renpy/vc_version.py`, `renpy/__init__.py`, `game/script_version.txt`)
+  change.
+- A game that exits before the bridge comes up is `DISPLAY_START_FAILED` or
+  `AUDIO_INITIALIZATION_FAILED` only when its output states that failure
+  (SDL, Xlib or Ren'Py's own messages); a crash whose traceback runs through
+  `renpy/display/`, a "Selected audio device" line, or Ren'Py's "Unknown
+  renderer" no longer turns the game's own error into one. A report ending in
+  a bare `Exception: ...` line followed by more text names that line.
+- On Ren'Py 8.0-8.2 a recorded say line is read from the statement's own
+  text, as written: `extend` (and a store name bound to `extend`, such as
+  `define more = extend`) gives the previous line, the interjection and its
+  own text, a sayer that does not record its line (`centered`) is still
+  recorded, and `[...]` interpolations are not substituted again (that would
+  run the game's expressions a second time).
+- The bridge's store guard also renames an aliased top-level import
+  (`import hmac as _hmac`), so a game's own `_hmac` cannot replace the
+  module the bridge authenticates with.
+- The bridge lets End Replay leave its context, and answers requests ended
+  by Ren'Py 8.5's restart, rollback and load signals (raised from
+  `renpy.execution` and `renpy.rollback` as `BaseException`): a Back button
+  clicked through the bridge used to roll back with no reply. Any other
+  `BaseException` a request raises is answered as an error and re-raised.
+- One-shot Ren'Py commands (lint, shadow lint, dumps, translation) also get a
+  disposable `RENPY_PATH_TO_SAVES` and `RENPY_MULTIPERSISTENT`, and their
+  save adapter sets the disposable savedir again just before persistent data
+  loads, so a game's `python early` cannot point them at the player's saves.
+- `renforge_validate`: the linked-folder scan budget is charged for every
+  interval (link resolution, the last entry), and a scan that starts with
+  nothing left is uninspectable before it lists anything.
+  `SHADOW_CLEANUP_FAILED`'s `details.lint` also carries `complete`,
+  `degraded`, `placeholders` and `skipped_links`; a shadow root the OS cannot
+  name is `SHADOW_COPY_FAILED`; the placeholder `hint` is left out when
+  `RENFORGE_SHADOW_MEDIA=copy` is already set.
+- A save location or HOME a game reports counts as a session root only when
+  its path names the root itself: one that reaches it through a link, or is
+  spelled with `..`, is the player's. A session root must be a real folder
+  (not a link or Windows junction) on every OS.
 - `renforge_mod` writes work when the project path goes through a symlink
   (a linked games library, macOS `/var`, `/home` -> `/var/home`); only links
   under `game/` are refused. `write` no longer takes over a file it did not
@@ -620,12 +810,22 @@ versioning.
   `renforge_session` save, which needs no `authorize`, could write into the
   player's own saves. The bridge's `save_slot` and `load_slot` refuse such a
   slot themselves too, with the same code.
-- Project scans (`renforge_scan_project`, `renforge_assets`,
-  `renforge_find_references`, and the dashboard's script list, story map and
-  translation strings) no longer walk into a folder under `game/` that is a
-  Windows junction and read the scripts in the tree it points to; symlinked
-  folders were already skipped. Stopping a session likewise lists a
-  junction in its session root without walking the tree it points to.
+- Project scans no longer follow links out of an untrusted game folder.
+  A scan follows a symlink or junction under `game/` only when its target
+  resolves inside `game/` and, for a file, its name ends in `.rpy` (as
+  Ren'Py loads it); every other link, and a `game/` that resolves outside
+  the project, is skipped, and a link loop ends. This holds for
+  `renforge_scan_project`, `renforge_assets`, `renforge_find_references`,
+  `renforge_languages`, the save-folder lookup behind `list_user` and
+  `import`, and the dashboard's script list, story map, file view and
+  translation strings. A link from `game/` to a script elsewhere in the
+  project is no longer read, so its labels are not found; dangling and
+  looping links are left out. On Windows only name-surrogate reparse points
+  (symlinks, junctions) count as links; others, such as OneDrive
+  placeholder folders, are scanned as ordinary folders. `renforge_mod`
+  still never walks a linked folder inside a mod: its folders are
+  RenForge's own write area. Stopping a session likewise lists a junction
+  in its session root without walking the tree it points to.
 - Autopilot's `autopilot.json` progress report is written without
   following a link at the file itself; one planted there is refused.
 - `renforge_mod` `write` records a new path as pending, with a digest of

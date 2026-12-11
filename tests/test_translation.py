@@ -205,3 +205,27 @@ def test_list_translation_strings_refuses_a_language_that_is_not_a_name(tmp_path
     assert list_translation_strings(tmp_path, "french/.") == []
     assert translation.invalid_language("french") is None
     assert translation.invalid_language("../x")["code"] == "LANGUAGE_INVALID"
+    # A folder whose name is not a language, holding blocks that name it.
+    for name in ("french", "fr.old"):
+        (tmp_path / "game" / "tl" / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "game" / "tl" / name / "x.rpy").write_text(
+            f'translate {name} strings:\n    old "a"\n    new "b"\n', encoding="utf-8"
+        )
+    assert list_translation_strings(tmp_path, "fr.old") == []
+    assert list_translation_strings(tmp_path, "french") != []
+
+
+@pytest.mark.parametrize("wrapper", ["translation_stats", "generate_translations", "export_dialogue"])
+def test_tool_wrappers_refuse_a_language_before_any_sdk_lookup(tmp_path: Path, monkeypatch, wrapper: str) -> None:
+    """A refused language must not fetch or install a Ren'Py SDK first."""
+    from renforge.tools import project_ops
+
+    def no_sdk(*args, **kwargs):
+        raise AssertionError("no SDK lookup for an invalid language")
+
+    monkeypatch.setattr(project_ops, "get_or_install_sdk", no_sdk)
+    (tmp_path / "game").mkdir()
+
+    result = getattr(project_ops, wrapper)(str(tmp_path), "../elsewhere")
+
+    assert result["code"] == "LANGUAGE_INVALID"

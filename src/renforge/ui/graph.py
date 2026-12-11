@@ -2,16 +2,17 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 from pathlib import Path
 from typing import Any
 
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk
+from ..sdk import get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..state import project_state_dir
-from ..util.files import resolves_inside, walk_nofollow
+from ..util.files import SCRIPT_SUFFIX, is_link, read_text_nofollow, resolves_inside, scan_stat, walk_project
 
 
 _STORY_MAP_CACHE: dict[Path, tuple[tuple[Any, ...], dict[str, Any]]] = {}
@@ -56,20 +57,24 @@ def resolve_game_file_path(
     elif normalized == "game":
         return {"ok": False, "error": "path is required to point to a file inside game/"}
 
-    candidate = game_root / normalized
+    # The path names a file under game/; links in it are followed only as
+    # the project scans follow them: to a file inside game/, and a link at
+    # the leaf only to a script. The path checked is the path read.
+    candidate = Path(os.path.normpath(game_root / normalized))
+    if not candidate.is_relative_to(game_root):
+        return {"ok": False, "error": "path must be inside game/"}
     try:
+        game_real = game_root.resolve()
         target = candidate.resolve()
-    except OSError as exc:
+        leaf_is_link = is_link(candidate)
+    except (OSError, RuntimeError) as exc:
         return {"ok": False, "error": f"invalid path: {type(exc).__name__}: {exc}"}
-
-    try:
-        if not target.is_relative_to(game_root):
-            return {"ok": False, "error": "path must be inside game/"}
-    except Exception:
-        if str(target).startswith(str(game_root)):
-            pass
-        else:
-            return {"ok": False, "error": "path must be inside game/"}
+    if (
+        not game_real.is_relative_to(root)
+        or not target.is_relative_to(game_real)
+        or (leaf_is_link and not target.name.endswith(SCRIPT_SUFFIX))
+    ):
+        return {"ok": False, "error": "path must be inside game/"}
 
     if not target.is_file():
         return {"ok": False, "error": f"path does not point to a file: {target}"}
@@ -83,7 +88,8 @@ def resolve_game_file_path(
         return {"ok": False, "error": f"file is too large ({size} bytes > {max_bytes})"}
 
     try:
-        text = target.read_text(encoding="utf-8", errors="replace")
+        # Without following a link swapped in at the leaf after the check.
+        text = read_text_nofollow(target, errors="replace")
     except Exception as exc:
         return {"ok": False, "error": f"cannot read file: {type(exc).__name__}: {exc}"}
 
@@ -94,16 +100,47 @@ def resolve_game_file_path(
     }
 
 
-def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
+# What decides which engine the dump runs on (or whether it is refused), so a
+# corrected pin or an updated engine rebuilds a map cached without the dump.
+_ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
+    ("renforge.json",),
+    ("renpy", "vc_version.py"),
+    ("renpy", "__init__.py"),
+    ("game", "script_version.txt"),
+)
+
+
+def _file_signature(path: Path) -> tuple[int, int]:
+    """``(mtime_ns, size)`` of *path*, or ``(0, 0)`` when it cannot be read."""
+    try:
+        stats = path.stat()
+    except OSError:
+        return (0, 0)
+    return (stats.st_mtime_ns, stats.st_size)
+
+
+def _runtime_names(project_root: Path) -> tuple[str, ...]:
+    """The names in a shipped game's ``lib/``: they pick which engine of a
+    dual Python 2/3 build runs (see ``sdk._sdk_internal_version``)."""
+    try:
+        return tuple(sorted(entry.name for entry in (project_root / "lib").iterdir()))
+    except OSError:
+        return ()
+
+
+def _story_map_signature(
+    project_root: Path,
+) -> tuple[tuple[Any, ...], tuple[int, int], tuple[Any, ...]]:
+    """What the cached story map depends on: the scripts, autopilot coverage, and the engine-version files and runtimes."""
     game_root = project_root / "game"
     entries: list[tuple[str, int, int]] = []
     # A game/ link that leads out of the project would list another tree.
     if game_root.exists() and resolves_inside(game_root, project_root):
-        scripts = (Path(folder) / name for folder, _dirs, names in walk_nofollow(game_root) for name in names)
-        for file_path in sorted(path for path in scripts if path.suffix == ".rpy"):
-            try:
-                stats = file_path.stat()
-            except OSError:
+        game_real = game_root.resolve()
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game_root, game_real) for name in names)
+        for file_path in sorted(path for path in scripts if path.name.endswith(".rpy")):
+            stats = scan_stat(file_path, game_real)
+            if stats is None:
                 continue
             try:
                 relative = str(file_path.relative_to(project_root))
@@ -111,14 +148,10 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
                 continue
             entries.append((relative, stats.st_mtime_ns, stats.st_size))
 
-    autopilot = project_state_dir(project_root) / "autopilot.json"
-    try:
-        autopilot_stats = autopilot.stat()
-        autopilot_signature = (autopilot_stats.st_mtime_ns, autopilot_stats.st_size)
-    except OSError:
-        autopilot_signature = (0, 0)
-
-    return (tuple(entries), autopilot_signature)
+    autopilot_signature = _file_signature(project_state_dir(project_root) / "autopilot.json")
+    engine_signature = (*(_file_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),
+                        _runtime_names(project_root))
+    return (tuple(entries), autopilot_signature, engine_signature)
 
 
 def build_story_map(project_root: str) -> dict:
@@ -143,6 +176,9 @@ def build_story_map(project_root: str) -> dict:
     native_locations: dict[str, dict] = {}
     try:
         project = RenpyProject(root)
+        # A game older than Ren'Py 8.0 is refused (and the map built from the
+        # scan alone) before any SDK download.
+        require_supported_runtime(project_root=project.abs_root)
         sdk = get_or_install_sdk(project_root=project.abs_root)
         raw_dump = run_native_dump(sdk, project)
         for definition in normalize_definitions(raw_dump):
