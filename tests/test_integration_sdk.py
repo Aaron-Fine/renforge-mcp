@@ -1853,6 +1853,7 @@ define config.version = "0.0.1"
 """
 
 _RPYC_SCRIPT = """default rf_gate = True
+default rf_log = {"day": [1, 2], "notes": set()}
 
 label main_menu:
     return
@@ -1904,6 +1905,10 @@ def test_live_explain_reads_rpyc_only_game(sdk, tmp_path: Path) -> None:
         assert {"start", "rf_room"} <= set(labels), index
         assert labels["start"]["file"] == "game/script.rpy", labels["start"]
         assert index["files"]["on_disk"] == 0, index["files"]
+        # Store containers are Ren'Py's revertable types: read as plain data.
+        read = session.client.explain(variables=["rf_gate", "rf_log", "rf_log.day"])
+        assert read["variables"] == {"rf_gate": {"value": True}, "rf_log": {"value": {"day": [1, 2], "notes": []}},
+                                     "rf_log.day": {"value": [1, 2]}}, read
         assert any(item["name"] == "rf_hub" for item in index["screens"]), index["screens"]
 
         # Wait for the start menu to appear, then explain the label.
