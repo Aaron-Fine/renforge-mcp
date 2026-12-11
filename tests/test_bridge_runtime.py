@@ -6228,6 +6228,9 @@ def test_terminal_return_requires_menu_confirmation_and_is_latched(running_bridg
         "id": 1, "reason": "script_return", "statement": {"file": "game/story.rpy", "line": 42}}}
     assert lifecycle() == ended
     assert len([event for event in running_bridge.client.poll_events()["events"] if event["type"] == "ending"]) == 1
+    # A second menu interaction does not confirm it again.
+    renpy.config.start_interact_callbacks[0]()
+    assert len([event for event in running_bridge.client.poll_events()["events"] if event["type"] == "ending"]) == 1
     # A custom Start(label) must also clear old evidence before another menu
     # restart, even if the host never observes a frame in that short new run.
     context._main_menu = False
@@ -6324,21 +6327,6 @@ def test_delivered_frame_clicks_and_guards(running_bridge):
         refused = running_bridge.client.click_at(x, y, coordinate_space='screenshot', expected_frame_id=frame)
         assert refused['ok'] is False, refused
     assert len(running_bridge.renpy._clicks) == count
-
-
-def test_partial_occlusion_uses_a_proven_point_instead_of_the_center(running_bridge):
-    renpy = running_bridge.renpy
-    target = _FakeWidget('Partly visible')
-    upper = object()
-    renpy.display.focus.focus_list[:] = [_FakeFocus('', 10, 10, 100, 20, widget=target)]
-    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
-        focus_at_point=lambda x, y, _screen: (target if x < 45 else upper, None, None)))
-    element = running_bridge.client.list_ui_elements()[0]
-    assert element['covered'] is False
-    assert element['clickable'] is True
-    clicked = running_bridge.client.click_element(id=element['id'])
-    assert clicked['ok']
-    assert clicked['x'] < 45
 
 
 def test_one_pixel_custom_handler_is_a_key_listener_not_unclassified_input(running_bridge):

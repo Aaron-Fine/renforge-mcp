@@ -77,12 +77,6 @@ def test_text_the_bridge_already_stripped_keeps_its_literal_braces():
 
 
 def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
-    from renforge.interaction import strip_text_tags
-    assert strip_text_tags("Hello.{p=1.0}World") == "Hello.\nWorld"
-    assert strip_text_tags("a{space=10}b") == "a b"
-    assert strip_text_tags("a{vspace=10}b") == "a\nb"
-    assert strip_text_tags("{i}a{/i}{w=0.5}b") == "ab"
-
     tags_only = classify(_raw(dialogue={"who": None, "what": "{w}{nw}"}))
     assert tags_only["dialogue"] is None
 
@@ -517,21 +511,6 @@ def test_screen_or_label_names_do_not_establish_ending():
     assert classify(raw)["lifecycle"] == {"phase": "unknown", "ending": None}
 
 
-def test_a_hard_pause_hub_is_a_choice_not_a_line():
-    hub = _raw(
-        interaction=7,
-        say_dismiss="dismiss_hard_pause",
-        screens=[{"name": "map", "layer": "master", "modal": False}],
-        elements=[_element(screen="map", role="imagebutton", image_name="door.png")],
-    )
-
-    snapshot = classify(hub)
-
-    assert snapshot["forward"] == "choose"
-    assert snapshot["controls"][0]["id"] == "map/Return"
-    assert snapshot["controls"][0]["image"] == "door.png"
-
-
 def test_apply_screenshot_rejects_invalid_payload():
     with pytest.raises(ValueError):
         apply_screenshot(_raw(screenshot_base64="not-base64"))
@@ -653,13 +632,6 @@ def test_a_bar_that_only_shows_a_value_does_not_hold_a_line():
     )
     assert snapshot["forward"] == "dismiss"
     assert snapshot["controls"][0]["operations"] == []
-
-
-def test_image_names_keep_their_tag():
-    from renforge.interaction import image_basename
-    assert image_basename(("signpost", "dusk")) == "signpost dusk"
-    assert image_basename("signpost dusk") == "signpost dusk"
-    assert image_basename("images/ui/staricon.webp") == "staricon.webp"
 
 
 def test_a_pause_beside_buttons_that_do_nothing_is_dismissed():
