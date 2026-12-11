@@ -714,7 +714,7 @@ observation still stands when only unrelated parts of the screen changed (the
 same session and interaction, and the same widget with the same action and
 availability). Other refusals: `disabled`, `covered`, `value_required`,
 `text_required`, `unsupported`, `unsupported_input` (a `value` the control
-cannot take), `key_or_control`, and `no_pointer_target` (a control with neither
+cannot take, or any `value` for a control that takes none), `key_or_control`, and `no_pointer_target` (a control with neither
 an action to run nor a point to click). An unknown key is refused with the list
 of accepted keys. Continuing (no `id`) is never refused: it cannot choose
 anything, so it proceeds from the current state and reports

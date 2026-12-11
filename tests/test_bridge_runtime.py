@@ -7690,6 +7690,9 @@ def test_act_sets_adjustments_and_drops_a_named_drag(running_bridge):
     wrong = running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value="loud")
     assert wrong.get("ok") is False and wrong.get("error") == "unsupported_input", wrong
     assert volume.value == 3
+    # A control that takes no input refuses one rather than ignoring it.
+    takes_none = running_bridge.client.act(interaction=6, control_id="puzzle/slot", input_value=1)
+    assert takes_none.get("ok") is False and takes_none.get("error") == "unsupported_input", takes_none
 
 
 def test_act_key_is_physical_and_refused_when_the_interaction_changed(running_bridge):

@@ -534,7 +534,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "observation's keys say which ones a screen binds). "
             "value is the control's input: text for an input field (submitted with Enter), a number for a bar, "
             "{x, y} for a viewport, a control id for a drag's drop target (empty string drops on nothing), or "
-            "true/false to hold/release a key; a control that takes none ignores it. Omit id to continue from "
+            "true/false to hold/release a key; a control that takes none refuses it (unsupported_input). Omit id to continue from "
             "the observed state: narration and pauses are skipped, and a line that only has optional buttons "
             "beside it is clicked past as a reader would. After the input the game progresses with bounded "
             "native skip (preferences restored) until a choice, input, custom screen, ending, a line already "
