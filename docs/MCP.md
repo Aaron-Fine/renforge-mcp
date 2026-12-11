@@ -712,8 +712,9 @@ it is safe to call on a live game and works for games that ship only
   arguments and properties), each match with `file:line` and the enclosing
   `label` or `screen`, to find, say, what gates a message.
 
-`limit` (1-2000, default 200) bounds the index entries, statements, nodes, or
-matches, and `truncated` says when it cut the reply short.
+`limit` (1-2000, default 200) bounds the index entries, statements, nodes,
+matches, or, for `source`, the rows listed for a script statement's branches,
+and `truncated` says when it cut the reply short.
 
 To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain

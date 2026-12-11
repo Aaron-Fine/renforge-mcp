@@ -6903,8 +6903,10 @@ init python:
         return dict(_renforge_explain_statement(wanted), ok=True, control=summary)
 
 
-    def _renforge_h_explain_source(source):
-        """Explain a ``file:line`` reported as ``source`` by observe or input candidates."""
+    def _renforge_h_explain_source(source, limit=200):
+        """Explain a ``file:line`` reported as ``source`` by observe or input candidates.
+
+        ``limit`` bounds the rows listed for a script statement's branches."""
         filename, _sep, line = source.rpartition(":")
         try:
             wanted = _renforge_explain_location_tuple((filename, builtins.int(line)))
@@ -6914,17 +6916,20 @@ init python:
             return {"ok": False, "error": "source must look like file:line"}
         found = _renforge_explain_statement(wanted)
         if found.get("statement") is None:
-            script = _renforge_explain_script_statement(wanted)
+            script = _renforge_explain_script_statement(wanted, limit)
             if script is not None:
                 return dict(script, ok=True, source=source)
         return dict(found, ok=True, source=source)
 
 
-    def _renforge_explain_script_statement(wanted):
-        """The script statements at ``(file, line)``, with their full text."""
+    def _renforge_explain_script_statement(wanted, limit=200):
+        """The script statements at ``(file, line)``, with their full text.
+
+        A menu, ``if`` or ``while`` also lists what each branch does; those
+        rows share ``limit``, and ``truncated`` says when it cut them."""
         script = getattr(getattr(renpy, "game", None), "script", None)
         found = []
-        noted = {"_conditions": [], "_bound": []}
+        state = {"entries": [], "limit": limit, "truncated": False, "file": wanted[0]}
         for node in getattr(script, "all_stmts", None) or ():
             where = _renforge_explain_loc(node)
             if where is None or (where["file"], where["line"]) != wanted:
@@ -6934,17 +6939,16 @@ init python:
                      "text": "\n".join(text for _kind, text in texts)[:4000]}
             if entry["kind"] in ("Menu", "If", "While"):
                 # What each branch does, as explain(label) would list it.
-                state = {"entries": [], "limit": 300, "truncated": False, "file": where["file"]}
+                start = len(state["entries"])
                 _renforge_explain_label_walk([node], 0, state)
-                entry["statements"] = state["entries"]
-                for key, items in _renforge_explain_noted(state).items():
-                    noted[key].extend(items)
+                entry["statements"] = state["entries"][start:]
             found.append(entry)
             if len(found) >= 8:
                 break
         if not found:
             return None
-        return {"statement": None, "script": found, **noted}
+        return {"statement": None, "script": found, "truncated": state["truncated"],
+                **_renforge_explain_noted(state)}
 
 
     def _renforge_explain_node_texts(node):
@@ -7569,7 +7573,7 @@ init python:
         if selectors[0] == "screen":
             return _renforge_explain_screen(payload["screen"], limit)
         if selectors[0] == "source":
-            return _renforge_h_explain_source(payload["source"])
+            return _renforge_h_explain_source(payload["source"], limit)
         if selectors[0] == "search":
             if not payload["search"].strip():
                 return {"ok": False, "error": "search must not be empty"}
