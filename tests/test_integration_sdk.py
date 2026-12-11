@@ -1035,6 +1035,7 @@ def _clipped_menu_project(tmp_path: Path) -> Path:
 define config.layers = ["master", "transient", "screens", "overlay", "branch_layer"]
 define config.choice_layer = "branch_layer"
 default rf_selected = 0
+default rf_picked = None
 screen branch_picker(items):
     viewport id "scroller":
         xpos 100 ypos 80 xsize 600 ysize 100
@@ -1042,7 +1043,7 @@ screen branch_picker(items):
         at Transform(zoom=0.5)
         vbox:
             for item in items:
-                textbutton item.caption action item.action ysize 90
+                textbutton item.caption action [SetVariable("rf_picked", item.caption), item.action] ysize 90
 label main_menu:
     jump start
 label start:
@@ -1257,6 +1258,8 @@ def test_live_custom_layer_scaled_scrolling_menu(sdk, tmp_path: Path) -> None:
         while time.monotonic() < deadline and session.client.get_var("rf_selected") != 3:
             time.sleep(0.1)
         assert session.client.get_var("rf_selected") == 3
+        # The button's other action ran too, as a click on it would run it.
+        assert session.client.get_var("rf_picked") == "Last"
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="autopilot needs a display (set DISPLAY, or run under xvfb)")

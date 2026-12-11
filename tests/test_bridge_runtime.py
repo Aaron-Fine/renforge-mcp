@@ -930,6 +930,50 @@ def test_a_menu_entry_with_no_focus_rectangle_runs_its_action_and_is_never_point
     assert renpy._clicks == []
 
 
+def test_a_menu_button_runs_its_whole_action_list(running_bridge):
+    """``action [SetVariable(...), i.action]``: choosing the entry runs every action, as a click does."""
+    import sys
+
+    renpy = running_bridge.renpy
+    focus_list = renpy.display.focus.focus_list
+    focus_list[1].screen_name = "story_menu"
+    ran = []
+
+    class Record:
+        def __init__(self, name):
+            self.name = name
+
+        def __call__(self):
+            ran.append(self.name)
+
+    item = types.SimpleNamespace(caption="Alpha choice", action=Record("alpha"))
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": [item]})
+    renpy.get_screen = {"story_menu": menu}.get
+    focus_list[1].screen = menu
+    focus_list[1].widget = type("Button", (_FakeWidget,), {})("Alpha choice")
+    focus_list[1].widget.clicked = [Record("picked"), item.action]
+    renpy.display.behavior.run = lambda action: [each() for each in action][-1] if isinstance(action, list) else action()
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True, scene_lists=types.SimpleNamespace(layers={})))
+    renpy.display.interface.ongoing_transition = {}
+    sys.modules["_renforge_runtime"].bridge.observe_generation = 3
+    client = running_bridge.client
+
+    first = client.observe(screenshot=False)
+    # The screen rebuilds its action list on every redraw: an equal new list.
+    focus_list[1].widget.clicked = [Record("picked"), item.action]
+    assert client.observe(screenshot=False)["observation_id"] == first["observation_id"]
+
+    chosen = client.select_choice(text="Alpha choice")
+    assert chosen["ok"] is True and chosen["via"] == "action", chosen
+    assert chosen["text"] == "Alpha choice"
+    element = next(entry for entry in client.list_ui_elements() if entry.get("text") == "Alpha choice")
+    clicked = client.click_element(id=element["control_id"])
+    assert clicked.get("ok") is True and clicked.get("via") == "action", (clicked, element)
+    assert ran == ["picked", "alpha", "picked", "alpha"]
+    assert renpy._clicks == []
+
+
 def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
     """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
     renpy = running_bridge.renpy
