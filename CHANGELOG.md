@@ -15,7 +15,8 @@ versioning.
   the new `authorize=true`, because lint runs that text's init code.
 - Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
   the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
-  `renforge_set_var` is classified mutating.
+  `renforge_set_var` is now classified mutating; this changes only the
+  recorded risk class, and no call is newly denied.
 - Write receipts always use `/`, and a savedir receipt inside the project is
   project-relative, like every other receipt.
 
@@ -141,7 +142,9 @@ versioning.
   lists a `game/tl/` folder with such a name.
 - `renforge_validate`'s schema admits `checks` only as `["lint"]` (or omitted
   or `null`), and its `timeout` text states the accepted 0-600 range instead
-  of promising to clamp values the schema refuses.
+  of promising to clamp values the schema refuses. Clients that validate the
+  schema now reject duplicate and differently-cased `checks` entries that the
+  runtime used to accept.
 - `renforge_run_scenario`'s `files_touched` keeps the save folder a `save` step
   wrote, so a report that fails after a save still names it.
 

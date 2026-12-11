@@ -74,6 +74,7 @@ def test_run_scenario_failure_collects_diagnostics(monkeypatch, tmp_path):
     assert "diagnostics" in result["steps"][0] or "screenshot" in result
     assert result["files_touched"] == [".renforge/captures/scenario-failure-step-0.png"]
 
+
 def test_run_scenario_keeps_a_save_steps_receipt_when_a_later_step_fails(monkeypatch, tmp_path):
     """The save already happened: the report names it beside the failure screenshot."""
     saved = "saves/slot-folder"
