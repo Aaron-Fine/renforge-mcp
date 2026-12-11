@@ -78,3 +78,26 @@ def test_text_tags_are_removed_and_words_kept_apart():
     assert strip_text_tags("{i}a{/i}{w=0.5}b") == "ab"
     assert strip_text_tags("Use {{b}} here") == "Use {b} here"
     assert strip_text_tags(None) == ""
+
+
+def test_a_repeat_never_takes_an_id_a_named_control_holds():
+    controls = assign_control_ids([
+        {"screen": "hud", "role": "button", "action": "GameAction"},
+        {"screen": "hud", "role": "button", "action": "GameAction"},
+        {"screen": "hud", "role": "button", "widget_id": "GameAction#2"},
+        {"screen": "hud", "role": "button", "action": "GameAction"},
+    ])
+    ids = [control["id"] for control in controls]
+    assert ids == ["hud/GameAction", "hud/GameAction#2", "hud/GameAction#2#2", "hud/GameAction#3"]
+    assert len(set(ids)) == len(ids)
+
+
+def test_a_named_control_keeps_its_id_and_a_later_repeat_skips_it():
+    controls = assign_control_ids([
+        {"screen": "hud", "role": "button", "widget_id": "GameAction#2"},
+        {"screen": "hud", "role": "button", "action": "GameAction"},
+        {"screen": "hud", "role": "button", "action": "GameAction"},
+    ])
+    assert [control["id"] for control in controls] == [
+        "hud/GameAction#2", "hud/GameAction", "hud/GameAction#3"]
+
