@@ -526,6 +526,9 @@ versioning.
 
 ### Fixed
 
+- The bridge's store guard also renames an aliased top-level import
+  (`import hmac as _hmac`), so a game's own `_hmac` cannot replace the
+  module the bridge authenticates with.
 - The bridge lets End Replay leave its context, and answers requests ended
   by Ren'Py 8.5's restart, rollback and load signals (raised from
   `renpy.execution` and `renpy.rollback` as `BaseException`): a Back button
