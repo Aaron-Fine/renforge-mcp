@@ -101,3 +101,8 @@ def test_a_named_control_keeps_its_id_and_a_later_repeat_skips_it():
     assert [control["id"] for control in controls] == [
         "hud/GameAction#2", "hud/GameAction", "hud/GameAction#3"]
 
+
+def test_private_use_characters_in_text_are_kept():
+    assert strip_text_tags(" and ") == " and "
+    assert strip_text_tags("{b}x{/b}") == "x"
+    assert strip_text_tags("{{b}} and }}") == "{b} and }"
