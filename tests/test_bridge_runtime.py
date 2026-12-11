@@ -2291,6 +2291,30 @@ def test_list_ui_elements_uses_owning_screen_for_named_textbutton_widget_id(runn
     assert element["id"] == "rf_tools"
 
 
+def test_a_published_id_wins_over_another_control_named_the_same(running_bridge):
+    """Two screens name a widget ``ok``: ``id="ok"`` is the first, ``ok#2`` the second."""
+    renpy = running_bridge.renpy
+    focuses = []
+    for screen_name, y in (("first", 10), ("second", 60)):
+        named = _FakeWidget("OK")
+        button = _FakeWidget("OK")
+        button.child = named
+        focus = _FakeFocus("OK", 10, y, 100, 30, widget=button)
+        focus.screen = types.SimpleNamespace(screen_name=(screen_name, None), widgets={"ok": named})
+        focuses.append(focus)
+    renpy.display.focus.focus_list[:] = focuses
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+
+    elements = running_bridge.client.list_ui_elements()
+    assert [(element["id"], element["widget_id"]) for element in elements] == [("ok", "ok"), ("ok#2", "ok")]
+    for wanted, screen in (("ok", "first"), ("ok#2", "second")):
+        _focus, element, error = resolve({"id": wanted}, "click_element")
+        assert error is None and element["screen"] == screen
+    # A canonical control id still resolves when no published id matches.
+    _focus, element, error = resolve({"id": "second/ok"}, "click_element")
+    assert error is None and element["id"] == "ok#2"
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
