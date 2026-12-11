@@ -993,6 +993,23 @@ def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(run
     assert renpy._clicks == []
 
 
+def test_select_choice_runs_an_action_only_for_a_control_with_a_click_operation(running_bridge, monkeypatch):
+    """A semantic record without ``click`` (an input, say) is not run as an action, as click_element decides."""
+    ran = []
+    record = {"id": "story/name", "control_id": "story/name", "text": "Name", "role": "input",
+              "enabled": True, "semantic": True, "operations": ["text"], "bounds": None,
+              "click_point": None}
+    focus = types.SimpleNamespace(widget=None, screen=None, menu_action=lambda: ran.append(1))
+    pairs = [(focus, record)]
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
+    running_bridge.renpy.display.behavior.run = lambda action: action()
+
+    assert running_bridge.client.select_choice(text="Name") == {"ok": False, "error": "no pointer target"}
+    assert ran == []
+
+
 def test_select_choice_by_text_clicks_focus_center(running_bridge):
     reply = running_bridge.client.select_choice(text="Beta")
     assert reply["ok"] is True
