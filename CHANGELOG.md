@@ -18,11 +18,11 @@ versioning.
   then releases the project lock. A session folder it still cannot remove is
   logged as a warning; the next launch reports a bridge file that is still
   there.
-- `renforge_stop` and the dashboard Stop button report the error that
-  stopping the session raised, instead of an `UnboundLocalError` from the
-  cleanup code.
+- `renforge_stop` reports the error that stopping the session raised,
+  instead of an `UnboundLocalError` from the cleanup code.
 - `renforge_stop` returns `ok: false` with `BRIDGE_TEARDOWN_INCOMPLETE` and
-  the `failed` items when the game or its bridge files are still there,
+  the `failed` items when part of the teardown did not finish (the game, its
+  bridge files, its session folder or the Live Editor is still there),
   instead of `ok: true`. The session stays registered, so stop can be
   retried. The dashboard says the game did not stop completely (new error
   code `live_stop_incomplete`) instead of showing it as stopped.

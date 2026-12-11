@@ -1217,5 +1217,5 @@ def test_stop_game_reports_an_incomplete_teardown_as_not_ok(tmp_path: Path) -> N
     assert result["ok"] is False
     assert result["code"] == "BRIDGE_TEARDOWN_INCOMPLETE"
     assert result["failed"] == ["process_alive"]
-    assert "process_alive" in result["error"]
+    assert result["error"] == "Stopping did not finish: process_alive."
     assert retried["ok"] is True
