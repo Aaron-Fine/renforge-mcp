@@ -7252,7 +7252,9 @@ init python:
             fields = _renforge_explain_fields(value)
             if fields is None:
                 fields = {}
-            member = builtins.dict.get(fields, "_name_")
+            # Scanned for the exact string key: a lookup would compare a
+            # game-defined key that shares the hash of "_name_".
+            _found, member = _renforge_explain_entry(fields, "_name_")
             return "%s.%s" % (_renforge_explain_type_name(value),
                               member if type(member) is builtins.str else "?")
         if _renforge_explain_is_one_of(cls, _RENFORGE_PLAIN_SCALARS) or issubclass(
@@ -7291,9 +7293,15 @@ init python:
                         text = _renforge_explain_key(key, state, path)
                         name, count = text, 1
                         while name in view:
+                            # Keys cut to the same text are told apart by a
+                            # suffix that still fits the text cap.
                             count += 1
-                            name = "%s (%d)" % (text, count)
-                        view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, text))
+                            suffix = " (%d)" % count
+                            base = text
+                            if len(text) + len(suffix) > _RENFORGE_VALUE_TEXT:
+                                base = text[:_RENFORGE_VALUE_TEXT - 3 - len(suffix)] + "..."
+                            name = base + suffix
+                        view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, name))
                 else:
                     view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
                             for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_VALUE_FIELDS))]
