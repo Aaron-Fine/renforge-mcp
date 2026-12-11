@@ -595,3 +595,26 @@ def test_explain_source_is_bounded_by_limit_and_says_when_it_cut(running_bridge)
 
     assert len(cut["script"][0]["statements"]) == 2 and cut["truncated"] is True
     assert len(whole["script"][0]["statements"]) == 5 and whole["truncated"] is False
+
+
+def test_explain_control_with_no_widget_uses_its_recorded_source(running_bridge):
+    """A clipped menu entry has a synthetic focus with no widget, but discovery recorded its button's source."""
+    _control_fixture(running_bridge, widget=None,
+                     screens={("rf_hub", None): _screen(("game/screens.rpy", 4), ast=_rf_hub_ast())})
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["statement"]["line"] == 9
+    assert reply["conditions"] == ["if rf_stage >= 3", "for i in range(10)"]
+
+
+def test_explain_control_with_no_widget_and_no_source_has_no_statement(running_bridge):
+    _control_fixture(running_bridge, widget=None, screens={})
+    running_bridge.globs["_renforge_resolve_ui_element"] = (
+        lambda payload, action: (types.SimpleNamespace(widget=None), {"id": "door", "source": None}, None)
+    )
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["statement"] is None
+    assert reply["reason"] == "built in Python; no screen-language location"

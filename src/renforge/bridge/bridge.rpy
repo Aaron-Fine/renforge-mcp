@@ -6892,7 +6892,12 @@ init python:
         summary = {key: value for key, value in element.items() if not key.startswith("_")}
         if element.get("control_id"):
             summary["id"] = element["control_id"]
-        wanted = _renforge_source_tuple(widget) if widget is not None else None
+        if widget is not None:
+            wanted = _renforge_source_tuple(widget)
+        else:
+            # A synthetic focus (a menu entry clipped out of view) has no
+            # widget; discovery recorded its button's source on the record.
+            wanted = _renforge_explain_parse_source(element.get("source"))
         if wanted is None:
             return {
                 "ok": True,
@@ -6903,16 +6908,24 @@ init python:
         return dict(_renforge_explain_statement(wanted), ok=True, control=summary)
 
 
-    def _renforge_h_explain_source(source, limit=200):
-        """Explain a ``file:line`` reported as ``source`` by observe or input candidates.
-
-        ``limit`` bounds the rows listed for a script statement's branches."""
+    def _renforge_explain_parse_source(source):
+        """``(file, line)`` from a ``file:line`` string, or None when it is not one."""
+        if not isinstance(source, builtins.str):
+            return None
         filename, _sep, line = source.rpartition(":")
         try:
             wanted = _renforge_explain_location_tuple((filename, builtins.int(line)))
         except ValueError:
-            wanted = None
-        if not filename or wanted is None:
+            return None
+        return wanted if filename else None
+
+
+    def _renforge_h_explain_source(source, limit=200):
+        """Explain a ``file:line`` reported as ``source`` by observe or input candidates.
+
+        ``limit`` bounds the rows listed for a script statement's branches."""
+        wanted = _renforge_explain_parse_source(source)
+        if wanted is None:
             return {"ok": False, "error": "source must look like file:line"}
         found = _renforge_explain_statement(wanted)
         if found.get("statement") is None:
