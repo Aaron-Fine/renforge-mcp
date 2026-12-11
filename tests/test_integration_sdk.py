@@ -1144,7 +1144,10 @@ def _observe_until(project: Path, predicate, *, timeout: float = 15.0) -> dict:
     deadline = time.monotonic() + timeout
     snapshot: dict = {}
     while time.monotonic() < deadline:
-        snapshot = live.observe(str(project), screenshot=False)
+        # The deadline bounds the bridge request too; a reply after it is not used.
+        snapshot = live.observe(str(project), screenshot=False, deadline=deadline)
+        if time.monotonic() >= deadline:
+            break
         if snapshot.get("stable") is True and predicate(snapshot):
             return snapshot
         if snapshot.get("stable") is True and snapshot.get("forward") == "dismiss":
