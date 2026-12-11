@@ -512,6 +512,15 @@ def _statement(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     return {"file": file_name, "line": line}
 
 
+def _on_screen(control: Mapping[str, Any], layers: Mapping[Any, str | None],
+               screens: list[dict[str, Any]]) -> bool:
+    """Whether ``control`` belongs to one of ``screens``: same name, and same layer when both are known."""
+    name = control.get("screen")
+    layer = layers.get(control.get("id"))
+    return any(screen["name"] == name and (layer is None or screen["layer"] is None or screen["layer"] == layer)
+               for screen in screens)
+
+
 def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
     """Turn the bridge's observe records into the snapshot ``renforge_observe`` returns."""
     overlay_screens = {
@@ -523,8 +532,11 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
     elements = [item for item in (raw.get("elements") or []) if isinstance(item, Mapping)]
     controls = []
     chrome = []
+    # The layer each control was drawn on: a screen is one name on one layer.
+    layers: dict[Any, str | None] = {}
     for item in assign_control_ids(elements):
         control = _public_control(item)
+        layers[control.get("id")] = item.get("layer") if isinstance(item.get("layer"), str) else None
         # Screen-name chrome, or controls whose actions are only Ren'Py interface
         # actions (menus, skip, rollback, saves), never story decisions.
         if _is_chrome(control.get("screen")) or item.get("chrome") is True:
@@ -540,9 +552,9 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         # interaction's own screen are its choices: a splash disclaimer whose
         # buttons are MainMenu() and Quit(). A HUD kept
         # up, the quick menu, and Ren'Py's game menu keep them as chrome.
-        own = {screen["name"] for screen in screens if not screen["kept_up"]}
+        own = [screen for screen in screens if not screen["kept_up"]]
         promoted = [control for control in chrome
-                    if control.get("screen") in own and not _is_chrome(control.get("screen"))
+                    if _on_screen(control, layers, own) and not _is_chrome(control.get("screen"))
                     and control.get("screen") not in _GAME_MENU_SCREENS]
         if any(_is_decision(control) for control in promoted):
             controls.extend(promoted)
@@ -558,8 +570,8 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         # own) still stop it. A pause with no line is clicked past the same
         # way the first time (a title card during a cutscene); one already
         # passed is a hub the game keeps coming back to, so it is a choice.
-        kept_up = {screen["name"] for screen in screens if screen["kept_up"]}
-        decisions = [control for control in decisions if control.get("screen") not in kept_up]
+        kept_up = [screen for screen in screens if screen["kept_up"]]
+        decisions = [control for control in decisions if not _on_screen(control, layers, kept_up)]
     omitted = raw.get("omitted") if isinstance(raw.get("omitted"), Mapping) else {}
     if modal or decisions:
         forward = "choose"
