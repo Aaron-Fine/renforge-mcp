@@ -7618,6 +7618,8 @@ def test_act_sets_adjustments_and_drops_a_named_drag(running_bridge):
     ribbon.clicked = clicked
     ribbon.dragged = dragged
     slot.dropped = dropped
+    # Ren'Py looks for a drop target among the source's drag group only.
+    ribbon.drag_group = slot.drag_group = types.SimpleNamespace(children=[ribbon, slot])
     screen = ScreenDisplayable({"page": page}, [page, ribbon, slot])
     _arm_stable_interaction(running_bridge, generation=6)
     renpy.game.context = lambda: types.SimpleNamespace(
@@ -7861,6 +7863,7 @@ def test_drag_target_eligibility_and_target_only_callback(running_bridge):
     source = types.SimpleNamespace(draggable=True, dragged=None, clicked=None)
     target = types.SimpleNamespace(dropped=lambda drop, joined: calls.append((drop, joined)))
     target.drop_allowable = lambda drop, joined: drop is target and joined == [source]
+    source.drag_group = types.SimpleNamespace(children=[source, target])
     running_bridge.renpy.display.behavior.run = lambda action, *args: action(*args)
     focuses = [types.SimpleNamespace(widget=source), types.SimpleNamespace(widget=target)]
     controls = [{"id": "source", "role": "drag", "draggable": True},
@@ -7878,6 +7881,96 @@ def test_drag_joined_names_resolve_to_widgets(running_bridge):
     source = types.SimpleNamespace(drag_joined=lambda drag: [("partner", 0, 0)],
                                    get_drag_from_name=lambda name: partner)
     assert running_bridge.globs["_renforge_drag_joined"](source) == [partner]
+
+
+def _drop_scene(running_bridge):
+    """A source drag and a droppable target in one drag group, with the drop adapter's inputs."""
+    calls = []
+    source = types.SimpleNamespace(draggable=True, clicked=None,
+                                   dragged=lambda joined, drop: calls.append(("dragged", "source")))
+    target = types.SimpleNamespace(dropped=lambda drop, joined: calls.append(("dropped", "target")))
+    source.drag_group = types.SimpleNamespace(children=[source, target])
+    running_bridge.renpy.display.behavior.run = lambda action, *args: action(*args)
+    focuses = [types.SimpleNamespace(widget=source), types.SimpleNamespace(widget=target)]
+    controls = [{"id": "source", "role": "drag", "draggable": True},
+                {"id": "target", "role": "drag", "droppable": True}]
+    return source, target, calls, focuses[0], list(zip(focuses, controls))
+
+
+def test_drop_refuses_a_target_outside_the_source_drag_group(running_bridge):
+    """Ren'Py searches only the source's drag group for a drop; another group's drag is out of reach."""
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    source.drag_group = types.SimpleNamespace(children=[source])
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+    # A source with no drag group has nowhere to drop.
+    source.drag_group = None
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+    # Dropping on nothing needs no group.
+    released = adapter({"drop": ""}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert released["ok"] and calls == [("dragged", "source")]
+
+
+def test_drop_refuses_a_target_that_moves_with_the_source(running_bridge):
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    source.drag_joined = lambda drag: [(source, 0, 0), (target, 40, 0)]
+    source.get_drag_from_name = lambda name: name
+    refused = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+
+
+def test_drop_runs_the_first_joined_drags_callback(running_bridge):
+    """A handle joined behind another drag runs that drag's ``dragged``, as Ren'Py does."""
+    adapter = running_bridge.globs["_renforge_act_drop"]
+    source, target, calls, focus, pairs = _drop_scene(running_bridge)
+    lead = types.SimpleNamespace(dragged=lambda joined, drop: calls.append(("dragged", "lead")) or None)
+    source.drag_group.children.append(lead)
+    source.drag_joined = lambda drag: [(lead, 0, 0), (source, 0, 40)]
+    source.get_drag_from_name = lambda name: name
+    accepted = adapter({"drop": "target"}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert accepted["ok"] and calls == [("dragged", "lead"), ("dropped", "target")]
+    # A lead without a callback refuses rather than running the handle's.
+    calls.clear()
+    lead.dragged = None
+    target.dropped = None
+    refused = adapter({"drop": ""}, focus, {"ok": True, "id": "source", "interaction": 1}, pairs)
+    assert refused["error"] == "unsupported" and calls == []
+
+
+@pytest.mark.parametrize("draggable", [False, True])
+def test_a_drag_click_passes_the_drag_to_its_callback(running_bridge, monkeypatch, draggable):
+    """``clicked(drag)`` gets the Drag on both the click-only and the draggable path."""
+    renpy = running_bridge.renpy
+    clicks = []
+
+    class Drag:
+        drag_name, droppable = "token", False
+        dragged, dropped = None, None
+
+        def clicked(self, drag):
+            clicks.append(drag)
+
+    token = Drag()
+    token.draggable = draggable
+    record = {"id": "board/token", "control_id": "board/token", "screen": "board", "text": None,
+              "role": "drag", "enabled": True, "clickable": True, "covered": False,
+              "operations": ["drop", "click"] if draggable else ["click"],
+              "bounds": None, "click_point": None}
+    pairs = [(types.SimpleNamespace(widget=token), record)]
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id,
+           "observation_id": "o1", "screens": [{"name": "board", "layer": "screens", "modal": False}],
+           "elements": [dict(record, widget_id="token")], "say_dismiss": None}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
+    renpy.display.behavior.run = lambda action, *args: action(*args)
+
+    reply = running_bridge.client.act(interaction=1, control_id="board/token", observation_id="o1")
+
+    assert reply.get("ok") is True and reply["operation"] == "click", reply
+    assert clicks == [token]
 
 
 @pytest.mark.parametrize("phase,stop", [("ended", "end"), ("main_menu", "main_menu")])

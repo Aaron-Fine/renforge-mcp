@@ -705,9 +705,12 @@ It takes the `observation_id` the action was chosen from and one of:
   own interface button, which can save, load, open a menu, or quit), with an
   optional `value`: text for an input field (submitted with Enter), a number
   for a bar, `{"x", "y"}` for a viewport, or a control id for a drag's drop
-  target (an empty string drops on nothing). A drop checks the target's
-  eligibility and runs the drag's callbacks; it does not move a pointer along
-  a trajectory. A viewport update that ends the
+  target (an empty string drops on nothing). A drop checks the target as
+  Ren'Py would (a droppable in the source's drag group, not one that moves
+  with it, that accepts the drop) and runs the callbacks Ren'Py runs (the
+  first joined drag's `dragged`, then the target's `dropped`); it does not
+  move a pointer along a trajectory. A drag's `clicked` callback gets the
+  drag. A viewport update that ends the
   interaction after its first axis reports `interrupted` and `skipped_axes`;
 - `key/<name>` for a physical key (a-z, arrows, escape, return, space, tab),
   with `value` true to hold or false to release (omit it for a tap);

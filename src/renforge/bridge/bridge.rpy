@@ -7058,27 +7058,72 @@ init python:
         return built
 
 
+    def _renforge_click_drag(focus):
+        """Run a Drag's ``clicked`` callback as Ren'Py's ``Drag.event`` does.
+
+        The callback gets the Drag; one that takes no argument (a
+        ``TypeError``) is run again without it, as the engine retries.
+        Returns True when a callback ran; a returned value ends the
+        interaction. The callback runs with the focus's screen pushed.
+        """
+        widget = getattr(focus, "widget", None)
+        clicked = getattr(widget, "clicked", None)
+        if clicked is None:
+            return False
+
+        def _run():
+            try:
+                called, rv = _renforge_call_action(clicked, (widget,))
+            except TypeError:
+                called, rv = _renforge_call_action(clicked, ())
+            if not called:
+                return False
+            _renforge_end_action_result(rv)
+            return True
+
+        return _renforge_with_focus_screen(focus, _run)
+
+
+    def _renforge_drop_reachable(widget, target, joined):
+        """Whether Ren'Py could drop ``widget``'s drag on ``target``.
+
+        The engine looks for a drop only among the children of the source's
+        own drag group, and never among the drags that move with it.
+        """
+        group = getattr(widget, "drag_group", None)
+        members = getattr(group, "children", None) if group is not None else None
+        if not _renforge_observe_is_sequence(members):
+            return False
+        if not any(member is target for member in members):
+            return False
+        return not any(member is target for member in joined)
+
+
     def _renforge_act_drop(payload, focus, result, pairs):
         """Drop a drag on the drag ``drop`` names (``""`` releases it on nothing).
 
-        Runs the source's ``dragged`` callback, then the target's
-        ``dropped`` when ``dragged`` returned nothing. With no ``drop`` key a
-        drag that has a ``clicked`` action is clicked instead. ``result`` is
-        act's success reply; it gains ``drop`` (or operation ``click``) and
-        is returned. Refusals: ``missing`` (no such target), ``unsupported``
-        (target not droppable or refusing, or no callback to run)."""
+        Runs the ``dragged`` callback of the first drag that moves with the
+        source (the source itself when it moves alone), then the target's
+        ``dropped`` when ``dragged`` returned nothing, as Ren'Py does. With
+        no ``drop`` key a drag that has a ``clicked`` callback is clicked
+        instead. ``result`` is act's success reply; it gains ``drop`` (or
+        operation ``click``) and is returned. Refusals: ``missing`` (no such
+        target), ``unsupported`` (a target that is not droppable, outside the
+        source's drag group, moving with it, or refusing, or no callback to
+        run)."""
         widget = getattr(focus, "widget", None)
         wanted, interaction = result["id"], result["interaction"]
         if "drop" not in payload:
             clicked = getattr(widget, "clicked", None)
             if clicked is not None:
-                if not _renforge_invoke_focus_action(focus):
+                if not _renforge_click_drag(focus):
                     return _renforge_act_refusal("unsupported", interaction, wanted)
                 result["operation"] = "click"
                 return result
             payload = dict(payload)
             payload["drop"] = ""
         drop_name = payload.get("drop")
+        joined = _renforge_drag_joined(widget)
         target = None
         if isinstance(drop_name, builtins.str) and drop_name:
             match = next(((other_focus, other) for other_focus, other in pairs if other.get("id") == drop_name), None)
@@ -7088,17 +7133,20 @@ init python:
             target = getattr(other_focus, "widget", None)
             if other.get("role") != "drag" or not other.get("droppable") or not other.get("enabled", True) or other.get("covered"):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
+            if not _renforge_drop_reachable(widget, target, joined):
+                return _renforge_act_refusal("unsupported", interaction, drop_name)
             drop_allowable = getattr(target, "drop_allowable", None)
-            if callable(drop_allowable) and not drop_allowable(target, _renforge_drag_joined(widget)):
+            if callable(drop_allowable) and not drop_allowable(target, joined):
                 return _renforge_act_refusal("unsupported", interaction, drop_name)
             result["drop"] = drop_name
         else:
             result["drop"] = None
-        dragged = getattr(widget, "dragged", None)
+        # Ren'Py runs the first joined drag's callback, not the handle's.
+        lead = joined[0] if joined else widget
+        dragged = getattr(lead, "dragged", None)
         dropped = getattr(target, "dropped", None) if target is not None else None
         if dragged is None and dropped is None:
             return _renforge_act_refusal("unsupported", interaction, wanted)
-        joined = _renforge_drag_joined(widget)
         rv = None
         if dragged is not None:
             called, rv = _renforge_call_action(dragged, (joined, target))
@@ -7311,8 +7359,11 @@ init python:
                 "screen": control.get("screen"),
                 "action": control.get("action"),
             }
+            # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
+            is_drag = _renforge_observe_normalize_role(control.get("role")) == "drag"
+            invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
             try:
-                if _renforge_invoke_focus_action(focus):
+                if invoke(focus):
                     result["via"] = "action"
                     return result
             except Exception as exc:
