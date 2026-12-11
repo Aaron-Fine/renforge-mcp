@@ -139,6 +139,9 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- `renforge_validate`'s schema admits `checks` only as `["lint"]` (or omitted
+  or `null`), and its `timeout` text states the accepted 0-600 range instead
+  of promising to clamp values the schema refuses.
 - `renforge_run_scenario`'s `files_touched` keeps the save folder a `save` step
   wrote, so a report that fails after a save still names it.
 
