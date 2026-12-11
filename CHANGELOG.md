@@ -64,10 +64,12 @@ versioning.
   distinct.
 - `renforge_select_choice` and `renforge_click_element` run a menu entry's or
   key binding's action (`via: "action"`) instead of moving the pointer, so
-  clipped entries can be chosen; on an unsettled screen they refuse with
-  `unstable` and the current `observation`. A control with neither an action
-  to run nor a point to click is refused with `UI element has no pointer
-  target`, and `renforge_hover_element` refuses one with no bounds either.
+  clipped entries can be chosen; before running an action on an unsettled
+  screen they refuse with `unstable` and the current `observation`. A pointer
+  click is not held back on an unsettled screen, except by
+  `renforge_select_choice` when the caller passes `interaction`, `session_id`
+  or `observation_id`. A control with neither an action to run nor a point to
+  click is refused with `UI element has no pointer target`, and `renforge_hover_element` refuses one with no bounds either.
 - `renforge_click_element` clicks a control's proven `click_point` when it
   has one.
 - `renforge_select_choice` reports refusals as `ok: false` with an `error`

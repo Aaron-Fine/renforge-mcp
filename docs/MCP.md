@@ -527,13 +527,15 @@ current menu action whose button viewport clipping hides is still listed by
 `renforge_click_element` run such a semantic control's action rather than
 moving the pointer (`via="action"`), once the screen is settled; on an
 unsettled screen they refuse with `unstable` and the current `observation`.
-A matched menu button runs its whole action list, as a click on it would.
+A pointer click is not held back on an unsettled screen, except by
+`renforge_select_choice` when the caller passes `interaction`, `session_id` or
+`observation_id`. A matched menu button runs its whole action list, as a click on it would.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}`; observe to see the new interaction.
 Other controls are clicked through the pointer (`via="pointer"` for
-`select_choice`), at their proven `click_point` when they have one. A control with neither an action to run nor a point to click
-is refused with `UI element has no pointer target` (`no pointer target` from
+`select_choice`), at their proven `click_point` when they have one. A control
+with neither an action to run nor a point to click is refused with `UI element has no pointer target` (`no pointer target` from
 `select_choice`), and `renforge_hover_element` refuses a control with neither a
 focus rectangle nor bounds the same way.
 
