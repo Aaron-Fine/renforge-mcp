@@ -6181,22 +6181,32 @@ def test_dialogue_prefers_rendered_text_over_source_interpolation(running_bridge
     assert dialogue == {"who": None, "what": "Hello Jun."}
 
 
-@pytest.mark.parametrize("nested,stack,menu,replay", [
-    (1, [], False, False), (0, ["caller"], False, False),
-    (0, [], True, False), (0, [], False, True),
+@pytest.mark.parametrize("nested,stack,menu,replay,init,failed", [
+    (1, [], False, False, False, False), (0, ["caller"], False, False, False, False),
+    (0, [], True, False, False, False), (0, [], False, True, False, False),
+    # A return during init, and a return whose expression raised.
+    (0, [], False, False, True, False), (0, [], False, False, False, True),
 ])
-def test_nonterminal_returns_do_not_detect_endings(running_bridge, monkeypatch, nested, stack, menu, replay):
+def test_nonterminal_returns_do_not_detect_endings(running_bridge, monkeypatch, nested, stack, menu, replay,
+                                                   init, failed):
     renpy = running_bridge.renpy
     monkeypatch.setattr(renpy, "context", lambda: types.SimpleNamespace(_menu=menu, _main_menu=False), raising=False)
     monkeypatch.setattr(renpy, "context_nesting_level", lambda: nested, raising=False)
     monkeypatch.setattr(renpy, "get_return_stack", lambda: stack, raising=False)
+    monkeypatch.setattr(renpy, "get_filename_line", lambda: ("game/story.rpy", 42), raising=False)
+    monkeypatch.setattr(renpy, "is_init_phase", lambda: init, raising=False)
     renpy.store.main_menu = False
     renpy.store._in_replay = replay
     for callback in renpy.config.statement_callbacks:
         callback("return")
+    if failed:
+        renpy.config.exception_handler("error", "bad return expression", None)
     renpy.store.main_menu = True
     monkeypatch.setattr(renpy, "context", lambda: types.SimpleNamespace(_main_menu=True))
+    # The main menu's first interaction is where an ending would be confirmed.
+    renpy.config.start_interact_callbacks[0]()
     assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
+    assert not [event for event in running_bridge.client.poll_events()["events"] if event["type"] == "ending"]
 
 
 def test_terminal_return_requires_menu_confirmation_and_is_latched(running_bridge, monkeypatch):
@@ -6270,33 +6280,6 @@ def test_script_control_flow_in_the_interaction_callback_passes_through(running_
     monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", jump)
     with pytest.raises(JumpException):
         renpy.config.start_interact_callbacks[0]()
-
-
-def test_return_expression_exception_does_not_confirm_ending(running_bridge, monkeypatch):
-    renpy = running_bridge.renpy
-    context = types.SimpleNamespace(_main_menu=False, _menu=False)
-    monkeypatch.setattr(renpy, "context", lambda: context, raising=False)
-    monkeypatch.setattr(renpy, "context_nesting_level", lambda: 0, raising=False)
-    monkeypatch.setattr(renpy, "get_return_stack", lambda: [], raising=False)
-    monkeypatch.setattr(renpy, "get_filename_line", lambda: ("game/story.rpy", 42), raising=False)
-    for callback in renpy.config.statement_callbacks:
-        callback("return")
-    renpy.config.exception_handler("error", "bad return expression", None)
-    context._main_menu = True
-    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
-
-
-def test_init_return_does_not_confirm_ending(running_bridge, monkeypatch):
-    renpy = running_bridge.renpy
-    context = types.SimpleNamespace(_main_menu=False, _menu=False)
-    monkeypatch.setattr(renpy, "context", lambda: context, raising=False)
-    monkeypatch.setattr(renpy, "context_nesting_level", lambda: 0, raising=False)
-    monkeypatch.setattr(renpy, "get_return_stack", lambda: [], raising=False)
-    monkeypatch.setattr(renpy, "is_init_phase", lambda: True, raising=False)
-    for callback in renpy.config.statement_callbacks:
-        callback("return")
-    context._main_menu = True
-    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "main_menu", "ending": None}
 
 
 def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge):
