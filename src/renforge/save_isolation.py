@@ -1450,6 +1450,17 @@ import renpy
 
 _savedir = os.environ["RENFORGE_SAVEDIR"]
 renpy.config.savedir = _savedir
+_renforge_persistent_init = renpy.persistent.init
+
+
+def _renforge_private_persistent_init(*args, **kwargs):
+    # A game's python early block can set config.savedir after this adapter
+    # ran; persistent data is read from it before save locations are set up.
+    renpy.config.savedir = _savedir
+    return _renforge_persistent_init(*args, **kwargs)
+
+
+renpy.persistent.init = _renforge_private_persistent_init
 
 
 def _renforge_one_save_location():
@@ -1483,10 +1494,13 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
     Ren'Py writes the game's persistent data (and save tokens) whenever it
     starts, even for ``lint``. Without this, a lint run rewrites the player's
     ``~/.renpy/<game>/persistent`` and ``game/saves/persistent``. The command
-    gets a disposable HOME and one disposable save location instead. Callers
-    that need their own ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
+    gets a disposable HOME, one disposable save location (reapplied before
+    persistent data loads, whatever the game's ``python early`` sets) and a
+    disposable ``RENPY_PATH_TO_SAVES`` and ``RENPY_MULTIPERSISTENT``, all
+    removed when the block exits. Callers that need their own
+    ``RENPY_SEARCHPATH`` entry prepend it with ``::``.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-tool-") as root:
+    with tempfile.TemporaryDirectory(prefix="renforge-tool-", ignore_cleanup_errors=True) as root:
         base = Path(root)
         adapter_dir = base / "adapter"
         adapter_dir.mkdir()
@@ -1497,6 +1511,14 @@ def renpy_tool_environment() -> Iterator[dict[str, str]]:
         saves.mkdir()
         env = _home_environ(home, host_env=None)
         env["RENFORGE_SAVEDIR"] = str(saves)
+        # Ren'Py roots its save folder and its save tokens here when set, so an
+        # inherited host value would send token writes to the player's location.
+        env["RENPY_PATH_TO_SAVES"] = str(saves)
+        # MultiPersistent prefers this over HOME, so an inherited host value
+        # would reach the player's shared data.
+        multipersistent = base / "multipersistent"
+        multipersistent.mkdir()
+        env["RENPY_MULTIPERSISTENT"] = str(multipersistent)
         existing = os.environ.get("RENPY_SEARCHPATH", "")
         env["RENPY_SEARCHPATH"] = f"{adapter_dir}::{existing}" if existing else str(adapter_dir)
         yield env

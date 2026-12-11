@@ -108,7 +108,7 @@ def run_native_dump(sdk: RenpySdk, project: RenpyProject, *, timeout: int = 180)
     The dump subprocess receives an isolated ``.rpe`` adapter on
     ``RENPY_SEARCHPATH``. SDK files under ``sdk.root`` are never modified.
     """
-    with tempfile.TemporaryDirectory(prefix="renforge-dump-") as work_home:
+    with tempfile.TemporaryDirectory(prefix="renforge-dump-", ignore_cleanup_errors=True) as work_home:
         # The adapter folder goes on RENPY_SEARCHPATH; the output folder must
         # not, so the two are siblings. Leaving the block removes both, along
         # with the <out>.new partial Ren'Py leaves when it is cut off.

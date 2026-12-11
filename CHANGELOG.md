@@ -526,6 +526,10 @@ versioning.
 
 ### Fixed
 
+- One-shot Ren'Py commands (lint, shadow lint, dumps, translation) also get a
+  disposable `RENPY_PATH_TO_SAVES` and `RENPY_MULTIPERSISTENT`, and their
+  save adapter sets the disposable savedir again just before persistent data
+  loads, so a game's `python early` cannot point them at the player's saves.
 - `renforge_validate`: the linked-folder scan budget is charged for every
   interval (link resolution, the last entry), and a scan that starts with
   nothing left is uninspectable before it lists anything.

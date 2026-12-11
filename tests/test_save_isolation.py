@@ -2255,3 +2255,55 @@ def test_the_host_slot_rule_refuses_a_colon_and_keeps_ordinary_names(slot: str, 
     from renforge.save_isolation import slot_name_error
 
     assert (slot_name_error(slot) is None) is valid
+
+
+def test_renpy_tool_environment_overrides_an_inherited_multipersistent(monkeypatch, tmp_path: Path) -> None:
+    """RENPY_MULTIPERSISTENT beats HOME for MultiPersistent; a host value would let lint write the player's."""
+    host = tmp_path / "host-multipersistent"
+    monkeypatch.setenv("RENPY_MULTIPERSISTENT", str(host))
+    with renpy_tool_environment() as env:
+        mp = Path(env["RENPY_MULTIPERSISTENT"])
+        assert mp != host
+        assert mp.is_dir()
+        assert mp.parent == Path(env["RENFORGE_SAVEDIR"]).parent
+    assert not mp.exists()
+
+
+def test_renpy_tool_environment_overrides_an_inherited_path_to_saves(monkeypatch, tmp_path: Path) -> None:
+    """Ren'Py roots saves and save tokens at RENPY_PATH_TO_SAVES; a host value would reach the player's."""
+    host = tmp_path / "host-saves"
+    monkeypatch.setenv("RENPY_PATH_TO_SAVES", str(host))
+    with renpy_tool_environment() as env:
+        saves = Path(env["RENPY_PATH_TO_SAVES"])
+        assert saves != host
+        assert saves == Path(env["RENFORGE_SAVEDIR"])
+        assert saves.is_dir()
+    assert not saves.exists()
+
+
+def test_the_tool_saves_adapter_reapplies_the_savedir_before_persistent_loads() -> None:
+    """A game's ``python early`` may set config.savedir after the adapter ran, before persistent.init()."""
+    import builtins
+    import types
+
+    loaded_from = []
+    renpy = types.ModuleType("renpy")
+    renpy.config = types.SimpleNamespace(savedir=None)
+    renpy.persistent = types.SimpleNamespace(init=lambda: loaded_from.append(renpy.config.savedir) or "persistent")
+    renpy.savelocation = types.SimpleNamespace()
+    environ = {"RENFORGE_SAVEDIR": "/private/saves"}
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "renpy":
+            return renpy
+        if name == "os":
+            return types.SimpleNamespace(environ=environ)
+        return real_import(name, *args, **kwargs)
+
+    exec(compile(TOOL_SAVES_ADAPTER_SOURCE, "autorun.py", "exec"),
+         {"__builtins__": {**vars(builtins), "__import__": fake_import}})
+    assert renpy.config.savedir == "/private/saves"
+    renpy.config.savedir = "/player/saves"  # the game's python early
+    assert renpy.persistent.init() == "persistent"
+    assert loaded_from == ["/private/saves"]
