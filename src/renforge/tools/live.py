@@ -1429,20 +1429,24 @@ def _fetch_observation(client: BridgeClient, process: Any, *, screenshot: bool, 
 
     Returns the raw snapshot with ``ok`` true, or a failure with ``ok`` false,
     a ``status`` and an ``error``. A screenshot it carries is kept in
-    ``png_box["png"]`` (see :func:`_attach_png`).
+    ``png_box["png"]`` (see :func:`_attach_png`). The status of a request
+    that failed is :func:`failure_status`'s (``transport_error`` for a lost
+    connection); a bridge that answered with an error, an unusable reply,
+    or a screenshot that does not decode is ``bridge_error``: the bridge and
+    the game are still running.
     """
     try:
         reply = client.observe(screenshot=screenshot, deadline=deadline)
     except BridgeError as exc:
         return {"ok": False, "status": failure_status(exc, process), "error": str(exc)}
     if not isinstance(reply, dict):
-        return {"ok": False, "status": "transport_error", "error": "observe reply must be an object"}
+        return {"ok": False, "status": "bridge_error", "error": "observe reply must be an object"}
     if reply.get("ok") is False or reply.get("error"):
-        return {"status": "transport_error", **reply, "ok": False}
+        return {"status": "bridge_error", **reply, "ok": False}
     try:
         raw, png = apply_screenshot(reply)
     except _INVALID_SCREENSHOT as exc:
-        return {"ok": False, "status": "transport_error", "error": f"invalid screenshot: {exc}"}
+        return {"ok": False, "status": "bridge_error", "error": f"invalid screenshot: {exc}"}
     if isinstance(png, bytes):
         png_box["png"] = png
     raw["ok"] = True
@@ -1850,8 +1854,10 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
         # An earlier observation is historical if the final frame was lost.
         result["stop"] = status if status != "ready" else "timeout"
     if final is None and status == "transport_error" and result.get("ok"):
-        # The bridge was lost while settling: there is nothing to continue
-        # on. An earlier progression failure keeps its own stop and error.
+        # The bridge connection was lost while settling: there is nothing to
+        # continue on. A bridge that answered with an error (bridge_error)
+        # is still running and leaves progression's own result alone. An
+        # earlier progression failure keeps its own stop and error.
         result.update(ok=False, stop="transport_error", ending=None)
     exited = process_exit(process)
     if exited is not None:

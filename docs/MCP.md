@@ -737,12 +737,20 @@ line waits under a modal screen, the result says so in `hint`.
 
 `ok` describes whether the action succeeded and `action_outcome` is
 `succeeded`, `refused`, `unknown`, or `none` (when continuing). When continuing
-(no `id`), `ok` is false only when the game or its bridge was lost
-(`observation_status` `exited`, `crash` or `transport_error`); a fault in
-RenForge's progression check leaves `ok` true, with `progress.ok: false`,
-`stop: "error"` and the text in `progress.error`. The follow-up
+(no `id`), `ok` is `progress.ok`, except that a fault in RenForge's progression
+check leaves `ok` true, with `progress.ok: false`, `stop: "error"` and the text
+in `progress.error`. `progress.ok` is false when the game or its bridge was lost
+(`stop` `exited`, `crash` or `transport_error`), when the bridge answered an
+observation during progression with an error (`stop: "bridge_error"`; the game
+is still running, and the same reply while settling leaves `progress.ok` true
+with `observation_status: "bridge_error"`), when a
+request timed out with no budget left to ask again, and when progression could
+not start or be polled (`stop: "unsupported"` with the bridge's reason, such as
+`already_skipping` or `progression_busy`, in `progress.error`). The follow-up
 is reported separately in `observation_status`: `ready`, `timeout`,
-`transport_error`, `exited`, or `crash`. `action_outcome=unknown` with
+`transport_error` (the connection was lost), `bridge_error` (the bridge
+answered with an error, or a screenshot that does not decode), `exited`, or
+`crash`. `action_outcome=unknown` with
 `retry_safe=false` marks a lost input reply: observe before deciding whether to
 retry. A successful action must not be repeated merely because its follow-up
 failed. `timeout` (default 30 seconds, 0.1 to 120) budgets the action and its
@@ -794,7 +802,9 @@ bounded event buffer or a failed retrieval. `stop` is:
   the game keeps running;
 - `timeout` or `max_steps` when the budget ran out, `exited` or `crash` when the
   game process this server launched ended, `transport_error` when the bridge
-  connection was lost, and `cancelled` when the operation was stopped.
+  connection was lost, `bridge_error` when the bridge answered an observation
+  with an error during progression, and `cancelled` when the operation was
+  stopped.
 
 If the final frame cannot settle, `observation` is null and
 `last_observation` is the last one read, marked historical; it is never proof
