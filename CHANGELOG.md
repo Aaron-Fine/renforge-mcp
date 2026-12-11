@@ -71,7 +71,9 @@ versioning.
 
 - Launched games run with vsync off unless `RENFORGE_VSYNC=on` or
   `RENPY_GL_VSYNC` is set, and sessions with isolated preferences start with
-  transitions off. The player's own preferences are never changed.
+  transitions off. The launch default never changes the player's own
+  preferences; `renforge_act` changes skip, text-speed and transition
+  preferences only while it progresses and restores them (see below).
 - While `renforge_act` progresses, the game's skip preferences, text speed,
   transitions, and `config.skip_delay` (set to 0) are changed and restored
   when it stops, including when the game quits, reloads, or raises an
@@ -85,7 +87,6 @@ versioning.
 - `renforge_poll_events` replies carry `oldest_cursor` and `truncated`, which
   is true when events after `since` already left the bounded buffer. Say
   events carry `say_id` and `seen`.
-
 - The UI tools share one control collector built from Ren'Py's own render and
   focus data. Bounds come from the completed frame, with transforms and
   clipping; `covered` and `clickable` follow the engine's own hit test,

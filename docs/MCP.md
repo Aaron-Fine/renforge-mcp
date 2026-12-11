@@ -791,8 +791,9 @@ cap progression at a few lines a second. `RENFORGE_VSYNC=on` keeps it, and an
 explicit `RENPY_GL_VSYNC` always wins. Sessions whose preferences are their own
 (an isolated `savedir`, or `preferences="empty"`) also start with transitions
 off, since they only slow an agent down and leave half-drawn frames to wait
-out; `RENFORGE_TRANSITIONS=on` keeps them. The player's own preferences are
-never changed.
+out; `RENFORGE_TRANSITIONS=on` keeps them. The launch default never changes
+the player's own preferences; `renforge_act` changes skip, text-speed and
+transition preferences only while it progresses and restores them (see above).
 
 ## Tool catalogue
 
