@@ -754,11 +754,15 @@ init python:
     def _renforge_replace_input_text(widget, text):
         """Put `text` in the field, dropping whatever was already there.
 
-        Returns the stored string, False when the field rejects it, or None
-        when this widget has no Ren'Py input value to replace. An error from
-        the game's own callback (the InputValue's ``set_text``, which
-        ``update_text`` runs) propagates, so the reply names it.
+        Returns the stored string, False when the field rejects it (a field
+        the game made not editable rejects any text), or None when this
+        widget has no Ren'Py input value to replace. An error from the game's
+        own callback (the InputValue's ``set_text``, which ``update_text``
+        runs) propagates, so the reply names it.
         """
+        # update_text(..., True) would make an inactive field editable.
+        if not getattr(widget, "editable", True):
+            return False
         filtered = _renforge_input_filtered(widget, text)
         if text and not filtered:
             return False

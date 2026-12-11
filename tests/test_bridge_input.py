@@ -217,6 +217,28 @@ def test_input_value_errors_are_reported_not_swallowed(running_bridge):
     assert "ValueError: name is reserved" in str(reply.get("error"))
 
 
+def test_an_input_the_game_made_not_editable_rejects_text(running_bridge):
+    class Input:
+        """Named like Ren'Py's Input, which the focused-input check accepts."""
+
+        def __init__(self):
+            self.content = "Sam"
+            self.editable = False
+            self.value = None
+            self.allow = self.exclude = self.length = None
+
+        def update_text(self, new_content, editable, check_size=False):
+            self.content, self.editable = new_content, editable
+
+    widget = Input()
+    running_bridge.renpy._focused_widget = widget
+    for text in ("Alex", ""):
+        reply = running_bridge.client.request("send_input", {"text": text})
+        assert reply == {"ok": False, "error": "text_rejected", "mode": "text"}
+    assert widget.content == "Sam" and widget.editable is False
+    assert running_bridge.renpy._pygame_events == []
+
+
 def test_input_update_text_without_check_size_is_still_supported(running_bridge):
     class TwoArgumentInput:
         def __init__(self):
