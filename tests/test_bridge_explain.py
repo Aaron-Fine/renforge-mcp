@@ -352,6 +352,47 @@ def test_explain_control_traces_the_statement_and_its_conditions(running_bridge)
 
 
 def test_explain_control_follows_use_into_the_used_screen(running_bridge):
+    """Ren'Py keeps a used screen's tree apart from the `use` statement: the
+    trace starts at the control's own screen and keeps the host's conditions."""
+    f = "game/common.rpy"
+    shared = _script_node("SLDisplayable", f, 2, name="textbutton", positional=["'Shared'"],
+                          keyword=[], children=[], location=(f, 2))
+    common = _screen((f, 1), ast=_node("SLScreen", children=[shared]))
+    hub = _screen(("game/screens.rpy", 1), ast=_node("SLScreen", children=[
+        _script_node("SLIf", "game/screens.rpy", 2, entries=[
+            ("unlocked", _node("SLBlock", children=[
+                _script_node("SLUse", "game/screens.rpy", 3, target="rf_common", block=None)])),
+        ]),
+    ]))
+    widget = types.SimpleNamespace(_main=types.SimpleNamespace(_location=(f, 2)))
+    # rf_common is registered first, so a search that ignored the host would find it there.
+    _control_fixture(running_bridge, widget=widget,
+                     screens={("rf_common", None): common, ("rf_hub", None): hub})
+    running_bridge.renpy.store.unlocked = True
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["defined_in_screen"] == "rf_common"
+    assert reply["statement"]["kind"] == "textbutton"
+    assert reply["conditions"] == ["if unlocked", "use rf_common"]
+    assert reply["values"] == {"unlocked": True}
+
+
+def test_explain_control_does_not_follow_a_use_cycle(running_bridge):
+    f = "game/screens.rpy"
+    looping = _screen((f, 1), ast=_node("SLScreen", children=[
+        _script_node("SLUse", f, 2, target="rf_hub", block=None)]))
+    widget = types.SimpleNamespace(_location=("game/elsewhere.rpy", 1))
+    _control_fixture(running_bridge, widget=widget, screens={("rf_hub", None): looping})
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["statement"] is None
+    assert reply["reason"] == "location not found in screen definitions"
+
+
+def test_explain_control_finds_a_statement_in_a_use_block(running_bridge):
+    """The block of `use rf_common:` is the host's own content, transcluded into the used screen."""
     f = "game/common.rpy"
     shared = _script_node("SLDisplayable", f, 2, name="textbutton", positional=["'Shared'"],
                           keyword=[], children=[], location=(f, 2))
@@ -365,6 +406,7 @@ def test_explain_control_follows_use_into_the_used_screen(running_bridge):
 
     reply = running_bridge.client.explain(id="door")
 
+    assert reply["defined_in_screen"] == "rf_hub"
     assert reply["statement"]["kind"] == "textbutton"
     assert reply["conditions"] == ["use rf_common"]
 

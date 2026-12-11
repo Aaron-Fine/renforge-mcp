@@ -701,7 +701,9 @@ it is safe to call on a live game and works for games that ship only
 - `id`: a control from `renforge_observe` or `renforge_list_ui_elements`. The
   reply holds the control's full record, the screen-language statement that
   built it (`kind`, `file`, `line`, `positional`, `keywords` such as
-  `action`), and the `if`/`for`/`use` `conditions` that enclose it. A control
+  `action`), and the `if`/`for`/`use` `conditions` that enclose it, traced
+  from the screen the control is shown in through the screens it `use`s;
+  `defined_in_screen` names the screen that holds the statement. A control
   built in Python has `statement: null` and a `reason`;
 - `source`: a `file:line`, such as a control's or input candidate's `source`.
   A screen-language statement is answered as for `id`; a script statement

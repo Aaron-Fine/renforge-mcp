@@ -6840,14 +6840,21 @@ init python:
         return names
 
 
-    def _renforge_explain_screen(name, limit):
-        """A screen's displayable tree, the variant-less definition first; none for a screen defined in Python."""
+    def _renforge_explain_screen_named(name):
+        """``(name, variant, screen)`` for the screen called ``name``, the
+        variant-less definition first; None when there is none."""
         match = None
         for screen_name, variant, screen in _renforge_explain_screens():
             if screen_name != name:
                 continue
             if match is None or (variant is None and match[1] is not None):
                 match = (screen_name, variant, screen)
+        return match
+
+
+    def _renforge_explain_screen(name, limit):
+        """A screen's displayable tree, the variant-less definition first; none for a screen defined in Python."""
+        match = _renforge_explain_screen_named(name)
         if match is None:
             return {"ok": False, "error": "unknown screen"}
         screen_name, variant, screen = match
@@ -6893,16 +6900,27 @@ init python:
         return [(None, children)] if children is not None else []
 
 
-    def _renforge_explain_find(nodes, wanted, path):
-        """Depth-first search for the SLDisplayable at ``wanted``; returns (node, conditions)."""
+    def _renforge_explain_find(nodes, wanted, path, using=None):
+        """Depth-first search for the SLDisplayable at ``wanted``.
+
+        Returns ``(node, conditions, owner)``: ``owner`` is the
+        ``(name, variant, screen)`` a ``use`` led into that holds the node,
+        or None when the searched tree holds it. ``using``, the names of the
+        screens on the current path, turns on following ``use``: Ren'Py keeps
+        a used screen's tree apart from the statement's inline (transcluded)
+        block, so ``use name`` also searches that screen, once per path."""
         for node in nodes or ():
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
                         and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
-                    return node, path
+                    return node, path, None
                 for label, children in _renforge_explain_branches(node):
                     next_path = path + [label] if label else path
-                    found = _renforge_explain_find(children, wanted, next_path)
+                    found = _renforge_explain_find(children, wanted, next_path, using)
+                    if found is not None:
+                        return found
+                if using is not None and node.__class__.__name__ == "SLUse":
+                    found = _renforge_explain_find_used(node, wanted, path, using)
                     if found is not None:
                         return found
             except Exception:
@@ -6910,18 +6928,56 @@ init python:
         return None
 
 
-    def _renforge_explain_statement(wanted):
-        """The screen-language statement at ``(file, line)``, with its enclosing conditions."""
+    def _renforge_explain_find_used(node, wanted, path, using):
+        """Search the screen a ``use name`` statement shows, unless it is on the path already.
+
+        ``use expression ...`` names its screen only when it runs (its target
+        is a PyExpr, not a plain string), so it is not followed."""
+        target = getattr(node, "target", None)
+        if type(target) is not builtins.str or target in using:
+            return None
+        match = _renforge_explain_screen_named(target)
+        ast = getattr(match[2], "ast", None) if match is not None else None
+        if ast is None:
+            return None
+        using.add(target)
+        try:
+            found = _renforge_explain_find(getattr(ast, "children", None), wanted, path + ["use " + target], using)
+        finally:
+            using.discard(target)
+        if found is None:
+            return None
+        return found[0], found[1], found[2] or match
+
+
+    def _renforge_explain_statement(wanted, host=None):
+        """The screen-language statement at ``(file, line)``, with its enclosing conditions.
+
+        With ``host``, the screen a control is shown in, the search starts
+        there and follows its ``use`` statements, so the conditions include
+        the host's; otherwise, or when that finds nothing, each screen's own
+        tree is searched."""
+        searches = []
+        hosted = _renforge_explain_screen_named(host) if isinstance(host, builtins.str) else None
+        if hosted is not None:
+            searches.append((hosted, builtins.set([hosted[0]])))
         seen = set()
-        for screen_name, _variant, screen in _renforge_explain_screens():
-            ast = getattr(screen, "ast", None)
+        for match in _renforge_explain_screens():
+            ast = getattr(match[2], "ast", None)
             if ast is None or id(ast) in seen:
                 continue
             seen.add(id(ast))
-            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [])
+            searches.append((match, None))
+        for match, using in searches:
+            ast = getattr(match[2], "ast", None)
+            if ast is None:
+                continue
+            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [], using)
             if found is None:
                 continue
-            node, conditions = found
+            node, conditions, owner = found
+            screen_name, _variant, screen = owner or match
+            bound = _renforge_explain_screen_locals(screen) | _renforge_explain_screen_locals(match[2])
             where = _renforge_explain_loc(node) or {}
             return {
                 "defined_in_screen": screen_name,
@@ -6936,7 +6992,7 @@ init python:
                     },
                 },
                 "conditions": list(conditions),
-                "_bound": builtins.sorted(_renforge_explain_screen_locals(screen)),
+                "_bound": builtins.sorted(bound),
             }
         return {"statement": None, "reason": "location not found in screen definitions"}
 
@@ -6964,7 +7020,7 @@ init python:
                 "statement": None,
                 "reason": "built in Python; no screen-language location",
             }
-        return dict(_renforge_explain_statement(wanted), ok=True, control=summary)
+        return dict(_renforge_explain_statement(wanted, element.get("screen")), ok=True, control=summary)
 
 
     def _renforge_explain_parse_source(source):
