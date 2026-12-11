@@ -4588,11 +4588,11 @@ init python:
 
 
     def _renforge_action_contains(container, wanted):
-        """Whether ``container`` is ``wanted`` or a list that holds it."""
+        """Whether ``container`` is ``wanted`` or an action list (nested lists too) that holds it."""
         if container is wanted:
             return True
         if _renforge_observe_is_sequence(container):
-            return any(item is wanted for item in container)
+            return any(item is wanted for item in _renforge_action_list(container))
         return False
 
 

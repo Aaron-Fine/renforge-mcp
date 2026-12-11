@@ -847,6 +847,27 @@ def test_list_menu_choices_returns_only_items_from_their_active_screen(running_b
     ]
 
 
+def test_a_menu_button_whose_action_is_nested_in_a_list_is_its_entry(running_bridge):
+    """Ren'Py runs nested action lists, so ``action [[item.action]]`` selects the item."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    menu_items = [
+        types.SimpleNamespace(caption="Alpha choice", action=object()),
+        types.SimpleNamespace(caption="Beta choice", action=object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    for focus in focus_list[1:3]:
+        focus.screen_name = "story_menu"
+        focus.screen = menu
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = [[object(), menu_items[1].action]]
+
+    assert running_bridge.client.list_menu_choices() == [
+        {"index": 0, "text": "Alpha choice", "screen": "story_menu"},
+        {"index": 1, "text": "Beta choice", "screen": "story_menu"},
+    ]
+
+
 def test_a_menu_entry_with_no_focus_rectangle_is_listed_but_never_clicked(running_bridge):
     """A clipped entry: list_ui_elements names it; the pointer tools refuse it by name."""
     focus_list = running_bridge.renpy.display.focus.focus_list
