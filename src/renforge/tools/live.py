@@ -2399,7 +2399,8 @@ def get_errors(project_path: str, since: int = 0) -> dict:
             event
             for event in events
             if isinstance(event, dict)
-            and str(event.get("type", "")).lower() in {"error", "exception"}
+            # bridge.error: a bridge fault in an engine callback (the game ran on).
+            and str(event.get("type", "")).lower() in {"error", "exception", "bridge.error"}
         ]
         return {"ok": True, "events": errors, "cursor": reply.get("cursor", cursor)}
     except Exception:
