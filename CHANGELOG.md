@@ -23,6 +23,8 @@ versioning.
   the `failed` items when the game or its bridge files are still there,
   instead of `ok: true`; the dashboard no longer shows the game as stopped.
   The session stays registered, so stop can be retried.
+- The Live Editor closes its listening socket when binding it fails, instead
+  of leaving it open.
 
 ## [0.7.6] - 2026-11-18
 
