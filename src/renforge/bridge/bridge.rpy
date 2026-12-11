@@ -2642,7 +2642,8 @@ init python:
             try:
                 if not _renforge_invoke_focus_action(focus):
                     return {"ok": False, "error": "unsupported"}
-            except Exception as exc:
+            except BaseException as exc:
+                # Ren'Py 8.5's rollback, load and restart signals are BaseException.
                 if not _renforge_is_script_control_flow(exc):
                     raise
                 setattr(exc, "renforge_result", result)
@@ -3401,7 +3402,8 @@ init python:
             else:
                 x, y = _renforge_click_focus(focus, record)
                 result.update(x=x, y=y, via="pointer")
-        except Exception as exc:
+        except BaseException as exc:
+            # Ren'Py 8.5's rollback, load and restart signals are BaseException.
             if not _renforge_is_script_control_flow(exc):
                 raise
             result["via"] = "action" if runs_action else "pointer"

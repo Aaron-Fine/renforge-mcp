@@ -5497,6 +5497,38 @@ def test_ren_py_8_5_signals_outside_renpy_game_reach_the_engine_with_a_reply(run
     assert len(caught) == 1
 
 
+@pytest.mark.parametrize("command", ["select_choice", "click_element"])
+def test_a_ren_py_8_5_rollback_from_a_run_action_keeps_the_selection_reply(running_bridge, monkeypatch, command):
+    """8.5's rollback signal is a BaseException: the reply still names what was chosen."""
+    import sys
+
+    signal = type("RollbackException", (BaseException,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(), raising=False)
+    monkeypatch.setitem(sys.modules, "renpy.rollback", types.SimpleNamespace(RollbackException=signal))
+    caught = _catch_engine_signal(running_bridge, monkeypatch, signal)
+
+    def roll_back():
+        raise signal()
+
+    record = {"id": "story/back", "control_id": "story/back", "text": "Back", "role": "button",
+              "enabled": True, "semantic": True, "operations": ["click"], "bounds": None,
+              "click_point": None, "screen": "story"}
+    focus = types.SimpleNamespace(widget=None, screen=None, menu_action=roll_back)
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id}
+    globs = running_bridge.globs
+    monkeypatch.setitem(globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), [(focus, record)]) if k.get("with_pairs") else dict(raw))
+    monkeypatch.setitem(globs, "_renforge_focusable_elements", lambda *a, **k: [(focus, record)])
+    monkeypatch.setitem(globs, "_renforge_observe_stability", lambda: (True, None))
+    running_bridge.renpy.display.behavior.run = lambda action: action()
+
+    reply = running_bridge.client.request(command, {"text": "Back", "index": None})
+
+    assert reply["ok"] is True and reply["ended_interaction"] is True, reply
+    assert reply["text"] == "Back" and reply["id"] == "story/back" and reply["via"] == "action"
+    assert caught.wait(2.0)
+
+
 def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(running_bridge, monkeypatch):
     """SystemExit and the like are not swallowed, but the request still gets a reply."""
     class Stop(BaseException):
