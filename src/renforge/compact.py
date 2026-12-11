@@ -1,7 +1,8 @@
 """Compact observations for agents: the same facts without defaults or repeats.
 
-The play tools always return this form; ``renforge_explain(id=...)`` gives a
-control's full record. It keeps every fact an agent acts on and drops fields
+The play tools always return this form, and so does an observation a refused
+click or choice carries; ``renforge_explain(id=...)`` gives a control's full
+record and the code behind it. It keeps every fact an agent acts on and drops fields
 that only restate defaults (``null``, ``false``, empty lists), per-occurrence
 render paths, and data repeated elsewhere. Chrome (the game's menu and quick-menu buttons) is reduced to ids
 and labels.

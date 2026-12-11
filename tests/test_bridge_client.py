@@ -828,3 +828,20 @@ def test_bridge_client_act_keeps_submit_for_a_string_input():
         control_id="form/name", observation_id="o1", input_value="Jun", submit=False)
     thread.join(timeout=1.0)
     assert requests[0]["payload"] == {"observation_id": "o1", "id": "form/name", "input": "Jun", "submit": False}
+
+
+def test_bridge_client_explain_sends_an_empty_variables_list_for_the_bridge_to_refuse():
+    token = "explain-token"
+    captured = []
+
+    def handler(line, conn):
+        captured.append(json.loads(line))
+        conn.sendall(b'{"ok": true}\n')
+
+    thread, port, sock = _start_test_server(handler)
+    client = BridgeClient(BridgeConfig(port=port, token=token))
+
+    client.explain(variables=[])
+
+    thread.join(timeout=1.0)
+    assert captured[0]["payload"] == {"variables": []}

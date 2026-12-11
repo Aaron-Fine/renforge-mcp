@@ -526,6 +526,19 @@ versioning.
 
 ### Fixed
 
+- `renforge_explain` (review fixes from the play-loop explain branch): value
+  reads run no game code (instance and class namespaces only; a game's own
+  container class shows its `type` and base-type `entries`), are bounded
+  (40 entries, 3 levels, 200-character strings and keys, 400 values, ints
+  over 1024 bits as a marker, one 16 MiB reply budget) and name what was
+  cut; a fall-through cut by its caps is `truncated`; `search` covers
+  `while` conditions, screen loop headers and screen-language arguments;
+  `source` rows are bounded by `limit`; a clipped menu entry is traced from
+  its recorded source; a control is traced through the screens its host
+  `use`s, once per screen, with `paths` / `paths_truncated` and only the
+  shared leading `conditions`; screen parameters, defaults, loop targets
+  and Python assignments stay out of `values`; `variables=[]` is refused.
+  The tool description and the `variables` schema (nullable) change.
 - `renforge_act` (review fixes from the play-loop act branch): a fault in
   the progression's periodic check ends it with `stop: "error"` and
   `progress.error` instead of reaching the game; the top-level `ok` is the

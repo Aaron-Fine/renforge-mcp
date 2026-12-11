@@ -158,14 +158,16 @@ def build_wrappers(context):
         search: str = "",
         variables: list[str] | None = None,
     ) -> dict:
-        """Explain where game content is defined and what it does, without evaluating it.
+        """Explain where game content is defined and what it does, without evaluating its code.
 
         Reads the running game's loaded syntax trees, so it also works for
         games that ship only ``.rpa``/``.rpyc``. With no selector it indexes
         labels and screens, filtered by ``query``. ``label`` lists a label's
         statements, ``screen`` its displayable tree, and ``id`` (a control id
         from ``renforge_observe``) or ``source`` (a ``file:line`` from observe or
-        an input candidate) the statement there with its enclosing conditions.
+        an input candidate) the statement there with its enclosing conditions;
+        ``id`` finds the control as observe does, which asks each button's
+        action whether it is selected or sensitive.
         ``search`` finds case-insensitive text in every loaded statement
         (dialogue, Python source, conditions, menu choices, jump targets).
         ``variables`` reads named store variables or dotted fields as data
@@ -197,7 +199,9 @@ def build_wrappers(context):
                 "query": query or None,
                 "search": search or None,
                 "limit": limit,
-                "variables": variables or None,
+                # An explicit [] reaches the bridge, which refuses it;
+                # only an omitted list means "not given".
+                "variables": variables,
             },
         )
 

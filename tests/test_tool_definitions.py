@@ -740,3 +740,18 @@ def test_validate_schema_admits_only_the_documented_checks_and_timeouts() -> Non
     assert valid(timeout=0) and valid(timeout=600) and not valid(timeout=601)
     text = schema["properties"]["timeout"]["description"]
     assert "0-600" in text and "clamped to 1-600" not in text
+
+
+def test_explain_variables_schema_accepts_null_an_array_or_nothing() -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    pytest.importorskip("jsonschema")
+    from jsonschema import Draft202012Validator
+
+    tools = asyncio.run(create_app().list_tools())
+    schema = next(tool.parameters for tool in tools if tool.name == "renforge_explain")
+    validator = Draft202012Validator(schema)
+
+    assert validator.is_valid({"project_path": "/tmp/game"})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": ["day"]})
+    assert validator.is_valid({"project_path": "/tmp/game", "variables": None})
+    assert not validator.is_valid({"project_path": "/tmp/game", "variables": [1]})

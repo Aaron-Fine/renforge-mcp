@@ -725,21 +725,103 @@ retry loop after a bad ending.
 
 Controls from `renforge_observe` carry a `source` field: the `file:line` of the
 screen-language statement that built them, or null for controls built in
-Python. Pass a control `id` to `renforge_explain` to see that statement, its
-keyword arguments (such as `action`), and the `if`/`for`/`use` conditions that
-enclose it. `renforge_explain` reads the loaded syntax trees and never evaluates
-anything, so it is safe to call on a live game.
+Python.
 
-To check that what is on screen fits the playthrough, `renforge_explain`
-also reads state: results for a label, screen, control, or source carry
-`values`, the current values of the plain variables their conditions read,
-and `variables=["day", "player.day"]` reads named store variables or
-dotted fields directly. Pass `variables` alone: combined with `label`,
-`screen`, `id`, `source`, `search` or `query` it is refused. It reads at most
-100 names; with more, the reply carries `truncated: true`. Game objects come
-back as their simple public fields; functions are never called. A dotted
-path never steps into a module or a private (`_`) field after its first
-name, so `renpy.os.environ` is refused; dict keys may start with `_`.
+`renforge_explain` says where game content is defined and what it does. It
+reads the running game's loaded syntax trees without evaluating their code,
+so it is safe to call on a live game and works for games that ship only
+`.rpa`/`.rpyc` files. The one place game code runs is `id`: it finds the
+control the way `renforge_observe` does, which asks each button's action
+whether it is selected or sensitive (`get_selected()`, `get_sensitive()`), as
+Ren'Py itself does on every interaction. Pass at most one selector:
+
+- none: an index of labels and screens with `file:line` (a screen also lists
+  its `parameters` and the layers it is `shown_on`), filtered by a
+  case-insensitive `query` name substring, with `files` counting the source
+  files and how many of them are on disk;
+- `label`: the label's statements, flattened depth first, each with `kind`,
+  `depth`, `line` and `text` (and `file` when it differs from the label's). A
+  label with no block runs on into the next one, as in Ren'Py, and
+  `falls_into` names the labels it reached;
+- `screen`: the screen's displayable tree, with `if`/`showif`/`for`/`use`
+  branches and the properties a branch sets; a screen defined in Python has
+  no nodes;
+- `id`: a control from `renforge_observe` or `renforge_list_ui_elements`. The
+  reply holds the control's full record, the screen-language statement that
+  built it (`kind`, `file`, `line`, `positional`, `keywords` such as
+  `action`), and the `if`/`for`/`use` `conditions` that enclose it, traced
+  from the screen the control is shown in through the screens it `use`s;
+  `defined_in_screen` names the screen that holds the statement. When
+  several paths lead to it (one screen used under both `if` and `else`), no
+  branch is claimed: `conditions` holds only the leading conditions all the
+  paths share (a shared condition after a point where they differ is not
+  repeated there), `paths` lists each distinct path (at most 8), and when
+  paths were left out `paths_truncated` is true and `conditions` is empty,
+  since a path not shown may share none of them. Either way `values` reads
+  the conditions of every listed path. A control built in Python
+  has `statement: null` and a `reason`;
+- `source`: a `file:line`, such as a control's or input candidate's `source`.
+  A screen-language statement is answered as for `id`, except that no host
+  screen is known: each screen's own tree is searched, so the conditions do
+  not include a host's or the `use` that leads there; a script statement
+  comes back under `script` with its full text, and a menu, `if` or `while`
+  also lists what each branch does;
+- `search`: case-insensitive text in every loaded statement (dialogue, Python
+  source, conditions, menu choices, jump targets, and screen-language
+  arguments and properties), each match with `file:line` and the enclosing
+  `label` or `screen`, to find, say, what gates a message.
+
+`limit` (1-2000, default 200) bounds the index entries, statements, nodes,
+matches, or, for `source`, the rows listed for a script statement's branches,
+and `truncated` says when it cut the reply short.
+
+To check that what is on screen fits the playthrough, results for a label,
+screen, control, or source carry `values`: the current values of the plain
+variables their conditions read. A screen's loop variables, parameters,
+`default` names and the names its `$`/`python` blocks assign belong to the
+screen, not the store, and are left out; when
+no variable could be read there is no `values` key. `values_truncated`
+names any value cut short, or left out once the reply's values reach 16 MiB
+encoded (read those alone). A name whose read fails is left out of
+`values`. `variables=["day", "player.day"]` reads named store
+variables or dotted fields directly. Pass `variables` alone: combined with
+`label`, `screen`, `id`, `source`, `search` or `query` it is refused, and
+an empty list is refused as `variables must not be empty`. It
+reads at most 100 names, and stops once its values reach 16 MiB encoded;
+names left out either way make the reply carry `truncated: true`. A
+name that cannot be read is an `error` entry of its own (`not a variable
+name`, `not defined`, `not data (<type>)`, `no field <name>`, or `not
+readable (<exception>)`); the other names still return.
+
+Values are read without running any of the game's code:
+
+- an attribute is looked up in the object's instance `__dict__` and its
+  classes' namespaces, never through `getattr`, so no function, method,
+  property, other descriptor, `__getattr__` or `__getattribute__` the game
+  defines runs. A property or method on the path is `no field <name>`;
+- a list, tuple, set or dict is read through the builtin type's own methods.
+  Python's and Ren'Py's own containers come back as plain lists and objects;
+  a container class the game defines comes back as `{"type", "entries"}`,
+  the entries its base type holds, without its overrides running;
+- the variable's own game object comes back as `{"type", "fields"}`, its
+  public instance fields; objects inside it show as `<type>`, and an object
+  whose fields cannot be read without its code shows `fields: null` with an
+  `unread` reason;
+- a dict key other than a plain string, number, bool or `None` shows as
+  `<type>`, and a dotted path only matches string keys;
+- an enum member reads as `Day.MONDAY`.
+
+Each value is bounded: at most 40 entries per container and 40 fields per
+object, 3 levels deep (a deeper container shows as `<list: N entries>`),
+200 characters per string or dict key, and 400 values in all (the rest show
+as `<...>`); an int wider than 1024 bits shows as `<int: N bits>`.
+A container that contains itself shows `<cycle>` where it repeats. A long
+top-level container adds its `size`, and `truncated: true` with `cut` (the
+paths cut short) says what was left out. A string key that is a plain
+name can be read by path (`flags.scene_a`); other keys, such as
+`"scene-a"` or `3`, cannot, since a path is dotted names. A dotted path
+never steps into a module or a private (`_`) field after its first name, so
+`renpy.os.environ` is refused; dict keys may start with `_`.
 
 `chrome` holds the game's interface: the conventional `quick_menu`, injected
 `_renforge_` screens, and buttons whose only actions are Ren'Py interface
@@ -1103,7 +1185,7 @@ with nothing in the mod, `raw_tail` holds the end of Ren'Py's output. `guide` re
 | --- | --- |
 | `renforge_eval` | Evaluate a Python expression in `store`. Use for diagnosis and development only. Open-world: requires `authorize=true` when `RENFORGE_POLICY=enforce`. |
 | `renforge_inspect_screen` | Inspect whether a screen is active and, when shown, return its layer, JSON-safe scope, and passed arguments. |
-| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`. |
+| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating their code (`id` asks buttons' actions whether they are selected or sensitive, as observe and Ren'Py do). Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read, when any could be read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
 | `renforge_get_var` | Read a store variable. |
 | `renforge_set_var` | Write a store variable. |
 | `renforge_poll_events` | Read label, dialogue, confirmed ending, exception, and business events (`quick_save.completed`, `skip.stopped`, …) from a cursor. Events may carry `correlation_id` and `timestamp`. |

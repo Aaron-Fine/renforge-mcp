@@ -28,14 +28,6 @@ from bridge_harness import (
 # --- values: raw conditions, not the shortened entry text ------------------
 
 
-def _screen_with_if(condition, keyword=()):
-    f = "game/map.rpy"
-    block = _node("SLBlock", children=[], keyword=list(keyword))
-    button = _script_node("SLDisplayable", f, 3, name="button", positional=[], keyword=[], location=(f, 3),
-                          children=[_script_node("SLIf", f, 4, entries=[(condition, block)], location=(f, 4))])
-    return _screen((f, 1), ast=_node("SLScreen", children=[button]))
-
-
 def test_a_screen_if_that_sets_properties_still_reports_its_values(running_bridge):
     running_bridge.renpy.store.map_locked = False
     _set_screens(running_bridge, {("map", None): _screen_with_if(
@@ -134,16 +126,6 @@ def test_a_stale_store_name_is_not_reported_for_a_comprehension_variable(running
 # --- variables is its own request -------------------------------------------
 
 
-def test_variables_with_another_selector_is_refused(running_bridge):
-    _set_script(running_bridge, {})
-
-    reply = running_bridge.client.explain(label="nope", variables=["score"])
-
-    assert reply["ok"] is False
-    assert "variables" in reply["error"] and "label" in reply["error"]
-    assert running_bridge.client.explain(search="x", variables=["score"])["ok"] is False
-
-
 def test_more_than_a_hundred_variables_says_it_was_cut(running_bridge):
     names = ["score"] + ["missing_%03d" % number for number in range(120)]
 
@@ -170,30 +152,7 @@ def test_a_class_default_of_none_is_a_value_not_a_missing_field(running_bridge):
     assert got["hero.rival"] == {"error": "no field rival"}
 
 
-def test_a_long_container_is_not_copied_in_full_to_list_its_first_entries(running_bridge):
-    taken = []
-
-    class Log(list):
-        def __iter__(self):
-            for item in list.__iter__(self):
-                taken.append(item)
-                yield item
-
-    running_bridge.renpy.store.log = Log(range(5000))
-
-    got = running_bridge.client.explain(variables=["log"])["variables"]["log"]
-
-    assert got["value"] == list(range(40)) and got["size"] == 5000 and got["truncated"] is True
-    assert len(taken) <= 41
-
-
 # --- search ----------------------------------------------------------------
-
-
-def _button(line, label, children=()):
-    f = "game/menu.rpy"
-    return _script_node("SLDisplayable", f, line, name="textbutton", positional=["'%s'" % label],
-                        keyword=[("action", "Return()")], children=list(children), location=(f, line))
 
 
 def test_screen_search_lists_matches_in_document_order_and_keeps_the_first(running_bridge):
@@ -370,3 +329,519 @@ def test_a_variable_path_does_not_walk_through_a_module_or_a_private_field(runni
     # Public fields and dict keys of store objects are still read.
     assert got["box.shown"] == {"value": 1}
     assert got["box.table._key"] == {"value": 2}
+
+
+def _lowered_loop(f, line, target, expression, children):
+    """A screen ``for`` with a tuple target as Ren'Py 8 parses it: a synthetic
+    variable, and a leading statement that unpacks it into the real target."""
+    unpack = _script_node("SLPython", f, line, code=types.SimpleNamespace(source="%s = _sl2_i" % target))
+    return _script_node("SLFor", f, line, variable="_sl2_i", expression=expression, children=[unpack] + children)
+
+
+def _signature(*names):
+    """Screen parameters as Ren'Py 8.3+ keeps them: a Signature keyed by name."""
+    return types.SimpleNamespace(parameters={name: object() for name in names})
+
+
+def test_a_class_with_a_game_metaclass_is_read_without_running_it(running_bridge):
+    """As a value, as a container, and as a dict key, the type is never compared or hashed."""
+    import enum
+
+    calls = []
+    Watched = _watched_metaclass(calls)
+    Token = Watched("Token", (), {})
+    Bag = Watched("Bag", (list,), {})
+
+    class Colour(enum.Enum, metaclass=_watched_metaclass(calls, type(enum.Enum))):
+        RED = 1
+
+    token = Token()
+    token.size = 3
+    store = running_bridge.renpy.store
+    store.token, store.bag, store.keyed, store.colour = token, Bag([1, 2]), {Token(): 1}, Colour.RED
+    calls.clear()  # building the values above is the test's own doing
+
+    got = running_bridge.client.explain(variables=["token", "bag", "keyed", "colour", "score"])["variables"]
+
+    assert calls == []
+    assert got["token"] == {"value": {"type": "Token", "fields": {"size": 3}}}
+    assert got["bag"] == {"value": {"type": "Bag", "entries": [1, 2]}}
+    assert got["keyed"] == {"value": {"<Token>": 1}}
+    assert got["colour"] == {"value": "Colour.RED"}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_control_in_a_tuple_loop_names_the_real_target(running_bridge):
+    f = "game/list.rpy"
+    store = running_bridge.renpy.store
+    store.item, store.ready = "stale", True
+    button = _script_node("SLDisplayable", f, 4, name="textbutton", positional=["key"], keyword=[],
+                          children=[], location=(f, 4))
+    check = _script_node("SLIf", f, 3, entries=[("item and ready", _node("SLBlock", children=[button]))])
+    loop = _lowered_loop(f, 2, "key, item", "stock.items()", [check])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(source="game/list.rpy:4")
+
+    assert reply["conditions"] == ["for key, item in stock.items()", "if item and ready"]
+    assert reply["values"] == {"ready": True}
+
+
+def test_a_dict_key_the_game_defines_is_shown_by_its_type(running_bridge):
+    calls = []
+
+    class Key:
+        def __str__(self):
+            calls.append("str")
+            return "key"
+
+        def __repr__(self):
+            calls.append("repr")
+            return "Key()"
+
+    running_bridge.renpy.store.table = {Key(): 1, Key(): 2, "a": 3, 4: 5}
+
+    got = running_bridge.client.explain(variables=["table"])["variables"]["table"]
+
+    assert calls == []
+    assert got == {"value": {"<Key>": 1, "<Key> (2)": 2, "a": 3, "4": 5}}
+
+
+def test_a_dict_that_contains_itself_is_read_without_failing_the_reply(running_bridge):
+    loop = {}
+    loop["self"] = {"x": loop}
+    running_bridge.renpy.store.cyc = {"a": loop}
+
+    got = running_bridge.client.explain(variables=["cyc", "score"])["variables"]
+
+    assert got["cyc"] == {"value": {"a": {"self": {"x": "<cycle>"}}}}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_game_dict_class_is_read_without_its_own_methods(running_bridge):
+    calls = []
+
+    class Stats(dict):
+        def items(self):
+            calls.append("items")
+            return dict.items(self)
+
+        def __iter__(self):
+            calls.append("iter")
+            return dict.__iter__(self)
+
+        def __len__(self):
+            calls.append("len")
+            return dict.__len__(self)
+
+        def __contains__(self, key):
+            calls.append("contains")
+            return dict.__contains__(self, key)
+
+        def __getitem__(self, key):
+            calls.append("getitem")
+            return dict.__getitem__(self, key)
+
+    running_bridge.renpy.store.stats = Stats(hp=3, _mp=2)
+
+    got = running_bridge.client.explain(variables=["stats", "stats.hp", "stats._mp"])["variables"]
+
+    assert calls == []
+    assert got["stats"] == {"value": {"type": "Stats", "entries": {"hp": 3, "_mp": 2}}}
+    assert got["stats.hp"] == {"value": 3}
+    assert got["stats._mp"] == {"value": 2}
+
+
+def test_a_huge_int_is_a_marker_not_a_failed_reply(running_bridge):
+    store = running_bridge.renpy.store
+    store.big, store.small = 10 ** 5000, 12
+
+    got = running_bridge.client.explain(variables=["big", "small"])["variables"]
+
+    assert got["big"]["value"] == "<int: %d bits>" % (10 ** 5000).bit_length()
+    assert got["big"]["truncated"] is True
+    assert got["small"] == {"value": 12}
+
+
+def test_a_label_condition_on_a_deep_value_reports_it_was_cut(running_bridge):
+    f = "game/a.rpy"
+    store = running_bridge.renpy.store
+    store.deep = {"a": {"b": {"c": list(range(100000))}}}
+    store.points = 5
+    check = _script_node("If", f, 2, entries=[("deep and points > 3", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    reply = running_bridge.client.explain(label="start")
+
+    assert reply["values"] == {"deep": {"a": {"b": {"c": "<list: 100000 entries>"}}}, "points": 5}
+    assert reply["values_truncated"] == ["deep"]
+
+
+def test_a_large_list_nested_deep_is_cut_and_says_where(running_bridge):
+    store = running_bridge.renpy.store
+    store.deep = {"a": {"b": {"c": list(range(100000))}}}
+    store.wide = {"a": [list(range(100))], "text": "w" * 5000}
+
+    got = running_bridge.client.explain(variables=["deep", "wide", "score"])["variables"]
+
+    assert got["deep"]["value"] == {"a": {"b": {"c": "<list: 100000 entries>"}}}
+    assert got["deep"]["truncated"] is True and got["deep"]["cut"] == ["deep.a.b.c"]
+    assert got["wide"]["value"]["a"][0] == list(range(40))
+    assert len(got["wide"]["value"]["text"]) == 200 and got["wide"]["value"]["text"].endswith("...")
+    assert set(got["wide"]["cut"]) == {"wide.a[0]", "wide.text"}
+    assert got["score"] == {"value": 7}
+
+
+def test_a_long_dict_key_is_cut_like_a_value(running_bridge):
+    running_bridge.renpy.store.notes = {"k" * 5000: 1, 10 ** 5000: 2}
+
+    got = running_bridge.client.explain(variables=["notes", "score"])["variables"]
+
+    keys = list(got["notes"]["value"])
+    assert all(len(key) <= 200 for key in keys), [len(key) for key in keys]
+    assert keys[0].startswith("kkk") and keys[0].endswith("...")
+    assert got["notes"]["value"][keys[1]] == 2
+    assert got["notes"]["truncated"] is True
+    assert got["score"] == {"value": 7}
+
+
+def test_a_name_asked_for_twice_is_not_a_cut_reply(running_bridge):
+    reply = running_bridge.client.explain(variables=["score", "score"])
+
+    assert reply["variables"] == {"score": {"value": 7}} and reply["truncated"] is False
+
+
+def test_an_enum_name_is_read_without_comparing_a_game_key_that_shares_its_hash(running_bridge):
+    import enum
+
+    calls = []
+
+    class Alias:
+        def __hash__(self):
+            return hash("_name_")
+
+        def __eq__(self, other):
+            calls.append("eq")
+            return False
+
+    class Mood(enum.Enum):
+        CALM = 1
+
+    fields = {Alias(): 0}
+    fields.update(Mood.CALM.__dict__)  # building the dict compares the two keys once
+    Mood.CALM.__dict__ = fields
+    calls.clear()
+    running_bridge.renpy.store.mood = Mood.CALM
+
+    got = running_bridge.client.explain(variables=["mood"])["variables"]
+
+    assert got["mood"] == {"value": "Mood.CALM"}
+    assert calls == []
+
+
+def test_an_enum_whose_instance_dict_is_a_game_dict_is_read_without_its_methods(running_bridge):
+    import enum
+
+    calls = []
+
+    class Fields(dict):
+        def __len__(self):
+            calls.append("len")
+            raise RuntimeError("dict subclass __len__ ran")
+
+        def __bool__(self):
+            calls.append("bool")
+            raise RuntimeError("dict subclass __bool__ ran")
+
+    class Mood(enum.Enum):
+        CALM = 1
+
+    Mood.CALM.__dict__ = Fields(Mood.CALM.__dict__)
+    running_bridge.renpy.store.mood = Mood.CALM
+
+    got = running_bridge.client.explain(variables=["mood"])["variables"]
+
+    assert calls == []
+    assert got["mood"] == {"value": "Mood.CALM"}
+
+
+def test_a_path_step_never_compares_a_game_key_that_shares_a_hash(running_bridge):
+    calls = []
+
+    class Alias:
+        def __hash__(self):
+            return hash("hp")
+
+        def __eq__(self, other):
+            calls.append("eq")
+            return False
+
+    stats = {Alias(): 1}
+    stats["hp"] = 2  # building the dict compares the two keys once
+    calls.clear()
+    running_bridge.renpy.store.stats = stats
+
+    got = running_bridge.client.explain(variables=["stats.hp"])["variables"]
+
+    assert got == {"stats.hp": {"value": 2}}
+    assert calls == []
+
+
+def test_a_single_name_loop_keeps_a_leading_python_statement(running_bridge):
+    f = "game/list.rpy"
+    first = _script_node("SLPython", f, 3, code=types.SimpleNamespace(source="label_text = i"))
+    loop = _script_node("SLFor", f, 2, variable="i", expression="items", children=[first])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(screen="list")
+
+    assert [(node["kind"], node["text"]) for node in reply["nodes"]] == [
+        ("for", "i in items"), ("python", "label_text = i")]
+
+
+def test_a_tuple_loop_target_is_read_back_from_the_unpacking_statement(running_bridge):
+    f = "game/list.rpy"
+    store = running_bridge.renpy.store
+    store.item, store.key, store.quota = "stale", "stale", 2
+    check = _script_node("SLIf", f, 3, entries=[("item.count > quota and key", _node("SLBlock", children=[]))])
+    loop = _lowered_loop(f, 2, "key, (item)", "stock.items()", [check])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(screen="list")
+
+    assert [(node["kind"], node["depth"], node["text"]) for node in reply["nodes"]] == [
+        ("for", 0, "key, (item) in stock.items()"),
+        ("if", 1, "item.count > quota and key"),
+    ]
+    assert reply["values"] == {"quota": 2}
+
+
+def test_a_value_has_a_bounded_number_of_entries_in_all(running_bridge):
+    running_bridge.renpy.store.grid = [[list(range(40)) for _ in range(40)] for _ in range(40)]
+
+    got = running_bridge.client.explain(variables=["grid"])["variables"]["grid"]
+
+    flat = [cell for row in got["value"] for column in row for cell in (column if isinstance(column, list) else [column])]
+    assert "<...>" in flat and len(flat) < 1000
+    assert got["truncated"] is True
+
+
+def test_condition_values_past_the_byte_budget_are_named_as_cut(running_bridge, monkeypatch):
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_EXPLAIN_REPLY_BYTES", 200)
+    f = "game/a.rpy"
+    store = running_bridge.renpy.store
+    store.first, store.second = "x" * 150, "y" * 150
+    check = _script_node("If", f, 2, entries=[("first and second", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    reply = running_bridge.client.explain(label="start")
+
+    assert reply["values"] == {"first": "x" * 150}
+    assert reply["values_truncated"] == ["second"]
+
+
+def test_dict_keys_cut_to_the_same_text_stay_within_the_cap_and_name_their_cut_path(running_bridge):
+    long_list = list(range(50))
+    running_bridge.renpy.store.notes = {"k" * 300 + "a": long_list, "k" * 300 + "b": long_list}
+
+    got = running_bridge.client.explain(variables=["notes"])["variables"]["notes"]
+
+    keys = list(got["value"])
+    assert len(keys) == 2 and keys[1].endswith(" (2)")
+    assert all(len(key) <= 200 for key in keys), [len(key) for key in keys]
+    assert got["cut"] == ["notes.%s" % key for key in keys]
+
+
+def test_legacy_screen_parameters_are_names_too(running_bridge):
+    names = running_bridge.globs["_renforge_explain_parameter_names"]
+    legacy = types.SimpleNamespace(parameters=[("ready", None), ("title", "''")], extrapos="args", extrakw="kw")
+
+    assert names(legacy) == {"ready", "title", "args", "kw"}
+    assert names(_signature("ready")) == {"ready"}
+    assert names(None) == set()
+
+
+def test_many_names_for_one_wide_value_stay_inside_the_reply_cap(running_bridge):
+    """100 names for a grid of non-BMP strings would encode past the 64 MiB
+    frame cap; the reply stops at its byte budget and says it was cut."""
+    row = ["\U0001F600" * 200] * 40
+    grid = [list(row) for _ in range(10)]
+    store = running_bridge.renpy.store
+    names = ["grid_%03d" % number for number in range(100)]
+    for name in names:
+        setattr(store, name, grid)
+
+    reply = running_bridge.client.explain(variables=names)
+
+    assert reply["ok"] is True and reply["truncated"] is True
+    assert 0 < len(reply["variables"]) < 100
+    assert list(reply["variables"]) == names[:len(reply["variables"])]
+
+
+def test_names_a_screen_assigns_in_python_are_not_read_from_the_store(running_bridge):
+    f = "game/panel.rpy"
+    store = running_bridge.renpy.store
+    store.total, store.label_text, store.gold = 0, "stale", 4
+    ast = _node("SLScreen", children=[
+        _script_node("SLPython", f, 2, code=types.SimpleNamespace(source="total = gold * 2")),
+        _script_node("SLPython", f, 3, code=types.SimpleNamespace(source="label_text, _ = ('a', 1)\nif total:\n    pass")),
+        _script_node("SLPython", f, 4, code=types.SimpleNamespace(source="not python (")),
+        _script_node("SLIf", f, 5, entries=[("total > 3 and label_text and gold", _node("SLBlock", children=[]))]),
+    ])
+    _set_screens(running_bridge, {("panel", None): _screen((f, 1), ast=ast)})
+
+    assert running_bridge.client.explain(screen="panel")["values"] == {"gold": 4}
+
+
+def test_one_name_that_cannot_be_read_leaves_the_others_intact(running_bridge, monkeypatch):
+    read = running_bridge.globs["_renforge_explain_variable"]
+
+    def flaky(path):
+        if path.startswith("boom"):
+            raise KeyError(path)
+        return read(path)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_explain_variable", flaky)
+    store = running_bridge.renpy.store
+    store.points, store.boom = 5, 1
+    f = "game/a.rpy"
+    check = _script_node("If", f, 2, entries=[("boom and points > 3", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    got = running_bridge.client.explain(variables=["boom", "score"])
+
+    assert got["ok"] is True
+    assert got["variables"] == {"boom": {"error": "not readable (KeyError)"}, "score": {"value": 7}}
+    assert running_bridge.client.explain(label="start")["values"] == {"points": 5}
+
+
+def test_reading_an_object_never_runs_its_getattr_or_getattribute(running_bridge):
+    calls = []
+
+    class Lazy:
+        def __getattr__(self, name):
+            calls.append(("getattr", name))
+            raise KeyError(name)
+
+    class Spy:
+        def __init__(self):
+            self.shown = 1
+
+        def __getattribute__(self, name):
+            calls.append(("getattribute", name))
+            return object.__getattribute__(self, name)
+
+    class Holder:
+        default = Lazy()
+
+    store = running_bridge.renpy.store
+    store.holder, store.lazy, store.spy = Holder(), Lazy(), Spy()
+
+    got = running_bridge.client.explain(
+        variables=["holder.default", "lazy", "lazy.anything", "spy", "spy.shown", "score"])["variables"]
+
+    assert calls == []
+    assert got["holder.default"] == {"value": {"type": "Lazy", "fields": {}}}
+    assert got["lazy.anything"] == {"error": "no field anything"}
+    assert got["spy"] == {"value": {"type": "Spy", "fields": {"shown": 1}}}
+    assert got["spy.shown"] == {"value": 1}
+    assert got["score"] == {"value": 7}
+
+
+def test_screen_parameters_and_defaults_are_not_read_from_the_store(running_bridge):
+    f = "game/panel.rpy"
+    store = running_bridge.renpy.store
+    store.ready, store.shown, store.gold = False, False, 4
+    button = _script_node("SLDisplayable", f, 5, name="textbutton", positional=["'Go'"], keyword=[],
+                          children=[], location=(f, 5))
+    ast = _node("SLScreen", children=[
+        _script_node("SLDefault", f, 2, variable="shown", expression="True"),
+        _script_node("SLIf", f, 4, entries=[("ready and shown and gold", _node("SLBlock", children=[button]))]),
+    ])
+    _set_screens(running_bridge, {("panel", None): _screen((f, 1), ast=ast, parameters=_signature("ready"))})
+
+    assert running_bridge.client.explain(screen="panel")["values"] == {"gold": 4}
+    assert running_bridge.client.explain(source="game/panel.rpy:5")["values"] == {"gold": 4}
+
+
+def test_two_objects_that_point_at_each_other_are_read(running_bridge):
+    """Below the top level an object is `<type>`, so the loop never reaches `<cycle>`."""
+    class Node:
+        def __init__(self):
+            self.links = []
+
+    first, second = Node(), Node()
+    first.links.append(second)
+    second.links.append(first)
+    store = running_bridge.renpy.store
+    store.first, store.chain = first, {"first": first, "second": second}
+
+    got = running_bridge.client.explain(variables=["first", "first.links", "chain", "score"])["variables"]
+
+    assert got["first"] == {"value": {"type": "Node", "fields": {"links": ["<Node>"]}}}
+    assert got["first.links"] == {"value": ["<Node>"]}
+    assert got["chain"] == {"value": {"first": "<Node>", "second": "<Node>"}}
+    assert got["score"] == {"value": 7}
+
+
+def _watched_metaclass(calls, base=type):
+    """A metaclass whose ``__eq__`` and ``__hash__`` record the call and raise."""
+
+    class Watched(base):
+        def __eq__(cls, other):
+            calls.append("eq")
+            raise RuntimeError("metaclass __eq__ ran")
+
+        def __hash__(cls):
+            calls.append("hash")
+            raise RuntimeError("metaclass __hash__ ran")
+
+    return Watched
+
+
+def _screen_with_if(condition, keyword=()):
+    """A map screen whose button holds one `if condition` block setting *keyword* properties."""
+    f = "game/map.rpy"
+    block = _node("SLBlock", children=[], keyword=list(keyword))
+    button = _script_node("SLDisplayable", f, 3, name="button", positional=[], keyword=[], location=(f, 3),
+                          children=[_script_node("SLIf", f, 4, entries=[(condition, block)], location=(f, 4))])
+    return _screen((f, 1), ast=_node("SLScreen", children=[button]))
+
+
+def test_variables_with_another_selector_is_refused(running_bridge):
+    _set_script(running_bridge, {})
+
+    reply = running_bridge.client.explain(label="nope", variables=["score"])
+
+    assert reply["ok"] is False
+    assert "variables" in reply["error"] and "label" in reply["error"]
+    assert running_bridge.client.explain(search="x", variables=["score"])["ok"] is False
+    assert running_bridge.client.explain(query="x", variables=["score"])["ok"] is False
+
+
+def test_a_long_container_is_not_copied_in_full_to_list_its_first_entries(running_bridge):
+    taken = []
+
+    class Log(list):
+        def __iter__(self):
+            for item in list.__iter__(self):
+                taken.append(item)
+                yield item
+
+    running_bridge.renpy.store.log = Log(range(5000))
+
+    running_bridge.renpy.store.plain = list(range(5000))
+
+    got = running_bridge.client.explain(variables=["log", "plain"])["variables"]
+
+    # A game's own list class shows its type; its entries are read through list itself.
+    assert got["log"] == {"value": {"type": "Log", "entries": list(range(40))}, "size": 5000, "truncated": True}
+    assert taken == []
+    assert got["plain"] == {"value": list(range(40)), "size": 5000, "truncated": True}
+
+
+def _button(line, label, children=()):
+    """A textbutton *label* at *line* of game/menu.rpy, with *children*."""
+    f = "game/menu.rpy"
+    return _script_node("SLDisplayable", f, line, name="textbutton", positional=["'%s'" % label],
+                        keyword=[("action", "Return()")], children=list(children), location=(f, line))

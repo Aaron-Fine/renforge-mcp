@@ -276,7 +276,7 @@ class BridgeClient:
         limit: int | None = None,
         variables: list[str] | None = None,
     ) -> dict:
-        """Explain game content from the loaded syntax trees, without evaluating it.
+        """Explain game content from the loaded syntax trees, without evaluating its code.
 
         With no selector this indexes labels and screens, filtered by ``query``.
         ``label`` and ``screen`` name one definition; ``id`` names a control
@@ -297,7 +297,8 @@ class BridgeClient:
             payload["search"] = search
         if limit is not None:
             payload["limit"] = limit
-        if variables:
+        if variables is not None:
+            # An explicit empty list is sent so the bridge can refuse it.
             payload["variables"] = list(variables)
         return self._normalize_error_reply(self.request("explain", payload))
 
