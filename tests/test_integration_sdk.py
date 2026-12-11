@@ -7,7 +7,8 @@ Opt-in: these download/use a real Ren'Py SDK and invoke it. Enable with::
         tests/test_integration_sdk_live_demo_acceptance.py
 
 Optionally pin the version with ``RENFORGE_SDK_VERSION`` (default: the
-``DEFAULT_RENPY_VERSION`` RenForge ships with).
+``DEFAULT_RENPY_VERSION`` RenForge ships with). Tests built on the demo game
+use the engine it declares in ``renforge.json`` instead.
 Each test runs against a temp copy of the demo so the committed one is never
 polluted with compiled ``.rpyc``/cache artifacts.
 """
@@ -29,10 +30,15 @@ pytestmark = pytest.mark.skipif(
 _DEMO = Path(__file__).resolve().parents[1] / "examples" / "demo_game"
 
 
-@pytest.fixture(scope="module")
-def sdk():
+@pytest.fixture
+def sdk(request):
+    """The demo's pinned engine for demo-based tests, else ``RENFORGE_SDK_VERSION``."""
     from renforge.sdk import DEFAULT_RENPY_VERSION, get_or_install_sdk
 
+    # The demo pins its engine in renforge.json, so demo-based tests use that
+    # SDK; RENFORGE_SDK_VERSION selects the engine for any other test.
+    if "demo_copy" in request.fixturenames:
+        return get_or_install_sdk("stable", project_root=_DEMO)
     return get_or_install_sdk(os.environ.get("RENFORGE_SDK_VERSION", DEFAULT_RENPY_VERSION))
 
 
@@ -1314,3 +1320,33 @@ translate french strings:
         assert (session.temporary_savedir / 'persistent').is_file()
     assert not root.exists()
     assert snapshot() == before
+
+
+# --- engine selection ---
+
+
+def _installed_minor(sdk) -> tuple[int, int]:
+    """The (major, minor) of the engine actually installed at ``sdk.root``, read as the resolver reads it.
+
+    ``sdk.version`` is the version that was requested; a compatible SDK of a
+    newer patch, or one from RENPY_SDK_HOME, can be installed instead.
+    """
+    from renforge.sdk import _sdk_internal_version
+
+    installed = _sdk_internal_version(Path(sdk.root))
+    assert installed is not None, sdk
+    major, minor = installed.split(".")[:2]
+    return int(major), int(minor)
+
+
+def test_the_demo_runs_on_the_engine_it_pins(sdk, demo_copy: Path) -> None:
+    from renforge.sdk import bundled_engine_version
+
+    pinned = bundled_engine_version(demo_copy)
+    assert pinned == "8.5.3"
+    override = os.environ.get("RENPY_SDK_HOME")
+    if override:
+        # The documented precedence: the user's RENPY_SDK_HOME wins over the pin.
+        assert Path(sdk.root).resolve().is_relative_to(Path(override).expanduser().resolve()), sdk
+    else:
+        assert _installed_minor(sdk) == tuple(int(part) for part in pinned.split(".")[:2])

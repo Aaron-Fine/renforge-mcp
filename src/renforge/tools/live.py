@@ -52,7 +52,7 @@ from ..save_isolation import (
     select_host_slots,
     selector_error,
 )
-from ..sdk import get_or_install_sdk
+from ..sdk import get_or_install_sdk, require_supported_runtime
 from ..state_compact import (
     apply_serialization_limits,
     compact_state,
@@ -730,6 +730,13 @@ def launch_game(
             "error": f"{type(exc).__name__}: {exc}",
             "message": f"{type(exc).__name__}: {exc}",
         }
+
+    # Before reuse, SDK resolution or injection: a pre-8 game or SDK, or a
+    # malformed selector, must not download or write anything.
+    try:
+        require_supported_runtime(version, project_root=project.abs_root)
+    except LaunchError as exc:
+        return exc.to_dict()
 
     session_cfg = dict(session or {})
     knobs = {
@@ -2478,7 +2485,10 @@ def run_autopilot(project_path: str, version: str = "stable", max_runs: int = 16
     """Explore the game's branches and return a coverage/crash report."""
     try:
         project = RenpyProject(Path(project_path))
+        require_supported_runtime(version, project_root=project.abs_root)
         sdk = get_or_install_sdk(version, project_root=project.abs_root)
+    except LaunchError as exc:
+        return exc.to_dict()
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     # Autopilot launches its own throwaway sessions; free any manual one first.
