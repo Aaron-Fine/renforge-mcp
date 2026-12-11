@@ -25,6 +25,7 @@ init python:
     import collections
     import hashlib
     import hmac as _hmac
+    import inspect
     import json
     import math
     import os
@@ -7065,13 +7066,40 @@ init python:
         return built
 
 
-    def _renforge_click_drag(focus):
+    def _renforge_drag_click_args(clicked, widget):
+        """The arguments ``clicked`` takes: ``(widget,)``, ``()``, or None when unknown.
+
+        Read from the callable's signature, so the call form is chosen before
+        anything runs. None (no readable signature, or neither form binds)
+        leaves the choice to the engine's own try-and-retry.
+        """
+        signature = getattr(inspect, "signature", None)
+        if signature is None or not callable(clicked):
+            return None
+        try:
+            bound = signature(clicked)
+        except (TypeError, ValueError):
+            return None
+        for args in ((widget,), ()):
+            try:
+                bound.bind(*args)
+            except TypeError:
+                continue
+            return args
+        return None
+
+    def _renforge_click_drag(focus, grabbed=False):
         """Run a Drag's ``clicked`` callback as Ren'Py's ``Drag.event`` does.
 
-        The callback gets the Drag; one that takes no argument (a
-        ``TypeError``) is run again without it, as the engine retries.
-        Returns True when a callback ran; a returned value ends the
-        interaction. The callback runs with the focus's screen pushed.
+        The callback gets the Drag when its signature takes one argument,
+        nothing when it takes none, so it runs once and a ``TypeError`` it
+        raises itself reaches the caller unchanged. Only when the signature
+        cannot be read does the engine's own rule apply: try with the Drag,
+        then without it on ``TypeError``. ``grabbed`` is the click on a
+        draggable drag, which the engine calls directly, so a list of actions
+        (not callable) runs once with no argument. Returns True when a
+        callback ran; a returned value ends the interaction. The callback
+        runs with the focus's screen pushed.
         """
         widget = getattr(focus, "widget", None)
         clicked = getattr(widget, "clicked", None)
@@ -7079,10 +7107,17 @@ init python:
             return False
 
         def _run():
-            try:
-                called, rv = _renforge_call_action(clicked, (widget,))
-            except TypeError:
+            if grabbed and not callable(clicked):
                 called, rv = _renforge_call_action(clicked, ())
+            else:
+                args = _renforge_drag_click_args(clicked, widget)
+                if args is not None:
+                    called, rv = _renforge_call_action(clicked, args)
+                else:
+                    try:
+                        called, rv = _renforge_call_action(clicked, (widget,))
+                    except TypeError:
+                        called, rv = _renforge_call_action(clicked, ())
             if not called:
                 return False
             _renforge_end_action_result(rv)
@@ -7123,7 +7158,7 @@ init python:
         if "drop" not in payload:
             clicked = getattr(widget, "clicked", None)
             if clicked is not None:
-                if not _renforge_click_drag(focus):
+                if not _renforge_click_drag(focus, grabbed=True):
                     return _renforge_act_refusal("unsupported", interaction, wanted)
                 result["operation"] = "click"
                 return result

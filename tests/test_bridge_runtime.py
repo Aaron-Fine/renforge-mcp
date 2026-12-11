@@ -7995,6 +7995,83 @@ def test_a_drag_click_passes_the_drag_to_its_callback(running_bridge, monkeypatc
     assert clicks == [token]
 
 
+def _engine_run(action, *args):
+    """Ren'Py's ``behavior.run``: a list runs each item with the arguments, a callable is called."""
+    if isinstance(action, (list, tuple)):
+        rv = None
+        for item in action:
+            result = _engine_run(item, *args)
+            if result is not None:
+                rv = result
+        return rv
+    return action(*args)
+
+
+def _drag_focus(running_bridge, clicked):
+    """A focus on a drag whose ``clicked`` is *clicked*, with the engine's ``run`` installed."""
+    running_bridge.renpy.display.behavior.run = _engine_run
+    token = types.SimpleNamespace(drag_name="token", clicked=clicked)
+    return types.SimpleNamespace(widget=token), token
+
+
+@pytest.mark.parametrize("grabbed", [False, True])
+def test_a_drag_click_keeps_the_games_own_type_error_and_runs_once(running_bridge, grabbed):
+    """A TypeError raised inside ``clicked(drag)`` is the game's: no retry, no replaced message."""
+    calls = []
+
+    def clicked(drag):
+        calls.append(drag)
+        raise TypeError("the card has no suit")
+
+    focus, token = _drag_focus(running_bridge, clicked)
+    with pytest.raises(TypeError, match="the card has no suit"):
+        running_bridge.globs["_renforge_click_drag"](focus, grabbed=grabbed)
+    assert calls == [token]
+
+
+def test_a_drag_click_that_takes_either_form_runs_once(running_bridge):
+    calls = []
+
+    def clicked(drag=None):
+        calls.append(drag)
+        raise TypeError("the card has no suit")
+
+    focus, token = _drag_focus(running_bridge, clicked)
+    with pytest.raises(TypeError, match="the card has no suit"):
+        running_bridge.globs["_renforge_click_drag"](focus)
+    assert calls == [token]
+
+
+def test_a_grabbed_drag_click_runs_an_action_list_once_without_the_drag(running_bridge):
+    """The engine calls a draggable drag's ``clicked`` directly; a list is not callable, so it runs with no argument."""
+    calls = []
+
+    def note(drag=None):
+        calls.append(("note", drag))
+
+    def finish():
+        calls.append(("finish", None))
+
+    focus, _token = _drag_focus(running_bridge, [note, finish])
+    assert running_bridge.globs["_renforge_click_drag"](focus, grabbed=True) is True
+    assert calls == [("note", None), ("finish", None)]
+
+
+def test_a_drag_click_with_an_unreadable_signature_follows_the_engine(running_bridge):
+    """No signature to read: try with the drag, then without it, as Drag.event does."""
+    calls = []
+
+    class Opaque:
+        __signature__ = "unreadable"
+
+        def __call__(self):
+            calls.append("ran")
+
+    focus, _token = _drag_focus(running_bridge, Opaque())
+    assert running_bridge.globs["_renforge_click_drag"](focus) is True
+    assert calls == ["ran"]
+
+
 @pytest.mark.parametrize("phase,stop", [("ended", "end"), ("main_menu", "main_menu")])
 def test_native_skip_stops_at_lifecycle_boundaries(running_bridge, monkeypatch, phase, stop):
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
