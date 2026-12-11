@@ -63,6 +63,19 @@ def test_dialogue_what_drops_text_tags():
     assert paragraph["dialogue"]["what"] == "One\nTwo"
 
 
+def test_text_the_bridge_already_stripped_keeps_its_literal_braces():
+    """Stripping twice would drop an escaped brace: ``{{b}}`` is ``{b}`` once, nothing twice."""
+    plain = classify(_raw(plain_text=True, dialogue={"who": "GUIDE", "what": "Press {b} now"},
+                          readout=[{"screen": "hud", "text": "Score {b}"}]))
+    assert plain["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+    assert [item["text"] for item in plain["readout"]] == ["Score {b}"]
+    # A reply without the flag (an older bridge, a hand-built raw) is stripped here.
+    legacy = classify(_raw(dialogue={"who": None, "what": "Press {{b}} now"},
+                           readout=[{"screen": "hud", "text": "Score {{b}}"}]))
+    assert legacy["dialogue"]["what"] == "Press {b} now"
+    assert [item["text"] for item in legacy["readout"]] == ["Score {b}"]
+
+
 def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     from renforge.interaction import strip_text_tags
     assert strip_text_tags("Hello.{p=1.0}World") == "Hello.\nWorld"

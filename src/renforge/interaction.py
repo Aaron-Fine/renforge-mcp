@@ -427,6 +427,11 @@ def strip_text_tags(value: str) -> str:
     return "".join(out).strip()
 
 
+def _plain(raw: Mapping[str, Any], text: str) -> str:
+    """``text`` without text tags, unless the bridge already removed them (``plain_text``)."""
+    return text if raw.get("plain_text") is True else strip_text_tags(text)
+
+
 def _dialogue(raw: Mapping[str, Any]) -> dict[str, Any] | None:
     """The say window's ``who`` and ``what`` with text tags removed; None when neither is set."""
     dialogue = raw.get("dialogue")
@@ -434,10 +439,10 @@ def _dialogue(raw: Mapping[str, Any]) -> dict[str, Any] | None:
         return None
     who = dialogue.get("who") if isinstance(dialogue.get("who"), str) else None
     if isinstance(who, str):
-        who = strip_text_tags(who).strip() or None
+        who = _plain(raw, who).strip() or None
     what = dialogue.get("what") if isinstance(dialogue.get("what"), str) else None
     if isinstance(what, str):
-        what = strip_text_tags(what) or None
+        what = _plain(raw, what) or None
     if who is None and what is None:
         return None
     return {"who": who, "what": what}
@@ -454,7 +459,7 @@ def _readout(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
         text = item.get("text")
         if not isinstance(text, str):
             continue
-        text = strip_text_tags(text)
+        text = _plain(raw, text)
         if not text:
             continue
         if len(text) > READOUT_TEXT_LIMIT:

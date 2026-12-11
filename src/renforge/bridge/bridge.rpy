@@ -4882,6 +4882,8 @@ init python:
             who = speaker_from_store()
         if isinstance(what, builtins.str):
             what = _renforge_strip_say_tags(what) or None
+        if isinstance(who, builtins.str):
+            who = _renforge_strip_say_tags(who).strip() or None
         if who is None and what is None:
             return None
         return {"who": who, "what": what}
@@ -6191,6 +6193,9 @@ init python:
                 "readout_truncated": readout_truncated,
             },
             "frame_hash": None,
+            # Dialogue and readout text has its tags stripped here; the host
+            # must not strip it again (an escaped brace would be lost).
+            "plain_text": True,
         }
         reply["session_id"] = bridge.session_id if bridge is not None else None
         reply["seen"] = _renforge_seen_current()

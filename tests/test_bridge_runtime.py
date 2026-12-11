@@ -6058,6 +6058,28 @@ def test_say_tags_are_removed_before_the_snapshot(running_bridge):
     assert snapshot["dialogue"] == {"who": "GUIDE", "what": "Hello"}
 
 
+def test_an_escaped_brace_in_a_line_survives_the_snapshot(running_bridge):
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class ScreenDisplayable:
+        def __init__(self, scope):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = scope
+            self.widgets = {}
+            self.child = None
+            self.children = []
+
+    _showing(renpy, ScreenDisplayable({"who": "{b}GUIDE{/b}", "what": "Press {{b}} now"}))
+    raw = running_bridge.client.observe(screenshot=False)
+    assert raw["plain_text"] is True
+    assert classify(raw)["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+
+
 def test_action_runs_with_the_focus_screen_pushed(running_bridge):
     """Hide() reads the current screen. Running the action must push it first."""
     renpy = running_bridge.renpy
