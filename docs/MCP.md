@@ -683,8 +683,10 @@ elif snapshot["forward"] == "dismiss":
 ```
 
 `renforge_select_choice` accepts the same `observation_id` guard.
-`renforge_click_element` does not take one: guard it with `expected_frame_id`
-(the `frame_id` from `renforge_list_ui_elements`) and `interaction_id`.
+`renforge_click_element` does not take one: its guard is `expected_frame_id`
+(the `frame_id` from `renforge_list_ui_elements`), which refuses a frame that
+changed. Its `interaction_id` only correlates the business events and the
+reply; it guards nothing.
 
 ## Act
 
