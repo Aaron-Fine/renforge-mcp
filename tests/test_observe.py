@@ -1349,6 +1349,31 @@ def test_a_stuck_pause_nudge_is_retried_only_after_a_definite_refusal(monkeypatc
     assert nudges == [7] * expected
 
 
+def test_a_stuck_pause_nudge_refused_on_every_read_stops_after_a_few_tries(monkeypatch):
+    """A pause frame whose id changes on every read is refused stale each time; the nudge gives up."""
+    from renforge import progression
+
+    clock = _progression_clock(monkeypatch)
+    monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 1.0)
+    stuck = _raw(interaction=7, stable=False, unstable_reason="pause", say_dismiss="dismiss",
+                 session_id="s1", observation_id="o1")
+    nudges = []
+
+    def nudge(interaction):
+        nudges.append(interaction)
+        return {"ok": False, "error": "stale", "interaction": interaction}
+
+    class Client:
+        def progression(self, *args, **kwargs):
+            raise AssertionError("progression must not start from an unstable frame")
+
+    start = clock["now"]
+    result = progression.run_native_skip(Client(), lambda _shot: stuck, max_steps=5, deadline=start + 10.0,
+                                         total_deadline=start + 11.0, nudge=nudge)
+    assert len(nudges) == 3, len(nudges)
+    assert result["stop"] == "timeout"
+
+
 @pytest.mark.parametrize("record,expected", [
     ({"id": "op", "active": False, "stop": "error", "steps": 3, "error": "RuntimeError: walk failed"},
      {"ok": False, "stop": "error", "steps": 3, "error": "RuntimeError: walk failed"}),
