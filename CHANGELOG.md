@@ -31,8 +31,8 @@ versioning.
   game (`stale`) or an unsettled screen (`unstable`).
 - `renforge_select_choice` and `renforge_click_element` reply early with
   `{"ok": true, "nested_interaction": true, "command", "note"}` when the action
-  opens a nested interaction (a menu screen outside the game menu); observe to
-  see it.
+  opens a nested interaction (a menu screen outside the game menu), with the
+  caller's `interaction_id` when one was sent; observe to see it.
 - `renforge_poll_events` reports an `ending` event (`reason:
   "script_return"`) once a root script return reaches the main menu, and a
   `bridge.error` event (`where`, `error` cut to 300 characters) when the
