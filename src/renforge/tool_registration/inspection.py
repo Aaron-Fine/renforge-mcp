@@ -6,6 +6,8 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
+from ..bridge.client import BridgeNotRunningError
+
 TOOL_NAMES = (
     "renforge_diff_screenshots",
     "renforge_scene_tree",
@@ -47,6 +49,8 @@ def build_wrappers(context):
             else:
                 try:
                     after = live.screenshot_png(project_path)
+                except BridgeNotRunningError as exc:
+                    return {"ok": False, "code": exc.code, "error": str(exc)}
                 except FileNotFoundError:
                     return {"ok": False, "error": "no running game; call renforge_launch first"}
             return diff_images(before, after, threshold=threshold)
@@ -232,6 +236,8 @@ def build_wrappers(context):
                         rulers=rulers,
                         crosshair=(crosshair_x, crosshair_y) if crosshair_x >= 0 else None,
                     )
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             except FileNotFoundError:
                 return {"ok": False, "error": "no running game; call renforge_launch first"}
             except Exception as exc:  # pragma: no cover - defensive
