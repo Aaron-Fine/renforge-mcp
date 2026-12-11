@@ -344,7 +344,8 @@ class BridgeClient:
             payload["session_id"] = session_id
         if observation_id is not None:
             payload["observation_id"] = observation_id
-        if text is not None:
+        # A string input may become text on the bridge, so it carries submit too.
+        if text is not None or isinstance(input_value, str):
             payload["submit"] = submit
         if control_id is not None:
             payload["id"] = control_id

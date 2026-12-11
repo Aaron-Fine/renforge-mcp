@@ -770,6 +770,21 @@ def test_bridge_client_sends_an_act_payload_as_given_with_acts_reply_contract():
         "error": "lost", "ok": False, "action_outcome": "unknown", "retry_safe": False}
 
 
+def test_bridge_client_act_keeps_submit_for_a_string_input():
+    """A string ``input_value`` may become text on the bridge, so ``submit=False`` goes with it."""
+    requests = []
+
+    def handler(line, conn):
+        requests.append(json.loads(line))
+        conn.sendall(b'{"ok": true, "operation": "text"}\n')
+
+    thread, port, _sock = _start_test_server(handler)
+    BridgeClient(BridgeConfig(port=port, token="act-token")).act(
+        control_id="form/name", observation_id="o1", input_value="Jun", submit=False)
+    thread.join(timeout=1.0)
+    assert requests[0]["payload"] == {"observation_id": "o1", "id": "form/name", "input": "Jun", "submit": False}
+
+
 @pytest.mark.parametrize("hash_guard", [{"expected_screenshot": "ab" * 32}, {"expected_screenshot_hash": "ab" * 32}])
 def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypatch, hash_guard):
     """The descriptor also sets the coordinate space; dropping it for the hash would misplace the click."""
