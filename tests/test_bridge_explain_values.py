@@ -588,3 +588,55 @@ def test_dict_keys_cut_to_the_same_text_stay_within_the_cap_and_name_their_cut_p
     assert len(keys) == 2 and keys[1].endswith(" (2)")
     assert all(len(key) <= 200 for key in keys), [len(key) for key in keys]
     assert got["cut"] == ["notes.%s" % key for key in keys]
+
+
+def _lowered_loop(f, line, target, expression, children):
+    """A screen ``for`` with a tuple target as Ren'Py 8 parses it: a synthetic
+    variable, and a leading statement that unpacks it into the real target."""
+    unpack = _script_node("SLPython", f, line, code=types.SimpleNamespace(source="%s = _sl2_i" % target))
+    return _script_node("SLFor", f, line, variable="_sl2_i", expression=expression, children=[unpack] + children)
+
+
+def test_a_tuple_loop_target_is_read_back_from_the_unpacking_statement(running_bridge):
+    f = "game/list.rpy"
+    store = running_bridge.renpy.store
+    store.item, store.key, store.quota = "stale", "stale", 2
+    check = _script_node("SLIf", f, 3, entries=[("item.count > quota and key", _node("SLBlock", children=[]))])
+    loop = _lowered_loop(f, 2, "key, (item)", "stock.items()", [check])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(screen="list")
+
+    assert [(node["kind"], node["depth"], node["text"]) for node in reply["nodes"]] == [
+        ("for", 0, "key, (item) in stock.items()"),
+        ("if", 1, "item.count > quota and key"),
+    ]
+    assert reply["values"] == {"quota": 2}
+
+
+def test_a_control_in_a_tuple_loop_names_the_real_target(running_bridge):
+    f = "game/list.rpy"
+    store = running_bridge.renpy.store
+    store.item, store.ready = "stale", True
+    button = _script_node("SLDisplayable", f, 4, name="textbutton", positional=["key"], keyword=[],
+                          children=[], location=(f, 4))
+    check = _script_node("SLIf", f, 3, entries=[("item and ready", _node("SLBlock", children=[button]))])
+    loop = _lowered_loop(f, 2, "key, item", "stock.items()", [check])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(source="game/list.rpy:4")
+
+    assert reply["conditions"] == ["for key, item in stock.items()", "if item and ready"]
+    assert reply["values"] == {"ready": True}
+
+
+def test_a_single_name_loop_keeps_a_leading_python_statement(running_bridge):
+    f = "game/list.rpy"
+    first = _script_node("SLPython", f, 3, code=types.SimpleNamespace(source="label_text = i"))
+    loop = _script_node("SLFor", f, 2, variable="i", expression="items", children=[first])
+    _set_screens(running_bridge, {("list", None): _screen((f, 1), ast=_node("SLScreen", children=[loop]))})
+
+    reply = running_bridge.client.explain(screen="list")
+
+    assert [(node["kind"], node["text"]) for node in reply["nodes"]] == [
+        ("for", "i in items"), ("python", "label_text = i")]

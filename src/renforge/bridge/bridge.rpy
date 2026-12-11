@@ -6729,6 +6729,23 @@ init python:
         return text.strip()
 
 
+    def _renforge_explain_for_target(node):
+        """``(target, children)`` of a screen ``for``.
+
+        Ren'Py 8 parses a tuple target (``for key, item in stock``) into a
+        synthetic ``_sl2_i`` and a leading ``key, item = _sl2_i`` statement.
+        That statement's text is read back, never run, as the target, and
+        it is left out of the children; a single name is the variable."""
+        variable = _renforge_explain_str(getattr(node, "variable", None))
+        children = builtins.list(getattr(node, "children", None) or ())
+        if variable == "_sl2_i" and children and children[0].__class__.__name__ == "SLPython":
+            source = _renforge_explain_pysrc(getattr(children[0], "code", None)) or ""
+            target, sep, rest = source.rpartition("=")
+            if sep and target.strip() and rest.strip() == variable:
+                return " ".join(target.split()), children[1:]
+        return variable, children
+
+
     def _renforge_explain_screen_walk(nodes, depth, state):
         """Walk screen-language nodes; a node that cannot be read is skipped."""
         for node in nodes or ():
@@ -6763,9 +6780,9 @@ init python:
                 emit(state, depth, branch, loc, (cond_text + " : " + keywords) if keywords else cond_text)
                 _renforge_explain_screen_walk(getattr(entry[1], "children", None), depth + 1, state)
         elif kind == "SLFor":
-            text = "%s in %s" % (_renforge_explain_str(getattr(node, "variable", None)),
-                                 _renforge_explain_str(getattr(node, "expression", None)))
-            _renforge_explain_note(state, binds=getattr(node, "variable", None))
+            target, children = _renforge_explain_for_target(node)
+            text = "%s in %s" % (target, _renforge_explain_str(getattr(node, "expression", None)))
+            _renforge_explain_note(state, binds=target)
             emit(state, depth, "for", loc, text)
             _renforge_explain_screen_walk(children, depth + 1, state)
         elif kind == "SLUse":
@@ -6825,9 +6842,9 @@ init python:
                 branches.append((label, getattr(entry[1], "children", None)))
             return branches
         if kind == "SLFor":
-            label = "for %s in %s" % (_renforge_explain_str(getattr(node, "variable", None)),
-                                      _renforge_explain_str(getattr(node, "expression", None)))
-            return [(label, getattr(node, "children", None))]
+            target, children = _renforge_explain_for_target(node)
+            label = "for %s in %s" % (target, _renforge_explain_str(getattr(node, "expression", None)))
+            return [(label, children)]
         if kind == "SLUse":
             label = "use %s" % _renforge_explain_str(getattr(node, "target", None))
             return [(label, getattr(getattr(node, "block", None), "children", None))]
