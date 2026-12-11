@@ -14,7 +14,8 @@ versioning.
   `bounds_reason`). Each element gains `control_id` (a canonical
   `screen/...` id that the UI-element tools also accept), `operations`,
   `source` (`file:line`), `occurrences`, and `click_point` when a click point is
-  proven. Existing element ids keep their form.
+  proven. Existing element ids keep their form. A drawn button with no action
+  is listed with `enabled: false`.
 - `renforge_scene_tree` reports `input_candidates`: custom displayables that
   handle input themselves, with no inferred action.
 
@@ -42,8 +43,9 @@ versioning.
   `renforge_hover_element` refuses one with no bounds either.
 - `renforge_send_input` text replaces the focused input's text (a prefilled
   name included) and applies its allow/exclude/length filters; the reply
-  carries `replaced: true`. Text the input refuses returns `text_rejected`, and
-  an error raised by the input's value or callback is returned.
+  carries `replaced: true`, and `text=""` clears the input. Text the input
+  refuses returns `text_rejected`, and an error raised by the input's value or
+  callback is returned.
 - `renforge_click_at` accepts fractional coordinates, and a point outside the
   screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
   and `renforge_send_input` scroll) returns `point is outside the screenshot`.
