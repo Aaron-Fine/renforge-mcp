@@ -119,6 +119,11 @@ def _finish_from_status(result: dict[str, Any], status: Mapping[str, Any]) -> bo
 # after this is stuck, and a line the player can click past is clicked once.
 STUCK_PAUSE_SECONDS = 6.0
 
+# A stuck-pause nudge refused stale or unstable posted nothing and is tried
+# again, at most this many times: each try builds a full observation on the
+# game's main thread, and a frame that changes on every read is never accepted.
+NUDGE_ATTEMPTS = 3
+
 
 def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: float, total_deadline: float,
                     between: Callable[[], Any] | None = None,
@@ -133,7 +138,8 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     lasted ``STUCK_PAUSE_SECONDS``, timed from its first frame. It must post a guarded dismiss that accepts a
     pending pause (``dismiss_if(..., allow_pause=True)``); the plain guard
     refuses every unstable frame. A ``stale`` or ``unstable`` refusal posted
-    nothing, so the nudge is tried again on a later read.
+    nothing, so the nudge is tried again on a later read, up to
+    ``NUDGE_ATTEMPTS`` tries in all.
     """
     operation_id = uuid.uuid4().hex
     attempted = False
@@ -143,6 +149,7 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     pause_interaction: object = None
     pause_since: float | None = None
     nudged = False
+    nudge_refusals = 0
     result = {"ok": True, "stop": "timeout", "steps": 0, "observation": None, "mode": "skip"}
     try:
         while time.monotonic() < deadline:
@@ -181,8 +188,10 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
                             # A definite stale or unstable refusal posted
                             # nothing: a later read may try again. Any other
                             # outcome, a lost reply included, may have clicked.
-                            nudged = not (isinstance(sent, Mapping) and sent.get("ok") is False
-                                          and sent.get("error") in ("stale", "unstable"))
+                            refused = (isinstance(sent, Mapping) and sent.get("ok") is False
+                                       and sent.get("error") in ("stale", "unstable"))
+                            nudge_refusals += 1 if refused else 0
+                            nudged = not refused or nudge_refusals >= NUDGE_ATTEMPTS
                     else:
                         pause_interaction, pause_since = None, None
                     time.sleep(POLL_SECONDS)
