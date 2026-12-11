@@ -6182,6 +6182,48 @@ def test_terminal_return_requires_menu_confirmation_and_is_latched(running_bridg
     assert lifecycle() == {"phase": "main_menu", "ending": None}
 
 
+def test_a_bridge_fault_in_the_interaction_callback_never_reaches_the_game(running_bridge, monkeypatch):
+    """The engine calls start_interact_callbacks unguarded: a bridge fault there is reported, not raised."""
+    import sys
+    import threading
+
+    bridge = sys.modules["_renforge_runtime"].bridge
+
+    def broken():
+        raise RuntimeError("stamp failed " + "x" * 1000)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", broken)
+    request = types.SimpleNamespace(event=threading.Event(), command="click_element", result=None, error=None)
+    monkeypatch.setattr(bridge, "nested_reply_request", request)
+    callback = running_bridge.renpy.config.start_interact_callbacks[0]
+    before = bridge.observe_generation
+
+    callback()
+    assert bridge.observe_generation == before + 1
+    # A pending nested request is still answered.
+    assert request.event.is_set() and request.result["nested_interaction"] is True
+    # The same fault on the next interaction is not reported again.
+    callback()
+    assert bridge.observe_generation == before + 2
+    faults = [event for event in running_bridge.client.poll_events()["events"] if event["type"] == "bridge.error"]
+    assert len(faults) == 1, faults
+    assert faults[0]["where"] == "start_interact"
+    assert faults[0]["error"].startswith("RuntimeError: stamp failed") and len(faults[0]["error"]) <= 300
+
+
+def test_script_control_flow_in_the_interaction_callback_passes_through(running_bridge, monkeypatch):
+    renpy = running_bridge.renpy
+    JumpException = type("JumpException", (Exception,), {})
+    monkeypatch.setattr(renpy, "game", types.SimpleNamespace(JumpException=JumpException), raising=False)
+
+    def jump():
+        raise JumpException("elsewhere")
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", jump)
+    with pytest.raises(JumpException):
+        renpy.config.start_interact_callbacks[0]()
+
+
 def test_return_expression_exception_does_not_confirm_ending(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     context = types.SimpleNamespace(_main_menu=False, _menu=False)

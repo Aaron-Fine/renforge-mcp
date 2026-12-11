@@ -110,6 +110,7 @@ init python:
             self.pointer_click = None
             self.current_request = None
             self.nested_reply_request = None
+            self.last_callback_fault = None
             self.say_ended_generation = None
             self.pending_ending = None
             self.ending = None
@@ -7731,6 +7732,23 @@ init python:
             return recorded + interjection + raw
         return raw
 
+    def _renforge_callback_fault(bridge, where, exc):
+        """Report a bridge fault in an engine callback as one ``bridge.error`` event.
+
+        The text is cut to 300 characters. The same fault repeated on later
+        interactions is not reported again until a different one occurs.
+        """
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        if getattr(bridge, "last_callback_fault", None) == (where, text):
+            return
+        bridge.last_callback_fault = (where, text)
+        bridge.push_event("bridge.error", {"where": where, "error": text})
+
     def _renforge_install_callbacks(bridge):
         """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
         def _renforge_on_label(name, abnormal):
@@ -7829,21 +7847,35 @@ init python:
             return False  # not handled: let Ren'Py show its normal error screen
 
         def _renforge_on_start_interact():
+            """Count the interaction, stamp screens, confirm an ending, answer a nested request.
+
+            The engine calls this unguarded on every interaction, so a bridge
+            fault is reported as a ``bridge.error`` event and never reaches
+            the game; script control flow passes through.
+            """
             # Once per ui.interact, before the redraw loop. restart_interaction
             # stays inside that call and must not change the generation.
-            _renforge_ensure_after_load_hook()
             bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
-            _renforge_stamp_screens()
-            _renforge_commit_ending()
+            try:
+                _renforge_ensure_after_load_hook()
+                _renforge_stamp_screens()
+                _renforge_commit_ending()
+            except Exception as exc:
+                if _renforge_is_script_control_flow(exc):
+                    raise
+                _renforge_callback_fault(bridge, "start_interact", exc)
             # A handler whose action opened a nested interaction (ShowMenu
             # outside the game menu, call_in_new_context) would not return
             # until that interaction ends. Reply now; observe shows its state.
-            req = getattr(bridge, "nested_reply_request", None)
-            if req is not None and not req.event.is_set():
-                bridge.nested_reply_request = None
-                req.result = {"ok": True, "nested_interaction": True, "command": req.command,
-                              "note": "the action opened a nested interaction; observe to see it"}
-                req.event.set()
+            try:
+                req = getattr(bridge, "nested_reply_request", None)
+                if req is not None and not req.event.is_set():
+                    bridge.nested_reply_request = None
+                    req.result = {"ok": True, "nested_interaction": True, "command": req.command,
+                                  "note": "the action opened a nested interaction; observe to see it"}
+                    req.event.set()
+            except Exception as exc:
+                _renforge_callback_fault(bridge, "start_interact", exc)
 
         # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
         # no list; assigning one would not be called.
