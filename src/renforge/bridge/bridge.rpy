@@ -5425,7 +5425,6 @@ init python:
         return pairs, truncated
 
 
-    # Keysym modifiers a plain key press satisfies.
     def _renforge_key_bindings(inventory, limit=20):
         """A screen's own key bindings (`key "K_SPACE" action Return()`).
 
@@ -7777,6 +7776,7 @@ init python:
     def _renforge_install_callbacks(bridge):
         """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
         def _renforge_on_label(name, abnormal):
+            """Record the label reached as a ``label`` event; a new start or a load clears any ending."""
             bridge.current_label = name
             bridge.push_event("label", {"label": name})
             if name in ("start", "_after_load", "_after_warp", "_start_replay"):
@@ -7811,6 +7811,7 @@ init python:
                 pass
 
         def _renforge_on_say(event, **kwargs):
+            """Record each line once, as a ``say`` event with its speaker's display name."""
             # Callbacks fire several times per line ("begin"/"show"/"end"); record
             # the text once per line, on the first event that carries it.
             what = kwargs.get("what")
@@ -7861,6 +7862,7 @@ init python:
                     )
 
         def _renforge_exception_handler(short_msg, full_msg, traceback_fn):
+            """Report a game exception as an ``exception`` event, then defer to the previous handler."""
             bridge.pending_ending = None
             bridge.push_event("exception", {"short": short_msg, "full": full_msg})
             lines = [line.strip() for line in builtins.str(short_msg or "").splitlines() if line.strip()]
