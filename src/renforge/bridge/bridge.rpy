@@ -6642,21 +6642,26 @@ init python:
                     ):
                         result = builtins.dict(result)
                         result.setdefault("interaction_id", explicit_correlation)
-                    req.result = result
+                    # A nested interaction may have answered already (the
+                    # listener can be sending that reply): leave it alone.
+                    if not req.event.is_set():
+                        req.result = result
             except BaseException as exc:
+                answered = req.event.is_set()
                 if _renforge_is_script_control_flow(exc):
                     preserved_result = getattr(exc, "renforge_result", None)
-                    if isinstance(preserved_result, builtins.dict):
+                    if not answered and isinstance(preserved_result, builtins.dict):
                         preserved_result = builtins.dict(preserved_result)
                         preserved_result["ended_interaction"] = True
                         if explicit_correlation is not None:
                             preserved_result.setdefault("interaction_id", explicit_correlation)
                         req.result = preserved_result
-                    else:
+                    elif not answered:
                         req.result = {"ok": True, "ended_interaction": True}
                     propagate = exc
                 else:
-                    req.error = "%s: %s" % (type(exc).__name__, exc)
+                    if not answered:
+                        req.error = "%s: %s" % (type(exc).__name__, exc)
                     if not isinstance(exc, Exception):
                         # SystemExit and the like: answer, then let it through.
                         propagate = exc

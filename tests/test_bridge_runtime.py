@@ -6589,6 +6589,42 @@ def test_nested_interaction_replies_before_the_handler_returns(running_bridge):
     assert reply["nested_interaction"] is True
 
 
+@pytest.mark.parametrize("ending", ["returns", "raises"])
+def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_bridge, ending):
+    """The listener may already be sending the nested reply; the handler's own end leaves it alone."""
+    import sys
+
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    bridge = sys.modules["_renforge_runtime"].bridge
+    release = threading.Event()
+    seen = []
+
+    def handler(payload):
+        seen.append(bridge.current_request)
+        for callback in list(renpy.config.start_interact_callbacks):
+            callback()
+        release.wait(5)
+        if ending == "raises":
+            raise RuntimeError("the nested interaction failed later")
+        return {"ok": True, "late": True}
+
+    globs["_RENFORGE_HANDLERS"]["rf_nested"] = handler
+    try:
+        reply = running_bridge.client.request("rf_nested", {})
+        release.set()
+        deadline = time.monotonic() + 5
+        while bridge.current_request is seen[0] and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        release.set()
+        del globs["_RENFORGE_HANDLERS"]["rf_nested"]
+    assert reply["nested_interaction"] is True
+    assert bridge.current_request is not seen[0]
+    assert seen[0].result["nested_interaction"] is True and "late" not in seen[0].result
+    assert seen[0].error is None
+
+
 def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):
     """A lingering hide transform keeps the screen drawn, but it takes no input."""
     from renforge.interaction import classify
