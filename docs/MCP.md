@@ -711,11 +711,14 @@ menu screen outside the game menu), the tool replies early with
 A refusal that carries the current `observation` returns it classified and
 compact, as `renforge_observe` would. With text that several controls share,
 `renforge_select_choice` takes the listed `index` as well to pick among them.
-`renforge_click_element` takes no `observation_id`: guard it with
-`expected_frame_id` (the `frame_id` from `renforge_list_ui_elements`) and
-`interaction_id`.
-The interaction number alone does not identify the session (it starts again
-with each launch): pass `observation_id` or `session_id` with it.
+`renforge_select_choice` also takes `interaction`, `session_id` and
+`observation_id` from a snapshot, and refuses a stale one. The interaction
+number alone does not identify the session (it starts again with each
+launch): pass `observation_id` or `session_id` with it.
+`renforge_click_element` takes none of these: its guard is
+`expected_frame_id` (the `frame_id` from `renforge_list_ui_elements`), which
+refuses a frame that changed. Its `interaction_id` only correlates the
+business events and the reply; it guards nothing.
 
 `seen` is true when the current statement (a line, menu, or hub) already
 finished once since the game launched; loading a save does not reset it. Lines
@@ -726,6 +729,8 @@ retry loop after a bad ending.
 Controls from `renforge_observe` carry a `source` field: the `file:line` of the
 screen-language statement that built them, or null for controls built in
 Python.
+
+## Explain
 
 `renforge_explain` says where game content is defined and what it does. It
 reads the running game's loaded syntax trees without evaluating their code,
