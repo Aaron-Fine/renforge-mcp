@@ -708,9 +708,12 @@ Ren'Py itself does on every interaction. Pass at most one selector:
   from the screen the control is shown in through the screens it `use`s;
   `defined_in_screen` names the screen that holds the statement. When
   several paths lead to it (one screen used under both `if` and `else`), no
-  branch is claimed: `conditions` holds only what the paths share, `paths`
-  lists each (at most 8; `paths_truncated` says when there were more), and
-  `values` reads the conditions of all of them. A control built in Python
+  branch is claimed: `conditions` holds only the leading conditions all the
+  paths share (a shared condition after a point where they differ is not
+  repeated there), `paths` lists each distinct path (at most 8), and when
+  paths were left out `paths_truncated` is true and `conditions` is empty,
+  since a path not shown may share none of them. Either way `values` reads
+  the conditions of every listed path. A control built in Python
   has `statement: null` and a `reason`;
 - `source`: a `file:line`, such as a control's or input candidate's `source`.
   A screen-language statement is answered as for `id`, except that no host
