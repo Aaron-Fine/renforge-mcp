@@ -16,6 +16,9 @@ versioning.
   keeps that folder. It retries those files for 60 seconds instead of
   forever, then releases the project lock; the next launch reports a bridge
   file that is still there.
+- `renforge_stop` and the dashboard Stop button report the error that
+  stopping the session raised, instead of an `UnboundLocalError` from the
+  cleanup code.
 
 ## [0.7.6] - 2026-11-18
 
