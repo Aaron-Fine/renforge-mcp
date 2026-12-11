@@ -7640,3 +7640,91 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
 
     assert reply["ok"] is True
     assert reply["rescan_error"] == "OSError: savedir unreadable"
+
+
+class _CaughtSignals(list):
+    """Signals the stand-in main loop took; ``wait`` blocks until one is recorded."""
+
+    def __init__(self):
+        super().__init__()
+        self.recorded = threading.Event()
+
+    def wait(self, timeout: float = 10.0) -> bool:
+        return self.recorded.wait(timeout)
+
+
+def _catch_engine_signal(running_bridge, monkeypatch, signal):
+    """Let the stand-in main loop take ``signal`` the way Ren'Py's context loop would.
+
+    The drain answers the request before it re-raises, so a test waits on the
+    returned list before counting what was caught.
+    """
+    globs = running_bridge.globs
+    drain = globs["renforge_drain_bridge"]
+    caught = _CaughtSignals()
+
+    def drain_until_signal():
+        try:
+            drain()
+        except signal as exc:
+            caught.append(exc)
+            caught.recorded.set()
+
+    monkeypatch.setitem(globs, "renforge_drain_bridge", drain_until_signal)
+    return caught
+
+
+@pytest.mark.parametrize("name", ["RestartContext", "RestartTopContext", "FullRestartException",
+                                  "UtterRestartException", "QuitException",
+                                  "JumpOutException", "EndReplay"])
+def test_engine_restart_quit_start_and_end_replay_signals_are_control_flow(running_bridge, monkeypatch, name):
+    """A restart, quit, Start() or End Replay raised inside a request reaches the engine; it is not an error."""
+    signal = type(name, (Exception,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(**{name: signal}), raising=False)
+    is_control_flow = running_bridge.globs["_renforge_is_script_control_flow"]
+    assert is_control_flow(signal()) is True
+    assert is_control_flow(RuntimeError("boom")) is False
+
+
+@pytest.mark.parametrize("module,name", [("renpy.execution", "RestartContext"),
+                                         ("renpy.execution", "RestartTopContext"),
+                                         ("renpy.rollback", "RollbackException"),
+                                         ("renpy.rollback", "UnfreezeException")])
+def test_ren_py_8_5_signals_outside_renpy_game_reach_the_engine_with_a_reply(running_bridge, monkeypatch,
+                                                                             module, name):
+    """8.5 raises these from renpy.execution and renpy.rollback, as BaseException; a click still gets its reply."""
+    import sys
+
+    signal = type(name, (BaseException,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(), raising=False)
+    monkeypatch.setitem(sys.modules, module, types.SimpleNamespace(**{name: signal}))
+    assert running_bridge.globs["_renforge_is_script_control_flow"](signal()) is True
+    caught = _catch_engine_signal(running_bridge, monkeypatch, signal)
+
+    def click(payload):
+        raise signal()
+
+    monkeypatch.setitem(running_bridge.globs["_RENFORGE_HANDLERS"], "click_element", click)
+    reply = running_bridge.client.request("click_element", {"text": "Back"})
+
+    assert reply == {"ok": True, "ended_interaction": True}
+    assert caught.wait()
+    assert len(caught) == 1
+
+
+def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(running_bridge, monkeypatch):
+    """SystemExit and the like are not swallowed, but the request still gets a reply."""
+    class Stop(BaseException):
+        pass
+
+    caught = _catch_engine_signal(running_bridge, monkeypatch, Stop)
+
+    def click(payload):
+        raise Stop("shutting down")
+
+    monkeypatch.setitem(running_bridge.globs["_RENFORGE_HANDLERS"], "click_element", click)
+    reply = running_bridge.client.request("click_element", {"text": "Back"})
+
+    assert reply == {"error": "Stop: shutting down"}
+    assert caught.wait()
+    assert len(caught) == 1

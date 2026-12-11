@@ -526,6 +526,11 @@ versioning.
 
 ### Fixed
 
+- The bridge lets End Replay leave its context, and answers requests ended
+  by Ren'Py 8.5's restart, rollback and load signals (raised from
+  `renpy.execution` and `renpy.rollback` as `BaseException`): a Back button
+  clicked through the bridge used to roll back with no reply. Any other
+  `BaseException` a request raises is answered as an error and re-raised.
 - One-shot Ren'Py commands (lint, shadow lint, dumps, translation) also get a
   disposable `RENPY_PATH_TO_SAVES` and `RENPY_MULTIPERSISTENT`, and their
   save adapter sets the disposable savedir again just before persistent data
