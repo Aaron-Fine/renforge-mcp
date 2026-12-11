@@ -537,6 +537,45 @@ def test_hovering_a_semantic_control_another_control_covers_is_refused(running_b
     assert running_bridge.renpy._moves == []
 
 
+class IgnoreLayers(Exception):
+    """Named like Ren'Py's: a modal render grabbed the point."""
+
+
+def _modal_left_of_40(x, y, _screen):
+    """The engine hit test with a modal grabbing every point left of x=40."""
+    if x < 40:
+        raise IgnoreLayers()
+    return None
+
+
+def _semantic_modal_hotspot(running_bridge, monkeypatch, add_modal):
+    """The semantic hotspot at (0, 100, 60x40), a modal ``add_modal`` draws, and a hit test it grabs left of x=40."""
+    _acting_hotspot(running_bridge, monkeypatch)
+    screen_render = running_bridge.renpy.display.render.screen_render
+    add_modal(screen_render)
+    screen_render.focus_at_point = _modal_left_of_40
+    running_bridge.renpy._moves[:] = []
+    return running_bridge.client.list_ui_elements()[0]
+
+
+def test_hovering_a_semantic_control_skips_a_point_a_later_modal_takes(running_bridge, monkeypatch):
+    """A window modal drawn over the control's left part takes its centre: hover beside it."""
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch, lambda screen_render:
+        screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True)))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] >= 40, hovered
+
+
+def test_hovering_a_semantic_control_in_its_own_modal_screen_uses_its_centre(running_bridge, monkeypatch):
+    """The control's own modal screen grabs the point; its displayable still gets the event."""
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch,
+        lambda screen_render: setattr(screen_render, "modal", True))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] < 40, hovered
+
+
 # --- buttons without an action, and clearing an input ----------------------
 
 

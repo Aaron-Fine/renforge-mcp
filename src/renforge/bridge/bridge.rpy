@@ -1779,14 +1779,16 @@ init python:
             return False
         return left <= x < left + width and top <= y < top + height
 
-    def _renforge_engine_modal_blocked(owner, inventory):
+    def _renforge_engine_modal_blocked(owner, inventory, point=None):
         """Whether a modal screen hides ``owner``, by Ren'Py's own rule.
 
         ``Render.take_focuses`` walks renders in draw order; a modal render
         drops every focus collected before it (a ``"window"`` modal only those
         inside its rectangle). Apply that to where ``owner`` was drawn. A
         widget drawn in several places is hidden only if every copy is.
-        Returns None when there is no completed render to judge from.
+        With ``point`` (x, y), ask instead whether a later modal takes that
+        point from ``owner``. Returns None when there is no completed render
+        to judge from.
         """
         geometry = inventory["geometry"]
         if not geometry.get("available"):
@@ -1808,7 +1810,13 @@ init python:
                 # Drawn before it, an ancestor of it, or inside it: no effect.
                 if modal_path <= path or modal_path[:len(path)] == path:
                     continue
-                if kind == "full" or inside(occurrence.get("bounds"), rect):
+                if kind == "full":
+                    return True
+                if point is None and inside(occurrence.get("bounds"), rect):
+                    return True
+                if point is not None and rect is not None and (
+                        rect["x"] <= point[0] < rect["x"] + rect["width"]
+                        and rect["y"] <= point[1] < rect["y"] + rect["height"]):
                     return True
             return False
 
@@ -2785,10 +2793,11 @@ init python:
 
         Coverage does not probe semantic controls, whose actions bypass the
         pointer. A probe point is usable unless Ren'Py's hit test gives it to
-        another displayable; a point that hits nothing still reaches a game's
-        own displayable through its ``event``. Returns ``(x, y)``, True when
-        the engine cannot hit test (the usual point stands), or None when
-        another displayable takes every probe point.
+        another displayable or to a modal screen drawn over the control; a
+        point that hits nothing, or only the control's own modal screen,
+        still reaches a game's own displayable through its ``event``. Returns
+        ``(x, y)``, True when the engine cannot hit test (the usual point
+        stands), or None when nothing reaches the control at any probe point.
         """
         if element.get("click_point"):
             return True
@@ -2796,10 +2805,19 @@ init python:
         candidates = _renforge_point_candidates(element.get("bounds"))
         if not candidates:
             return True
+        inventory = None
         for candidate in candidates:
             hit = _renforge_render_hit(*candidate)
             if hit == "unavailable":
                 return True
+            if hit == "modal":
+                if widget is None:
+                    continue
+                if inventory is None:
+                    inventory = _renforge_scene_inventory()
+                if _renforge_engine_modal_blocked(widget, inventory, candidate) is False:
+                    return candidate
+                continue
             if not isinstance(hit, tuple) or hit[1] is widget:
                 return candidate
         return None
