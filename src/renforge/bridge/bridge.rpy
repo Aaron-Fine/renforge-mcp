@@ -7628,18 +7628,42 @@ init python:
                 texts.append(text)
         texts.extend(result.get("_conditions") or ())
         values = {}
+        budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
         for text in texts:
             for name in _renforge_condition_names(text):
                 if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or name.split(".")[0] in bound:
                     continue
                 read = _renforge_explain_read(name)
-                if "value" in read:
-                    values[name] = read["value"]
-                    if read.get("truncated") and cut is not None:
+                if "value" not in read:
+                    continue
+                if not _renforge_explain_spend(budget, read["value"]):
+                    # Past the reply's byte budget: named as cut, read it alone.
+                    if cut is not None and name not in cut:
                         cut.append(name)
+                    continue
+                values[name] = read["value"]
+                if read.get("truncated") and cut is not None:
+                    cut.append(name)
         return values
 
     _RENFORGE_EXPLAIN_VARIABLES_MAX = 100
+    # Bytes of encoded values one reply carries, across all names: each
+    # value is bounded on its own, but many names (or many names for one
+    # wide value) could still encode past the client's 64 MiB frame cap.
+    _RENFORGE_EXPLAIN_REPLY_BYTES = 16 * 1024 * 1024
+
+    def _renforge_explain_spend(budget, value):
+        """Take ``value``'s encoded size from ``budget`` (a one-item list).
+
+        The size is measured as the bridge sends replies: JSON with non-ASCII
+        escaped, so a character outside the BMP costs 12 bytes. False, with
+        nothing taken, when the value does not fit."""
+        size = len(json.dumps(value))
+        if size > budget[0]:
+            budget[0] = -1
+            return False
+        budget[0] -= size
+        return True
 
     def _renforge_h_explain(payload):
         """Explain game content from the loaded syntax trees, never evaluating it.
@@ -7648,7 +7672,8 @@ init python:
         as data; pass it alone) or one selector handled by
         ``_renforge_h_explain_selected``. Label, screen, control and source
         results also carry ``values``, the current values of the plain
-        variables their conditions read. Errors: ``variables must be a list
+        variables their conditions read. All the values in one reply share
+        ``_RENFORGE_EXPLAIN_REPLY_BYTES``. Errors: ``variables must be a list
         of names``, ``pass variables alone, ...`` and the selector errors."""
         payload = payload or {}
         if payload.get("variables") is not None:
@@ -7660,8 +7685,17 @@ init python:
                         "error": "pass variables alone, without label, screen, id, source, search or query"}
             wanted = names[:_RENFORGE_EXPLAIN_VARIABLES_MAX]
             # One name whose read fails is an error entry; the others still return.
-            return {"ok": True, "variables": {str(name): _renforge_explain_read(name) for name in wanted},
-                    "truncated": len(names) > len(wanted)}
+            reads = {}
+            budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
+            spent = False
+            for name in wanted:
+                read = _renforge_explain_read(name)
+                if not _renforge_explain_spend(budget, read):
+                    # The reply's byte budget is spent: this name and the rest are left out.
+                    spent = True
+                    break
+                reads[str(name)] = read
+            return {"ok": True, "variables": reads, "truncated": spent or len(names) > len(wanted)}
         result = _renforge_h_explain_selected(payload)
         if isinstance(result, builtins.dict) and result.get("ok") is not False:
             cut = []

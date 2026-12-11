@@ -513,8 +513,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "search": "Case-insensitive text to find in all loaded statements, including Python source.",
             "variables": (
                 "Store variable names or dotted fields to read as data, e.g. [\"day\", \"player.day\"]. "
-                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read; "
-                "with more, the reply has `truncated: true`."
+                "Pass it alone, without label, screen, id, source, search or query. At most 100 names are read, "
+                "and reading stops once the values reach 16 MiB encoded; names left out make the reply "
+                "`truncated: true`."
             ),
             "limit": "Maximum statements, nodes, or index entries to return (1-2000, default 200).",
         },

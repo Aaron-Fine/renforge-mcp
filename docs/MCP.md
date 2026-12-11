@@ -722,11 +722,13 @@ To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain
 variables their conditions read (a screen's loop variables, parameters and
 `default` names belong to the screen, not the store, and are left out), with
-`values_truncated` naming any value cut short. A name whose read fails is
+`values_truncated` naming any value cut short, or left out once the reply's
+values reach 16 MiB encoded (read those alone). A name whose read fails is
 left out of `values`. `variables=["day", "player.day"]` reads named store
 variables or dotted fields directly. Pass `variables` alone: combined with
 `label`, `screen`, `id`, `source`, `search` or `query` it is refused. It
-reads at most 100 names; with more, the reply carries `truncated: true`. A
+reads at most 100 names, and stops once its values reach 16 MiB encoded;
+names left out either way make the reply carry `truncated: true`. A
 name that cannot be read is an `error` entry of its own (`not a variable
 name`, `not defined`, `not data (<type>)`, `no field <name>`, or `not
 readable (<exception>)`); the other names still return.
