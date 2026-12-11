@@ -5249,3 +5249,28 @@ def test_project_relative_receipt_anchors_relative_paths_to_the_project(tmp_path
         ".renforge/scenes/a.json"
     )
     assert _project_relative_path(project, outside) == outside.resolve().as_posix()
+
+
+def test_start_closes_the_listener_when_bind_fails(tmp_path: Path, monkeypatch) -> None:
+    from renforge.editor import coordinator as coordinator_mod
+
+    project, _source = _make_project(tmp_path)
+    closed = []
+
+    class _Socket:
+        def __init__(self, *_args):
+            pass
+
+        def setsockopt(self, *_args):
+            pass
+
+        def bind(self, _address):
+            raise OSError(98, "Address already in use")
+
+        def close(self):
+            closed.append(True)
+
+    monkeypatch.setattr(coordinator_mod.socket, "socket", _Socket)
+    with pytest.raises(OSError):
+        EditorCoordinator(project, _make_sdk(tmp_path)).start()
+    assert closed == [True]

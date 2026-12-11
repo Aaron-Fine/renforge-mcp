@@ -2327,3 +2327,193 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert excinfo.value.code == "BRIDGE_TOKEN_INVALID"
     assert created and created[0] is not None
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
+
+
+@pytest.mark.parametrize(
+    ("removal_error", "reaped"),
+    [
+        (RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT"), True),
+        (FileNotFoundError("bridge file already gone"), False),
+    ],
+)
+def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
+    monkeypatch, tmp_path: Path, removal_error: Exception, reaped: bool
+) -> None:
+    # The reaper retried forever and removed the session root only after the
+    # bridge files, so an ownership conflict kept the temp folder and the
+    # project lock until RenForge exited.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    process = _FakeProcess()
+    process.returncode = 0
+
+    root_present_at_removal: list[bool] = []
+
+    def refuse(*_args, **_kwargs):
+        root_present_at_removal.append(session_root.exists())
+        raise removal_error
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", refuse)
+    # No real waiting: the reaper's retry window is already over.
+    monkeypatch.setattr(launcher, "_REAP_ARTIFACT_SECONDS", 0.0)
+    released = threading.Event()
+
+    class _Lock:
+        owned_session_id = "session"
+        is_deferred = False
+
+        def release(self) -> None:
+            released.set()
+
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+
+    if reaped:
+        assert released.wait(5.0)
+    assert not session_root.exists()
+    # The session folder went first, before any attempt on the bridge files.
+    assert root_present_at_removal and not any(root_present_at_removal)
+
+
+def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # The game is gone and the bridge files came off, but one file in the
+    # session folder was held open at the first removal. Nothing retried it.
+    # The folder is RenForge's own: retrying it must not keep the project
+    # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
+    import time
+
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    process = _FakeProcess()
+    process.returncode = 0
+    real_rmtree = launcher.shutil.rmtree
+    calls: list[int] = []
+
+    def held_once(path, *args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            real_rmtree(path, *args, **kwargs)
+
+    monkeypatch.setattr(launcher.shutil, "rmtree", held_once)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
+    released = threading.Event()
+
+    class _Lock:
+        owned_session_id = "session"
+        is_deferred = False
+
+        def release(self) -> None:
+            released.set()
+
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+
+    # Not deferred: the caller releases the lock at once.
+    assert lock.is_deferred is False and not released.is_set()
+    assert lock not in launcher._DEFERRED_LOCKS
+    give_up = time.monotonic() + 5.0
+    while session_root.exists() and time.monotonic() < give_up:
+        time.sleep(0.02)
+    assert not session_root.exists()
+    assert not released.is_set()
+
+
+class _FakeClock:
+    """A clock whose sleep only moves time forward, and runs a hook per sleep."""
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(len(self.sleeps))
+
+
+def test_failed_launch_cleanup_retries_a_session_folder_held_for_a_moment(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # A file in the session folder held open for a moment (a virus scan, an
+    # indexer) left the folder behind after a single removal attempt.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    real_remove = launcher._remove_session_root
+    attempts: list[int] = []
+
+    def held_three_times(path):
+        attempts.append(1)
+        return False if len(attempts) <= 3 else real_remove(path)
+
+    monkeypatch.setattr(launcher, "_remove_session_root", held_three_times)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
+    clock = _FakeClock()
+
+    left = launcher._finish_failed_launch_cleanup(
+        tmp_path,
+        session_root,
+        "session",
+        root_removed=False,
+        artifacts_removed=True,
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    assert left == []
+    assert not session_root.exists()
+    assert len(attempts) == 4
+    assert clock.sleeps == [0.1, 0.2, 0.4]
+
+
+def test_failed_launch_cleanup_reports_a_session_folder_it_cannot_remove(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    session_root.mkdir()
+    monkeypatch.setattr(launcher, "_remove_session_root", lambda _path: False)
+    artifact_calls: list[int] = []
+
+    def artifacts_clear_on_second_try(*_args, **_kwargs):
+        artifact_calls.append(1)
+        if len(artifact_calls) == 1:
+            raise RuntimeError("held open")
+        return True
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", artifacts_clear_on_second_try)
+    clock = _FakeClock()
+
+    with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
+        left = launcher._finish_failed_launch_cleanup(
+            tmp_path,
+            session_root,
+            "session",
+            root_removed=False,
+            artifacts_removed=False,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+    assert left == [f"session folder {session_root}"]
+    assert str(session_root) in caplog.text
+    # Bounded: it gave up once the window was over, backing off to 1 s, and
+    # stopped retrying the bridge files once they were gone.
+    assert clock.now >= launcher._REAP_ARTIFACT_SECONDS
+    assert clock.now < launcher._REAP_ARTIFACT_SECONDS + launcher._REAP_MAX_DELAY + 1e-9
+    assert max(clock.sleeps) == launcher._REAP_MAX_DELAY
+    assert len(artifact_calls) == 2
+
