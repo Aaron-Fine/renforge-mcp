@@ -2448,6 +2448,13 @@ init python:
             return _renforge_custom_action_value(widget)
         return None
 
+    def _renforge_focus_identity_action(focus):
+        """The action that identifies a control: a matched menu item's own action, else what a click runs."""
+        item_action = getattr(focus, "menu_item_action", None)
+        if item_action is not None:
+            return item_action
+        return _renforge_focus_action_value(focus)
+
     def _renforge_with_focus_screen(focus, fn):
         """Run ``fn`` with the focus's screen pushed, then pop it.
 
@@ -5259,7 +5266,12 @@ init python:
                     pairs[pairs.index(drawn)] = (_renforge_focus_clone(
                         drawn[0], drawn[0].widget, owner, action=action, menu_action=action), drawn[1])
                     continue
-            focus = types.SimpleNamespace(widget=None, screen=owner, action=action, menu_action=action)
+            # A clipped button runs its whole action list when clicked, as in
+            # the matched case; with no button, the item's action is all there is.
+            run = (_renforge_focus_action_value(types.SimpleNamespace(widget=button, screen=owner))
+                   if button is not None else None)
+            focus = types.SimpleNamespace(widget=None, screen=owner, action=action,
+                                          menu_action=action if run is None else run, menu_item_action=action)
             pairs.append((focus, {"screen": name, "layer": getattr(owner, "layer", None),
                 "role": "button", "type": "button", "text": caption,
                 "enabled": enabled, "clickable": enabled, "covered": False,
@@ -5306,7 +5318,11 @@ init python:
                     record["menu_index"] = index
                     record["text"] = caption
                     record["semantic"] = True
-                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=action)
+                    # Run what the button runs (`action [SetVariable(...),
+                    # i.action]` keeps its siblings); the item's own action
+                    # stays its identity, which a rebuilt list does not change.
+                    focus = _renforge_focus_clone(focus, widget, owner, action=action, menu_action=value,
+                                                  menu_item_action=action)
                     break
                 if _renforge_action_wraps(value, action):
                     # The item, but a click runs the game's own callback.
@@ -6191,7 +6207,7 @@ init python:
             "input_candidates": candidates,
             "lifecycle": reply["lifecycle"],
             "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
-            "actions": [id(_renforge_focus_action_value(focus)) for focus, _record in pairs],
+            "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
             "input_values": [getattr(getattr(focus, "widget", None), "content", None)
                              for focus, record in pairs if record.get("role") == "input"],
         }
