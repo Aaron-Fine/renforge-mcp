@@ -6382,6 +6382,26 @@ def test_a_bridge_fault_in_the_interaction_callback_never_reaches_the_game(runni
     assert len(again) == 2, again
 
 
+def test_two_faults_that_persist_in_separate_steps_are_each_reported_once(running_bridge, monkeypatch):
+    """Faults in the after-load hook and in stamping, on every interaction, do not flood bridge.error."""
+    callback = running_bridge.renpy.config.start_interact_callbacks[0]
+
+    def fails(message):
+        """A step that always raises ``message``."""
+        def step():
+            raise RuntimeError(message)
+        return step
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_ensure_after_load_hook", fails("hook failed"))
+    monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", fails("stamp failed"))
+    monkeypatch.setitem(running_bridge.globs, "_renforge_commit_ending", lambda: None)
+    for _interaction in range(3):
+        callback()
+    faults = [event["error"] for event in running_bridge.client.poll_events()["events"]
+              if event["type"] == "bridge.error"]
+    assert faults == ["RuntimeError: hook failed", "RuntimeError: stamp failed"]
+
+
 def test_script_control_flow_in_the_interaction_callback_passes_through(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     JumpException = type("JumpException", (Exception,), {})

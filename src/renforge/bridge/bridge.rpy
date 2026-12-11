@@ -110,7 +110,7 @@ init python:
             self.pointer_click = None
             self.current_request = None
             self.nested_reply_request = None
-            self.last_callback_fault = None
+            self.callback_faults = builtins.set()
             self.say_ended_generation = None
             self.pending_ending = None
             self.ending = None
@@ -7810,9 +7810,10 @@ init python:
     def _renforge_callback_fault(bridge, where, exc):
         """Report a bridge fault in an engine callback as one ``bridge.error`` event.
 
-        The text is cut to 300 characters. The same fault repeated on the
-        following interactions is reported once; after an interaction that
-        starts cleanly it is reported again.
+        The text is cut to 300 characters. Each fault repeated on the
+        following interactions is reported once, even while another fault
+        alternates with it; after an interaction that starts cleanly it is
+        reported again.
         """
         try:
             text = "%s: %s" % (type(exc).__name__, exc)
@@ -7820,9 +7821,15 @@ init python:
             text = type(exc).__name__
         if len(text) > 300:
             text = text[:297] + "..."
-        if getattr(bridge, "last_callback_fault", None) == (where, text):
+        reported = getattr(bridge, "callback_faults", None)
+        if not isinstance(reported, builtins.set):
+            reported = bridge.callback_faults = builtins.set()
+        if (where, text) in reported:
             return
-        bridge.last_callback_fault = (where, text)
+        if len(reported) >= 32:
+            # Faults whose text changes every time: keep the set small.
+            reported.clear()
+        reported.add((where, text))
         bridge.push_event("bridge.error", {"where": where, "error": text})
 
     def _renforge_install_callbacks(bridge):
@@ -7946,10 +7953,6 @@ init python:
                         raise
                     faulted = True
                     _renforge_callback_fault(bridge, "start_interact", exc)
-            if not faulted:
-                # A clean interaction ends a run of repeats; the fault is
-                # reported again if it comes back.
-                bridge.last_callback_fault = None
             # A handler whose action opened a nested interaction (ShowMenu
             # outside the game menu, call_in_new_context) would not return
             # until that interaction ends. Reply now; observe shows its state.
@@ -7967,7 +7970,12 @@ init python:
                     req.result = early
                     req.event.set()
             except Exception as exc:
+                faulted = True
                 _renforge_callback_fault(bridge, "start_interact", exc)
+            if not faulted:
+                # A clean interaction ends a run of repeats; a fault is
+                # reported again if it comes back.
+                bridge.callback_faults = builtins.set()
 
         # 8.1+ runs the list. 8.0 runs the single ``label_callback`` and has
         # no list; assigning one would not be called.
