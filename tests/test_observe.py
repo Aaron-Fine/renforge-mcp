@@ -1223,10 +1223,24 @@ def test_settle_starts_a_new_run_when_the_screenshot_shows_a_new_interaction(mon
     assert second >= progression.SETTLE_SAME_INTERACTION + 1, second
 
 
+def _progression_clock(monkeypatch):
+    """Give progression (only) a fake clock: each sleep moves it, so a slow runner changes nothing."""
+    from renforge import progression
+
+    clock = {"now": 1000.0}
+
+    def sleep(seconds):
+        clock["now"] += max(seconds, 0.001)
+
+    monkeypatch.setattr(progression, "time", SimpleNamespace(monotonic=lambda: clock["now"], sleep=sleep,
+                                                             time=lambda: 9000.0 + clock["now"]))
+    return clock
+
+
 def test_a_pause_that_outlasts_any_short_pause_is_clicked_past_once(monkeypatch):
     """A {w=1.0}{nw} line still pausing after a short pause is clicked past, not waited out."""
-    import time
     from renforge import progression
+    clock = _progression_clock(monkeypatch)
     monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 0.05)
     stuck = _raw(interaction=7, stable=False, unstable_reason="pause", say_dismiss="dismiss",
                  session_id="s1", observation_id="o1")
@@ -1244,12 +1258,12 @@ def test_a_pause_that_outlasts_any_short_pause_is_clicked_past_once(monkeypatch)
             raise AssertionError("progression must not start from an unstable frame")
 
     progression.run_native_skip(Client(), lambda shot: stuck, max_steps=5,
-                                deadline=time.monotonic() + 0.3, total_deadline=time.monotonic() + 0.4,
+                                deadline=clock["now"] + 0.3, total_deadline=clock["now"] + 0.4,
                                 nudge=nudge)
     assert verdicts == [None]
     # Without a way to click (no nudge), it only waits.
     waited = progression.run_native_skip(Client(), lambda shot: stuck, max_steps=5,
-                                         deadline=time.monotonic() + 0.1, total_deadline=time.monotonic() + 0.2)
+                                         deadline=clock["now"] + 0.1, total_deadline=clock["now"] + 0.2)
     assert waited["ok"] is True and waited["stop"] == "timeout"
     assert verdicts == [None]
 
@@ -1302,20 +1316,6 @@ def test_the_stuck_pause_timer_starts_when_the_pause_appears(monkeypatch):
     interaction, when = nudged_at[0]
     assert interaction == 9
     assert 3.0 + 1.5 <= when < 3.0 + 1.5 + 0.1, when
-
-
-def _progression_clock(monkeypatch):
-    """Give progression (only) a fake clock: each sleep moves it, so a slow runner changes nothing."""
-    from renforge import progression
-
-    clock = {"now": 1000.0}
-
-    def sleep(seconds):
-        clock["now"] += max(seconds, 0.001)
-
-    monkeypatch.setattr(progression, "time", SimpleNamespace(monotonic=lambda: clock["now"], sleep=sleep,
-                                                             time=lambda: 9000.0 + clock["now"]))
-    return clock
 
 
 @pytest.mark.parametrize("first,expected", [

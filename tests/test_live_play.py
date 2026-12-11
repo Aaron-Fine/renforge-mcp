@@ -174,6 +174,16 @@ def test_the_stuck_pause_nudge_asks_the_bridge_to_accept_a_pending_pause(monkeyp
         def poll_events(self, since=0, deadline=None):
             return {"events": [], "cursor": since}
 
+    # One fake clock for both modules, moved by every sleep: a slow runner
+    # cannot spend the budget before the pause counts as stuck.
+    clock = {"now": 1000.0}
+
+    def sleep(seconds):
+        clock["now"] += max(seconds, 0.001)
+
+    fake_time = SimpleNamespace(monotonic=lambda: clock["now"], sleep=sleep, time=lambda: 9000.0 + clock["now"])
+    monkeypatch.setattr(live, "time", fake_time)
+    monkeypatch.setattr(progression, "time", fake_time)
     monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 0.05)
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     monkeypatch.setattr(live, "_owned_session", lambda _path: None)
