@@ -13,6 +13,9 @@ versioning.
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 - Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` text needs
   the new `authorize=true`, because lint runs that text's init code.
+- Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
+  the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
+  `renforge_set_var` is classified mutating.
 - Write receipts always use `/`, and a savedir receipt inside the project is
   project-relative, like every other receipt.
 

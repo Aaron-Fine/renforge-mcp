@@ -64,7 +64,8 @@ The command is the same for every client. Example JSON configuration:
 }
 ```
 
-High-risk live tools, and `renforge_validate` with `staged` bytes, are
+High-risk live tools, `renforge_validate` with `staged` bytes, and
+`renforge_wait_until` with an `expr` are
 classified at invocation time. The default is
 `RENFORGE_POLICY=off` (record only). To enforce denials, set
 `RENFORGE_POLICY=enforce` in the MCP server environment and pass
@@ -373,7 +374,9 @@ load restarts the engine into the save, so the reply carries
 `restarting: true` and a null `restored_label`; read the label once the game
 answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
-120 seconds.
+120 seconds. An `expr` runs Python in the game, like `renforge_eval`, so under
+`RENFORGE_POLICY=enforce` it needs `authorize=true`; a `label` or `screen`
+wait does not.
 
 ## Pixel-perfect placement
 
