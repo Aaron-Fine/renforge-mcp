@@ -6960,7 +6960,9 @@ init python:
         so it is not. ``ctx`` lives for one request: ``memo`` holds each
         screen's paths, so a screen shared by many paths is searched once;
         ``open`` holds the screens being searched, and a ``use`` back into
-        one of them (a cycle) is not followed."""
+        one of them (a cycle) is not followed. In a cyclic ``use`` graph, a
+        screen memoised while a cycle was cut lacks the paths through that
+        cut; Ren'Py cannot show such a cycle unconditionally anyway."""
         if name in ctx["memo"]:
             return ctx["memo"][name]
         if name in ctx["open"]:
