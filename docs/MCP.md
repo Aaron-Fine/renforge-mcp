@@ -703,8 +703,12 @@ it is safe to call on a live game and works for games that ship only
   built it (`kind`, `file`, `line`, `positional`, `keywords` such as
   `action`), and the `if`/`for`/`use` `conditions` that enclose it, traced
   from the screen the control is shown in through the screens it `use`s;
-  `defined_in_screen` names the screen that holds the statement. A control
-  built in Python has `statement: null` and a `reason`;
+  `defined_in_screen` names the screen that holds the statement. When
+  several paths lead to it (one screen used under both `if` and `else`), no
+  branch is claimed: `conditions` holds only what the paths share, `paths`
+  lists each (at most 8; `paths_truncated` says when there were more), and
+  `values` reads the conditions of all of them. A control built in Python
+  has `statement: null` and a `reason`;
 - `source`: a `file:line`, such as a control's or input candidate's `source`.
   A screen-language statement is answered as for `id`; a script statement
   comes back under `script` with its full text, and a menu, `if` or `while`

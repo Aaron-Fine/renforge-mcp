@@ -378,17 +378,117 @@ def test_explain_control_follows_use_into_the_used_screen(running_bridge):
     assert reply["values"] == {"unlocked": True}
 
 
-def test_explain_control_does_not_follow_a_use_cycle(running_bridge):
+def _use(target, line=2, f="game/screens.rpy"):
+    """A plain `use target` with no inline block."""
+    return _script_node("SLUse", f, line, target=target, block=None)
+
+
+def _count_screen_lookups(running_bridge, monkeypatch):
+    """Record every screen-by-name lookup the trace makes."""
+    named = running_bridge.globs["_renforge_explain_screen_named"]
+    calls = []
+
+    def spy(name):
+        calls.append(name)
+        return named(name)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_explain_screen_named", spy)
+    return calls
+
+
+def test_explain_control_does_not_follow_a_use_cycle(running_bridge, monkeypatch):
     f = "game/screens.rpy"
-    looping = _screen((f, 1), ast=_node("SLScreen", children=[
-        _script_node("SLUse", f, 2, target="rf_hub", block=None)]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[_use("rf_hub"), _use("rf_side", 3)]))
+    side = _screen((f, 5), ast=_node("SLScreen", children=[_use("rf_hub", 6)]))
     widget = types.SimpleNamespace(_location=("game/elsewhere.rpy", 1))
-    _control_fixture(running_bridge, widget=widget, screens={("rf_hub", None): looping})
+    _control_fixture(running_bridge, widget=widget, screens={("rf_hub", None): hub, ("rf_side", None): side})
+    lookups = _count_screen_lookups(running_bridge, monkeypatch)
 
     reply = running_bridge.client.explain(id="door")
 
     assert reply["statement"] is None
     assert reply["reason"] == "location not found in screen definitions"
+    # Each screen is looked up once: a cycle back into an open screen is not followed.
+    assert sorted(lookups) == ["rf_hub", "rf_side"]
+
+
+def test_a_stale_id_on_shared_use_chains_searches_each_screen_once(running_bridge, monkeypatch):
+    """Fan-out 4, depth 9: 4**9 paths, but each screen is searched once per request."""
+    f = "game/chain.rpy"
+    screens = {}
+    for level in range(9):
+        name = "rf_hub" if level == 0 else "rf_level_%d" % level
+        screens[(name, None)] = _screen((f, level * 10 + 1), ast=_node("SLScreen", children=[
+            _use("rf_level_%d" % (level + 1), level * 10 + 2 + index, f) for index in range(4)]))
+    screens[("rf_level_9", None)] = _screen((f, 99), ast=_node("SLScreen", children=[]))
+    widget = types.SimpleNamespace(_location=("game/elsewhere.rpy", 1))
+    _control_fixture(running_bridge, widget=widget, screens=screens)
+    lookups = _count_screen_lookups(running_bridge, monkeypatch)
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["statement"] is None
+    assert len(lookups) == 10
+
+
+def test_a_parameter_of_a_middle_screen_is_not_read_from_the_store(running_bridge):
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Row'"], keyword=[],
+                          children=[], location=(f, 22))
+    row = _screen((f, 21), ast=_node("SLScreen", children=[button]))
+    panel = _screen((f, 11), parameters=types.SimpleNamespace(parameters={"ready": object()}),
+                    ast=_node("SLScreen", children=[
+                        _script_node("SLIf", f, 12, entries=[("ready and gold", _node("SLBlock", children=[
+                            _use("rf_row", 13)]))])]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[_use("rf_panel")]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): hub, ("rf_panel", None): panel, ("rf_row", None): row})
+    store = running_bridge.renpy.store
+    store.ready, store.gold = False, 3
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["use rf_panel", "if ready and gold", "use rf_row"]
+    assert reply["values"] == {"gold": 3}
+
+
+def test_a_screen_used_on_two_branches_reports_both_paths(running_bridge):
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Shared'"], keyword=[],
+                          children=[], location=(f, 22))
+    common = _screen((f, 21), ast=_node("SLScreen", children=[button]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[
+        _script_node("SLIf", f, 2, entries=[
+            ("rf_a", _node("SLBlock", children=[_use("rf_common", 3)])),
+            (None, _node("SLBlock", children=[_use("rf_common", 5)])),
+        ]),
+    ]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): hub, ("rf_common", None): common})
+    running_bridge.renpy.store.rf_a = False
+
+    reply = running_bridge.client.explain(id="door")
+
+    # Neither branch is claimed: the conditions are those both paths share.
+    assert reply["conditions"] == []
+    assert reply["paths"] == [["if rf_a", "use rf_common"], ["else", "use rf_common"]]
+    assert reply["values"] == {"rf_a": False}
+    assert "paths_truncated" not in reply
+
+
+def test_paths_past_the_cap_are_flagged(running_bridge):
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Shared'"], keyword=[],
+                          children=[], location=(f, 22))
+    common = _screen((f, 21), ast=_node("SLScreen", children=[button]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[_use("rf_common", line) for line in range(2, 14)]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): hub, ("rf_common", None): common})
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert len(reply["paths"]) == 8 and reply["paths_truncated"] is True
+    assert reply["conditions"] == ["use rf_common"]
 
 
 def test_explain_control_finds_a_statement_in_a_use_block(running_bridge):

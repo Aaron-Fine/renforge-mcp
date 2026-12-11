@@ -6900,27 +6900,17 @@ init python:
         return [(None, children)] if children is not None else []
 
 
-    def _renforge_explain_find(nodes, wanted, path, using=None):
-        """Depth-first search for the SLDisplayable at ``wanted``.
-
-        Returns ``(node, conditions, owner)``: ``owner`` is the
-        ``(name, variant, screen)`` a ``use`` led into that holds the node,
-        or None when the searched tree holds it. ``using``, the names of the
-        screens on the current path, turns on following ``use``: Ren'Py keeps
-        a used screen's tree apart from the statement's inline (transcluded)
-        block, so ``use name`` also searches that screen, once per path."""
+    def _renforge_explain_find(nodes, wanted, path):
+        """Depth-first search of one screen's own tree for the SLDisplayable
+        at ``wanted``; returns ``(node, conditions)`` or None."""
         for node in nodes or ():
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
                         and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
-                    return node, path, None
+                    return node, path
                 for label, children in _renforge_explain_branches(node):
                     next_path = path + [label] if label else path
-                    found = _renforge_explain_find(children, wanted, next_path, using)
-                    if found is not None:
-                        return found
-                if using is not None and node.__class__.__name__ == "SLUse":
-                    found = _renforge_explain_find_used(node, wanted, path, using)
+                    found = _renforge_explain_find(children, wanted, next_path)
                     if found is not None:
                         return found
             except Exception:
@@ -6928,26 +6918,101 @@ init python:
         return None
 
 
-    def _renforge_explain_find_used(node, wanted, path, using):
-        """Search the screen a ``use name`` statement shows, unless it is on the path already.
+    # Paths to one statement that explain(id) reports; the rest are flagged.
+    _RENFORGE_EXPLAIN_PATHS = 8
 
-        ``use expression ...`` names its screen only when it runs (its target
-        is a PyExpr, not a plain string), so it is not followed."""
-        target = getattr(node, "target", None)
-        if type(target) is not builtins.str or target in using:
-            return None
-        match = _renforge_explain_screen_named(target)
+
+    def _renforge_explain_add_path(found, item, ctx):
+        """Append ``item`` to ``found``, or flag ``ctx["more"]`` once it holds ``_RENFORGE_EXPLAIN_PATHS``."""
+        if len(found) >= _RENFORGE_EXPLAIN_PATHS:
+            ctx["more"] = True
+        else:
+            found.append(item)
+
+
+    def _renforge_explain_paths(name, wanted, ctx):
+        """Every path to the SLDisplayable at ``wanted`` in screen ``name``
+        and the screens it uses: ``(node, conditions, screens)`` items, the
+        ``screens`` entered on the way (this one first) as
+        ``(name, variant, screen)``.
+
+        Ren'Py keeps a used screen's tree apart from the ``use`` statement's
+        inline (transcluded) block, so a plain ``use name`` is followed into
+        that screen; ``use expression`` names its screen only when it runs,
+        so it is not. ``ctx`` lives for one request: ``memo`` holds each
+        screen's paths, so a screen shared by many paths is searched once;
+        ``open`` holds the screens being searched, and a ``use`` back into
+        one of them (a cycle) is not followed."""
+        if name in ctx["memo"]:
+            return ctx["memo"][name]
+        if name in ctx["open"]:
+            return []
+        match = _renforge_explain_screen_named(name)
         ast = getattr(match[2], "ast", None) if match is not None else None
-        if ast is None:
-            return None
-        using.add(target)
-        try:
-            found = _renforge_explain_find(getattr(ast, "children", None), wanted, path + ["use " + target], using)
-        finally:
-            using.discard(target)
-        if found is None:
-            return None
-        return found[0], found[1], found[2] or match
+        found = []
+        if ast is not None:
+            ctx["open"].add(name)
+            try:
+                _renforge_explain_collect(getattr(ast, "children", None), wanted, [], ctx, found)
+            finally:
+                ctx["open"].discard(name)
+        result = [(node, conditions, [match] + screens) for node, conditions, screens in found]
+        ctx["memo"][name] = result
+        return result
+
+
+    def _renforge_explain_collect(nodes, wanted, path, ctx, found):
+        """Add to ``found`` each path under ``nodes`` to the SLDisplayable at
+        ``wanted``, following ``use`` as ``_renforge_explain_paths`` says."""
+        for node in nodes or ():
+            try:
+                if (node.__class__.__name__ == "SLDisplayable"
+                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
+                    _renforge_explain_add_path(found, (node, path, []), ctx)
+                    continue
+                for label, children in _renforge_explain_branches(node):
+                    _renforge_explain_collect(children, wanted, path + [label] if label else path, ctx, found)
+                target = getattr(node, "target", None)
+                if node.__class__.__name__ == "SLUse" and type(target) is builtins.str:
+                    for inner, conditions, screens in _renforge_explain_paths(target, wanted, ctx):
+                        _renforge_explain_add_path(found, (inner, path + ["use " + target] + conditions, screens), ctx)
+            except Exception:
+                continue
+
+
+    def _renforge_explain_common(paths):
+        """The leading conditions every path in ``paths`` shares."""
+        shared = builtins.list(paths[0])
+        for path in paths[1:]:
+            size = 0
+            while size < len(shared) and size < len(path) and shared[size] == path[size]:
+                size += 1
+            shared = shared[:size]
+        return shared
+
+
+    def _renforge_explain_statement_reply(node, screen_name, conditions, screens):
+        """The reply for a statement found in ``screen_name``; ``screens`` are
+        the screens on its paths, whose parameters and defaults ``values`` skips."""
+        bound = builtins.set()
+        for screen in screens:
+            bound |= _renforge_explain_screen_locals(screen)
+        where = _renforge_explain_loc(node) or {}
+        return {
+            "defined_in_screen": screen_name,
+            "statement": {
+                "kind": _renforge_explain_name(getattr(node, "name", None)),
+                "file": where.get("file"),
+                "line": where.get("line"),
+                "positional": [_renforge_explain_text(item) for item in getattr(node, "positional", None) or ()],
+                "keywords": {
+                    _renforge_explain_str(pair[0]): _renforge_explain_text(pair[1])
+                    for pair in getattr(node, "keyword", None) or ()
+                },
+            },
+            "conditions": list(conditions),
+            "_bound": builtins.sorted(bound),
+        }
 
 
     def _renforge_explain_statement(wanted, host=None):
@@ -6955,45 +7020,35 @@ init python:
 
         With ``host``, the screen a control is shown in, the search starts
         there and follows its ``use`` statements, so the conditions include
-        the host's; otherwise, or when that finds nothing, each screen's own
-        tree is searched."""
-        searches = []
-        hosted = _renforge_explain_screen_named(host) if isinstance(host, builtins.str) else None
-        if hosted is not None:
-            searches.append((hosted, builtins.set([hosted[0]])))
+        the host's. When several paths lead to the statement (one screen used
+        under ``if`` and ``else``), none is claimed: ``conditions`` are those
+        they all share and ``paths`` lists each (``paths_truncated`` past
+        ``_RENFORGE_EXPLAIN_PATHS``). Without a host, or when that finds
+        nothing, each screen's own tree is searched."""
+        if isinstance(host, builtins.str):
+            ctx = {"memo": {}, "open": builtins.set(), "more": False}
+            found = _renforge_explain_paths(host, wanted, ctx)
+            if found:
+                node, _conditions, screens = found[0]
+                paths = [builtins.list(item[1]) for item in found]
+                reply = _renforge_explain_statement_reply(
+                    node, screens[-1][0], _renforge_explain_common(paths),
+                    [screen[2] for item in found for screen in item[2]])
+                if len(paths) > 1:
+                    reply["paths"] = paths
+                    reply["_paths"] = paths
+                if ctx["more"]:
+                    reply["paths_truncated"] = True
+                return reply
         seen = set()
-        for match in _renforge_explain_screens():
-            ast = getattr(match[2], "ast", None)
+        for screen_name, _variant, screen in _renforge_explain_screens():
+            ast = getattr(screen, "ast", None)
             if ast is None or id(ast) in seen:
                 continue
             seen.add(id(ast))
-            searches.append((match, None))
-        for match, using in searches:
-            ast = getattr(match[2], "ast", None)
-            if ast is None:
-                continue
-            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [], using)
-            if found is None:
-                continue
-            node, conditions, owner = found
-            screen_name, _variant, screen = owner or match
-            bound = _renforge_explain_screen_locals(screen) | _renforge_explain_screen_locals(match[2])
-            where = _renforge_explain_loc(node) or {}
-            return {
-                "defined_in_screen": screen_name,
-                "statement": {
-                    "kind": _renforge_explain_name(getattr(node, "name", None)),
-                    "file": where.get("file"),
-                    "line": where.get("line"),
-                    "positional": [_renforge_explain_text(item) for item in getattr(node, "positional", None) or ()],
-                    "keywords": {
-                        _renforge_explain_str(pair[0]): _renforge_explain_text(pair[1])
-                        for pair in getattr(node, "keyword", None) or ()
-                    },
-                },
-                "conditions": list(conditions),
-                "_bound": builtins.sorted(bound),
-            }
+            found = _renforge_explain_find(getattr(ast, "children", None), wanted, [])
+            if found is not None:
+                return _renforge_explain_statement_reply(found[0], screen_name, found[1], [screen])
         return {"statement": None, "reason": "location not found in screen definitions"}
 
 
@@ -7614,7 +7669,8 @@ init python:
         """Current values of the variables behind the conditions in a result.
 
         ``conditions`` are the conditions enclosing an explained control
-        (``"if x > 3"``, ``"for i in items"``); ``_conditions`` and ``_bound``
+        (``"if x > 3"``, ``"for i in items"``), or ``_paths`` holds them for
+        each path when there are several; ``_conditions`` and ``_bound``
         are the raw conditions and loop targets a label, screen or script
         walk recorded. A name whose read fails is left out; the names whose
         value was cut short, or left out once the values pass
@@ -7623,11 +7679,13 @@ init python:
         texts = []
         # Names a for loop binds are the loop's own, not store variables.
         bound = builtins.set(result.get("_bound") or ())
-        for text in result.get("conditions") or ():
-            if text.startswith("for "):
-                bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
-            else:
-                texts.append(text)
+        # A statement reached by several paths reads the conditions of each.
+        for path in result.get("_paths") or [result.get("conditions") or ()]:
+            for text in path:
+                if text.startswith("for "):
+                    bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
+                else:
+                    texts.append(text)
         texts.extend(result.get("_conditions") or ())
         values = {}
         budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
@@ -7712,6 +7770,7 @@ init python:
             # Walk notes feed values only; they are not part of the reply.
             result.pop("_conditions", None)
             result.pop("_bound", None)
+            result.pop("_paths", None)
         return result
 
     def _renforge_h_explain_selected(payload):
