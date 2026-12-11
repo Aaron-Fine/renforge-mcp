@@ -11,6 +11,11 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` now reads Ren'Py 8 lint lines (`game/script.rpy:12 message`,
+  with no colon after the line number) and reports their file and line.
+  Previously such a line was dropped, unless its text happened to contain
+  "error", "warning" or "info", in which case it was reported with no file and
+  line 0.
 - After a failed launch, RenForge removes its temporary session folder before
   the bridge files in `game/`, so a bridge file it cannot remove no longer
   keeps that folder. Once the game has exited it retries whichever of the two
