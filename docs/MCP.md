@@ -675,11 +675,15 @@ live tools answer `ok=false` with `code="NO_RUNNING_GAME"` (start one with
 ```python
 snapshot = renforge_observe(project_path=project, screenshot=False)
 if snapshot["forward"] == "choose":
-    renforge_select_choice(project_path=project, text="Branch B",
-                           observation_id=snapshot["observation_id"])
+    chosen = snapshot["controls"][0]
+    renforge_act(project_path=project, observation_id=snapshot["observation_id"],
+                 id=chosen["id"])
 elif snapshot["forward"] == "dismiss":
     renforge_act(project_path=project, observation_id=snapshot["observation_id"])
 ```
+
+`renforge_select_choice` and `renforge_click_element` accept the same
+`observation_id` guard.
 
 ## Act
 
@@ -701,7 +705,9 @@ It takes the `observation_id` the action was chosen from and one of:
   own interface button, which can save, load, open a menu, or quit), with an
   optional `value`: text for an input field (submitted with Enter), a number
   for a bar, `{"x", "y"}` for a viewport, or a control id for a drag's drop
-  target (an empty string drops on nothing). A viewport update that ends the
+  target (an empty string drops on nothing). A drop checks the target's
+  eligibility and runs the drag's callbacks; it does not move a pointer along
+  a trajectory. A viewport update that ends the
   interaction after its first axis reports `interrupted` and `skipped_axes`;
 - `key/<name>` for a physical key (a-z, arrows, escape, return, space, tab),
   with `value` true to hold or false to release (omit it for a tap);
