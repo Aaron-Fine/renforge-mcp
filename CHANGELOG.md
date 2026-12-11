@@ -526,6 +526,17 @@ versioning.
 
 ### Fixed
 
+- Control discovery (review fixes from the play-loop collector): a repeated
+  control's id skips one a named control already holds; `{{`/`}}` are read
+  during the tag scan, so private-use characters survive; a menu action
+  nested in an action list (`action [[item.action]]`) matches its entry;
+  published UI-element ids resolve before canonical control ids, and those
+  before widget names; screenshot points are bounded before rounding
+  (x=99.75 on a 100 px image is inside); text sent to an input the game made
+  not editable returns `text_rejected`; a hover probe a later modal screen
+  takes does not reach the control; focus masks are scanned again on a new
+  frame; `renforge_scene_tree` reports controls the 400-control cap left out
+  as `omitted.by_reason.max_controls`, counted once.
 - A launch delegated to the dashboard sends this server's startup deadline
   (`RENFORGE_STARTUP_TIMEOUT`, default 180 s) when the caller gave none,
   instead of letting the dashboard use its own environment's value.

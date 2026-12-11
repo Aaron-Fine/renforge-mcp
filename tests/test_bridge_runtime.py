@@ -3366,6 +3366,46 @@ def test_list_ui_elements_uses_owning_screen_for_named_textbutton_widget_id(runn
     assert element["id"] == "rf_tools"
 
 
+def test_a_published_id_wins_over_another_control_named_the_same(running_bridge):
+    """Two screens name a widget ``ok``: ``id="ok"`` is the first, ``ok#2`` the second."""
+    renpy = running_bridge.renpy
+    focuses = []
+    for screen_name, y in (("first", 10), ("second", 60)):
+        named = _FakeWidget("OK")
+        button = _FakeWidget("OK")
+        button.child = named
+        focus = _FakeFocus("OK", 10, y, 100, 30, widget=button)
+        focus.screen = types.SimpleNamespace(screen_name=(screen_name, None), widgets={"ok": named})
+        focuses.append(focus)
+    renpy.display.focus.focus_list[:] = focuses
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+
+    elements = running_bridge.client.list_ui_elements()
+    assert [(element["id"], element["widget_id"]) for element in elements] == [("ok", "ok"), ("ok#2", "ok")]
+    for wanted, screen in (("ok", "first"), ("ok#2", "second")):
+        _focus, element, error = resolve({"id": wanted}, "click_element")
+        assert error is None and element["screen"] == screen
+    # A canonical control id still resolves when no published id matches.
+    _focus, element, error = resolve({"id": "second/ok"}, "click_element")
+    assert error is None and element["id"] == "ok#2"
+
+
+def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge):
+    """Widget ``door`` has control id ``hub/door``; another widget named ``hub/door`` does not take it."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(object(), door), (object(), named)]
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    _focus, element, error = resolve({"id": "hub/hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    # Published ids are unique; with "hub/door" published elsewhere, the control id is the alias.
+    named["id"] = "hub.door"
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is door, error
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
@@ -7824,3 +7864,55 @@ def test_an_older_engine_line_is_reported_as_written_without_running_game_code(r
     on_say("begin", interact=True, type="say")
     assert counter["value"] == 1
     assert bridge.last_say == "Line [next_line_number()].{fast} More [next_line_number()]."
+
+
+def test_a_menu_button_whose_action_is_nested_in_a_list_is_its_entry(running_bridge):
+    """Ren'Py runs nested action lists, so ``action [[item.action]]`` selects the item."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    menu_items = [
+        types.SimpleNamespace(caption="Alpha choice", action=object()),
+        types.SimpleNamespace(caption="Beta choice", action=object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    for focus in focus_list[1:3]:
+        focus.screen_name = "story_menu"
+        focus.screen = menu
+    focus_list[1].widget.clicked = menu_items[0].action
+    focus_list[2].widget.clicked = [[object(), menu_items[1].action]]
+
+    assert running_bridge.client.list_menu_choices() == [
+        {"index": 0, "text": "Alpha choice", "screen": "story_menu"},
+        {"index": 1, "text": "Beta choice", "screen": "story_menu"},
+    ]
+
+
+def test_a_new_frame_scans_focus_masks_again(running_bridge, monkeypatch):
+    """A mask that changes shape within one interaction: the old frame's point is not reused."""
+    globs = running_bridge.globs
+    renpy = running_bridge.renpy
+    photo = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask="portrait mask.webp"))
+    region = {"x": (1200, 1500)}
+
+    def hit(x, y):
+        if region["x"][0] <= x < region["x"][1] and 100 <= y < 500:
+            return ("displayable", photo)
+        return "none"
+
+    monkeypatch.setitem(globs, "_renforge_render_hit", hit)
+    monkeypatch.setitem(globs, "_renforge_engine_focus_ids", lambda: set())
+    monkeypatch.setattr(renpy.display, "render", types.SimpleNamespace(screen_render=object()), raising=False)
+    screen = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+
+    def scan():
+        element = {"enabled": True, "bounds": dict(screen)}
+        globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=photo), element)])
+        return element
+
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    region["x"] = (600, 900)  # no fixed probe lands here
+    # The same frame still reuses its scan.
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    renpy.display.render.screen_render = object()
+    moved = scan()
+    assert moved["clickable"] is True and 600 <= moved["click_point"]["x"] < 900

@@ -152,13 +152,20 @@ def assign_control_ids(elements: list[Mapping[str, Any]]) -> list[dict[str, Any]
         drafts.append((base, source, image, screen, role, synthetic, element))
 
     used: dict[str, int] = {}
+    emitted: set[str] = set()
     assigned: list[dict[str, Any]] = []
     for base, source, image, screen, role, synthetic, element in drafts:
         if source in {"action", "drag"} and split_counts.get(base, 0) > 1 and image:
             base = f"{base}/{image}"
-        count = used.get(base, 0)
-        used[base] = count + 1
-        control_id = base if count == 0 else f"{base}#{count + 1}"
+        # A repeat takes the next number no earlier control already holds: a
+        # widget may be named like a numbered repeat ("GameAction#2").
+        count = used.get(base, 0) + 1
+        control_id = base if count == 1 else f"{base}#{count}"
+        while control_id in emitted:
+            count += 1
+            control_id = f"{base}#{count}"
+        used[base] = count
+        emitted.add(control_id)
         record = dict(element)
         record["id"] = control_id
         record["role"] = role
@@ -357,21 +364,30 @@ def strip_text_tags(value: str) -> str:
     """
     if not isinstance(value, str) or not value:
         return ""
-    protected = value.replace("{{", "\ue000").replace("}}", "\ue001")
     out: list[str] = []
     index = 0
-    length = len(protected)
+    length = len(value)
     while index < length:
-        start = protected.find("{", index)
+        start = value.find("{", index)
+        close = value.find("}}", index)
+        if close >= 0 and (start < 0 or close < start):
+            # A doubled closing brace outside a tag is one literal brace.
+            out.append(value[index:close] + "}")
+            index = close + 2
+            continue
         if start < 0:
-            out.append(protected[index:])
+            out.append(value[index:])
             break
-        out.append(protected[index:start])
-        end = protected.find("}", start + 1)
+        out.append(value[index:start])
+        if value.startswith("{{", start):
+            out.append("{")
+            index = start + 2
+            continue
+        end = value.find("}", start + 1)
         if end < 0:
-            out.append(protected[start:])
+            out.append(value[start:])
             break
-        body = protected[start + 1 : end]
+        body = value[start + 1 : end]
         kind = body[1:] if body.startswith("/") else body
         if kind.startswith("="):
             kind = ""
@@ -384,7 +400,7 @@ def strip_text_tags(value: str) -> str:
             probe = kind[1:] if kind.startswith("#") else kind
             tag = bool(probe) and probe.replace("_", "a").isalnum() and not probe[0].isdigit()
         if not tag:
-            out.append(protected[start : end + 1])
+            out.append(value[start : end + 1])
         elif body.startswith("/"):
             pass
         elif kind in ("p", "vspace"):
@@ -392,7 +408,7 @@ def strip_text_tags(value: str) -> str:
         elif kind == "space":
             out.append(" ")
         index = end + 1
-    return "".join(out).replace("\ue000", "{").replace("\ue001", "}").strip()
+    return "".join(out).strip()
 
 
 def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, Any]]:

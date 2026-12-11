@@ -828,11 +828,15 @@ init python:
     def _renforge_replace_input_text(widget, text):
         """Put `text` in the field, dropping whatever was already there.
 
-        Returns the stored string, False when the field rejects it, or None
-        when this widget has no Ren'Py input value to replace. An error from
-        the game's own callback (the InputValue's ``set_text``, which
-        ``update_text`` runs) propagates, so the reply names it.
+        Returns the stored string, False when the field rejects it (a field
+        the game made not editable rejects any text), or None when this
+        widget has no Ren'Py input value to replace. An error from the game's
+        own callback (the InputValue's ``set_text``, which ``update_text``
+        runs) propagates, so the reply names it.
         """
+        # update_text(..., True) would make an inactive field editable.
+        if not getattr(widget, "editable", True):
+            return False
         filtered = _renforge_input_filtered(widget, text)
         if text and not filtered:
             return False
@@ -995,18 +999,19 @@ init python:
                 ):
                     return {"ok": False, "error": "drag points must be numeric"}
                 try:
-                    point_x = int(round(float(raw_x)))
-                    point_y = int(round(float(raw_y)))
+                    exact_x, exact_y = float(raw_x), float(raw_y)
+                    point_x, point_y = int(round(exact_x)), int(round(exact_y))
                 except (TypeError, ValueError, OverflowError):
                     return {"ok": False, "error": "drag points must be numeric"}
                 if point_x < 0 or point_y < 0:
                     return {"ok": False, "error": "drag coordinates must be non-negative"}
+                # Screenshot bounds are checked on the exact point, before rounding.
                 point_x, point_y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-                    point_x, point_y, coordinate_space, frame_data
+                    exact_x, exact_y, coordinate_space, frame_data
                 )
                 if coordinate_error is not None:
                     return {"ok": False, "error": coordinate_error}
-                logical_points.append([point_x, point_y])
+                logical_points.append([int(round(point_x)), int(round(point_y))])
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
             interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1089,7 +1094,8 @@ init python:
             raw_x, raw_y = scroll.get("x"), scroll.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "scroll requires numeric x and y"}
         if x < 0 or y < 0:
@@ -1120,11 +1126,13 @@ init python:
         frame_data = None
         if coordinate_space == "screenshot":
             frame_data = renpy.screenshot_to_bytes(None)
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
         if pygame is None:
             return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
         interface = getattr(getattr(renpy, "display", None), "interface", None)
@@ -1809,14 +1817,16 @@ init python:
             return False
         return left <= x < left + width and top <= y < top + height
 
-    def _renforge_engine_modal_blocked(owner, inventory):
+    def _renforge_engine_modal_blocked(owner, inventory, point=None):
         """Whether a modal screen hides ``owner``, by Ren'Py's own rule.
 
         ``Render.take_focuses`` walks renders in draw order; a modal render
         drops every focus collected before it (a ``"window"`` modal only those
         inside its rectangle). Apply that to where ``owner`` was drawn. A
         widget drawn in several places is hidden only if every copy is.
-        Returns None when there is no completed render to judge from.
+        With ``point`` (x, y), ask instead whether a later modal takes that
+        point from ``owner``. Returns None when there is no completed render
+        to judge from.
         """
         geometry = inventory["geometry"]
         if not geometry.get("available"):
@@ -1838,7 +1848,13 @@ init python:
                 # Drawn before it, an ancestor of it, or inside it: no effect.
                 if modal_path <= path or modal_path[:len(path)] == path:
                     continue
-                if kind == "full" or inside(occurrence.get("bounds"), rect):
+                if kind == "full":
+                    return True
+                if point is None and inside(occurrence.get("bounds"), rect):
+                    return True
+                if point is not None and rect is not None and (
+                        rect["x"] <= point[0] < rect["x"] + rect["width"]
+                        and rect["y"] <= point[1] < rect["y"] + rect["height"]):
                     return True
             return False
 
@@ -1885,7 +1901,7 @@ init python:
 
     # Hit tests for one grid over the focus-masked buttons that no probe
     # reached (a full-screen button whose mask is one photo). It runs once per
-    # interaction and is cached; on a 1920x1080 screen it tests a point about
+    # completed render and is cached; on a 1920x1080 screen it tests a point about
     # every 55 px. One hit test costs about 50 microseconds.
     _RENFORGE_MASK_SCAN_POINTS = 700
 
@@ -1921,15 +1937,18 @@ init python:
         on a full-screen board), so the fixed probes can miss it. One grid of
         engine hit tests over their bounds finds each button's region.
         """
-        # Scan once per interaction: observing again (as act does while it
-        # waits) reuses what this interaction's scan found.
+        # Scan once per completed render: listing again before Ren'Py draws
+        # another frame reuses what the scan found. A mask can change shape
+        # within one interaction, so a new frame scans again. The cache holds
+        # the frame itself, so a later frame cannot reuse its id().
         bridge = _renforge_runtime.bridge
         generation = getattr(bridge, "observe_generation", None)
+        frame = getattr(getattr(getattr(renpy, "display", None), "render", None), "screen_render", None)
         cache = getattr(_renforge_runtime, "mask_scan", None)
-        if not cache or cache[0] != generation:
-            cache = (generation, {})
+        if not cache or cache[0] != generation or cache[1] is not frame:
+            cache = (generation, frame, {})
             _renforge_runtime.mask_scan = cache
-        known = cache[1]
+        known = cache[2]
         fresh = []
         for widget, element in pending:
             key = (id(widget), tuple(element["bounds"][k] for k in ("x", "y", "width", "height")))
@@ -2619,21 +2638,30 @@ init python:
 
         if elements is None:
             elements = _renforge_focusable_elements()
-        candidates = []
-        for focus, element in elements:
-            if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
-                continue
-            # UI-element ids, widget names, and observe's control ids all resolve.
-            if (wanted_id is not None and str(element.get("id")) != wanted_id
-                    and element.get("widget_id") != wanted_id
-                    and element.get("control_id") != wanted_id):
-                continue
-            if wanted_text is not None:
-                actual_text = str(element.get("text") or "")
-                matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
-                if not matches:
+
+        def matching(key):
+            """The elements whose ``key`` is the wanted id and whose screen and text match."""
+            found = []
+            for focus, element in elements:
+                if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
                     continue
-            candidates.append((focus, element))
+                if wanted_id is not None and (element.get(key) is None or str(element.get(key)) != wanted_id):
+                    continue
+                if wanted_text is not None:
+                    actual_text = str(element.get("text") or "")
+                    matches = actual_text.casefold() == wanted_text.casefold() if exact else wanted_text.casefold() in actual_text.casefold()
+                    if not matches:
+                        continue
+                found.append((focus, element))
+            return found
+
+        # A published UI-element id first, then a canonical control id, then
+        # a widget name: each resolves only when no earlier kind matches.
+        candidates = matching("id")
+        for alias in ("control_id", "widget_id"):
+            if candidates or wanted_id is None:
+                break
+            candidates = matching(alias)
         if not candidates:
             return None, None, {"ok": False, "error": "no UI element matching %r/%r" % (wanted_text, wanted_id)}
         if len(candidates) > 1:
@@ -2645,6 +2673,7 @@ init python:
         return candidates[0][0], candidates[0][1], None
 
     def _renforge_h_click_element(payload):
+        """Click one listed control by id or text, at its proven click point or focus-rectangle centre."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
         # One scene walk serves the lookup and the hit stack after the click.
@@ -2808,7 +2837,8 @@ init python:
             raw_x, raw_y = payload.get("x"), payload.get("y")
             if isinstance(raw_x, bool) or isinstance(raw_y, bool):
                 raise ValueError
-            x, y = int(round(float(raw_x))), int(round(float(raw_y)))
+            exact_x, exact_y = float(raw_x), float(raw_y)
+            x, y = int(round(exact_x)), int(round(exact_y))
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "hit_test requires numeric x and y"}
         if x < 0 or y < 0:
@@ -2819,11 +2849,13 @@ init python:
             return {"ok": False, "error": "coordinate_space must be logical or screenshot"}
 
         frame_data = None
+        # Screenshot bounds are checked on the exact point, before rounding.
         x, y, frame_data, coordinate_error = _renforge_to_logical_coordinates(
-            x, y, coordinate_space, frame_data
+            exact_x, exact_y, coordinate_space, frame_data
         )
         if coordinate_error is not None:
             return {"ok": False, "error": coordinate_error}
+        x, y = int(round(x)), int(round(y))
 
         result = _renforge_hit_stack(x, y)
         result["coordinate_space"] = "logical"
@@ -2904,10 +2936,11 @@ init python:
 
         Coverage does not probe semantic controls, whose actions bypass the
         pointer. A probe point is usable unless Ren'Py's hit test gives it to
-        another displayable; a point that hits nothing still reaches a game's
-        own displayable through its ``event``. Returns ``(x, y)``, True when
-        the engine cannot hit test (the usual point stands), or None when
-        another displayable takes every probe point.
+        another displayable or to a modal screen drawn over the control; a
+        point that hits nothing, or only the control's own modal screen,
+        still reaches a game's own displayable through its ``event``. Returns
+        ``(x, y)``, True when the engine cannot hit test (the usual point
+        stands), or None when nothing reaches the control at any probe point.
         """
         if element.get("click_point"):
             return True
@@ -2915,10 +2948,19 @@ init python:
         candidates = _renforge_point_candidates(element.get("bounds"))
         if not candidates:
             return True
+        inventory = None
         for candidate in candidates:
             hit = _renforge_render_hit(*candidate)
             if hit == "unavailable":
                 return True
+            if hit == "modal":
+                if widget is None:
+                    continue
+                if inventory is None:
+                    inventory = _renforge_scene_inventory()
+                if _renforge_engine_modal_blocked(widget, inventory, candidate) is False:
+                    return candidate
+                continue
             if not isinstance(hit, tuple) or hit[1] is widget:
                 return candidate
         return None
@@ -3998,6 +4040,9 @@ init python:
             omit_by_reason["max_depth"] = counters["_omitted_max_depth"]
         if counters["_omitted_max_nodes"]:
             omit_by_reason["max_nodes"] = counters["_omitted_max_nodes"]
+        # The control collector's own cap, apart from max_nodes.
+        if inventory.get("controls_omitted"):
+            omit_by_reason["max_controls"] = inventory["controls_omitted"]
 
         return {
             "ok": True,
@@ -5009,10 +5054,11 @@ init python:
 
 
     def _renforge_action_contains(container, wanted):
+        """Whether ``container`` is ``wanted`` or an action list (nested lists too) that holds it."""
         if container is wanted:
             return True
         if _renforge_observe_is_sequence(container):
-            return any(item is wanted for item in container)
+            return any(item is wanted for item in _renforge_action_list(container))
         return False
 
 
@@ -5243,13 +5289,15 @@ init python:
         Returns ``(pairs, truncated)``: ``(focus, record)`` for the focus list,
         inputs, bars/viewports/drags, unfocused Buttons, a game's own action
         widgets, click-anywhere key bindings and unmatched menu entries, in
-        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS.
+        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS. How many
+        controls the cap left out is kept in ``inventory["controls_omitted"]``.
         """
         if inventory is None:
             inventory = _renforge_scene_inventory()
         pairs = []
         seen_widgets = set()
         focus_truncated = False
+        focus_omitted = 0
         menu = _renforge_menu_entries(inventory)
         matched_menu = set()
         contexts = {id(node): (layer, name, screen) for node, layer, name, screen, _parents in inventory["nodes"]}
@@ -5308,10 +5356,29 @@ init python:
                 record["center"] = _renforge_bounds_center(record["bounds"])
             pairs.append((focus, record))
 
+        def omit(focus):
+            """Mark a control the cap left out as seen, so later collectors do not list it again."""
+            widget = getattr(focus, "widget", None)
+            if widget is None:
+                return
+            seen_widgets.add(id(widget))
+            context = contexts.get(id(widget))
+            screen = getattr(focus, "screen", None)
+            if screen is None and context:
+                screen = context[2]
+            value = _renforge_focus_action_value(focus) if menu else None
+            for entry_number, (owner, _index, _caption, action) in enumerate(menu):
+                if owner is screen and (_renforge_action_contains(value, action)
+                                        or _renforge_action_wraps(value, action)):
+                    matched_menu.add(entry_number)
+                    break
+
         for focus, record in _renforge_focus_list_records():
             if len(pairs) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
                 focus_truncated = True
-                break
+                focus_omitted += 1
+                omit(focus)
+                continue
             add(focus, record)
         for widget, record in _renforge_observe_input_records(seen_widgets, inventory):
             add(types.SimpleNamespace(widget=widget, screen=contexts.get(id(widget), (None, None, None))[2]), record)
@@ -5329,6 +5396,7 @@ init python:
         _renforge_mark_coverage(pairs, inventory)
         truncated = (focus_truncated or len(pairs) > _RENFORGE_OBSERVE_MAX_CONTROLS
                      or inventory.get("menu_truncated", False) or inventory["geometry"]["truncated"])
+        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_OBSERVE_MAX_CONTROLS)
         pairs = pairs[:_RENFORGE_OBSERVE_MAX_CONTROLS]
         assigned = _renforge_runtime.interaction.assign_control_ids([record for _focus, record in pairs])
         for (_focus, record), identified in zip(pairs, assigned):

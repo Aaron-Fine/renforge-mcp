@@ -307,6 +307,23 @@ def test_hover_goes_to_the_point_a_click_would_use(running_bridge):
     assert (hovered["x"], hovered["y"]) == (clicked_x, element["click_point"]["y"])
 
 
+def test_click_element_clicks_the_proven_point_not_a_center_another_widget_owns(running_bridge):
+    """A masked button whose center belongs to another widget is clicked where it is proven."""
+    renpy = running_bridge.renpy
+    target = _FakeWidget("Masked")
+    other = object()
+    renpy.display.focus.focus_list[:] = [_FakeFocus("", 10, 10, 100, 20, widget=target)]
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        focus_at_point=lambda x, y, _screen: (target if x < 45 else other, None, None)))
+    element = running_bridge.client.list_ui_elements()[0]
+    point = element["click_point"]
+    assert point["x"] < 45
+
+    clicked = running_bridge.client.request("click_element", {"id": element["id"]})
+    assert clicked["ok"] is True, clicked
+    assert renpy._clicks[-1] == (1, point["x"], point["y"])
+
+
 def test_hover_refuses_a_control_with_no_reachable_point(running_bridge):
     renpy = running_bridge.renpy
     target = _FakeWidget("Hidden")
@@ -372,6 +389,28 @@ def test_input_value_errors_are_reported_not_swallowed(running_bridge):
     reply = running_bridge.client.request("send_input", {"text": "Alex"})
     assert reply.get("ok") is not True
     assert "ValueError: name is reserved" in str(reply.get("error"))
+
+
+def test_an_input_the_game_made_not_editable_rejects_text(running_bridge):
+    class Input:
+        """Named like Ren'Py's Input, which the focused-input check accepts."""
+
+        def __init__(self):
+            self.content = "Sam"
+            self.editable = False
+            self.value = None
+            self.allow = self.exclude = self.length = None
+
+        def update_text(self, new_content, editable, check_size=False):
+            self.content, self.editable = new_content, editable
+
+    widget = Input()
+    running_bridge.renpy._focused_widget = widget
+    for text in ("Alex", ""):
+        reply = running_bridge.client.request("send_input", {"text": text})
+        assert reply == {"ok": False, "error": "text_rejected", "mode": "text"}
+    assert widget.content == "Sam" and widget.editable is False
+    assert running_bridge.renpy._pygame_events == []
 
 
 def test_input_update_text_without_check_size_is_still_supported(running_bridge):
@@ -445,6 +484,27 @@ def test_an_inline_load_restart_keeps_the_rescan_warning(running_bridge, monkeyp
     reply = running_bridge.client.load_slot("teams")
     assert reply["ok"] is True and reply["restarting"] is True
     assert reply["rescan_error"] == "OSError: savedir unreadable"
+
+
+@pytest.mark.parametrize("command, payload", [
+    ("hit_test", lambda x: {"x": x, "y": 10}),
+    ("send_input", lambda x: {"scroll": {"x": x, "y": 10, "direction": "down"}}),
+    ("send_input", lambda x: {"drag": {"points": [[x, 10], [50, 10]]}}),
+], ids=["hit_test", "scroll", "drag"])
+def test_a_screenshot_point_is_bounded_before_it_is_rounded(running_bridge, command, payload):
+    """On a 100 px wide screenshot x=99.75 is inside (as for click_at) and x=100 is not."""
+    running_bridge.renpy.screenshot_to_bytes = lambda size: _png_header(100, 50)
+
+    def send(x):
+        body = payload(x)
+        target = body.get("scroll") or body.get("drag") or body
+        target["coordinate_space"] = "screenshot"
+        return running_bridge.client.request(command, body)
+
+    inside = send(99.75)
+    assert inside["ok"] is True, inside
+    outside = send(100)
+    assert outside == {"ok": False, "error": "point is outside the screenshot"}
 
 
 # --- the engine's hit names the receiver ------------------------------------

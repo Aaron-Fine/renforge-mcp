@@ -11,7 +11,7 @@ import sys
 import types
 
 import pytest
-from bridge_harness import _arm_stable_interaction, _completed_render
+from bridge_harness import _arm_stable_interaction, _completed_render, _FakeFocus, _FakeWidget
 
 
 def _bridge():
@@ -315,3 +315,83 @@ def test_hovering_a_semantic_control_another_control_covers_is_refused(running_b
     hovered = running_bridge.client.hover_element(id=element["id"])
     assert hovered.get("ok") is False and hovered["error"] == "UI element has no pointer target", hovered
     assert running_bridge.renpy._moves == []
+
+
+class IgnoreLayers(Exception):
+    """Named like Ren'Py's: a modal render grabbed the point."""
+
+
+def _modal_left_of_40(x, y, _screen):
+    """The engine hit test with a modal grabbing every point left of x=40."""
+    if x < 40:
+        raise IgnoreLayers()
+    return None
+
+
+def _semantic_modal_hotspot(running_bridge, monkeypatch, add_modal):
+    """The semantic hotspot at (0, 100, 60x40), a modal ``add_modal`` draws, and a hit test it grabs left of x=40."""
+    _acting_hotspot(running_bridge, monkeypatch)
+    screen_render = running_bridge.renpy.display.render.screen_render
+    add_modal(screen_render)
+    screen_render.focus_at_point = _modal_left_of_40
+    running_bridge.renpy._moves[:] = []
+    return running_bridge.client.list_ui_elements()[0]
+
+
+def test_hovering_a_semantic_control_skips_a_point_a_later_modal_takes(running_bridge, monkeypatch):
+    """A window modal drawn over the control's left part takes its centre: hover beside it."""
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch, lambda screen_render:
+        screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True)))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] >= 40, hovered
+
+
+def test_hovering_a_semantic_control_in_its_own_modal_screen_uses_its_centre(running_bridge, monkeypatch):
+    """The control's own modal screen grabs the point; its displayable still gets the event."""
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch,
+        lambda screen_render: setattr(screen_render, "modal", True))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] < 40, hovered
+
+
+def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, monkeypatch):
+    """The control cap is its own omission reason, apart from max_nodes."""
+    renpy = running_bridge.renpy
+    _arm_stable_interaction(running_bridge)
+    renpy.display.focus.focus_list[:] = [_FakeFocus("Button %d" % index, 10, 30 * index, 100, 20)
+                                        for index in range(3)]
+    tree = running_bridge.client.scene_tree()
+    assert "max_controls" not in tree["omitted"]["by_reason"]
+
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
+    assert tree["limits"]["max_nodes"] > 2
+
+
+@pytest.mark.parametrize("as_menu", [False, True], ids=["buttons", "menu_items"])
+def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, monkeypatch, as_menu):
+    """A focused Button the cap left out is not listed again as an unfocused Button or a menu entry."""
+    renpy = running_bridge.renpy
+
+    class Button:
+        def __init__(self, clicked):
+            self.clicked = clicked
+
+    monkeypatch.setattr(renpy.display.behavior, "Button", Button, raising=False)
+    buttons = [Button(lambda: None) for _index in range(3)]
+    _custom_widget_scene(running_bridge, buttons)
+    if as_menu:
+        screen = renpy.display.render.screen_render.render_of[0]
+        # The menu lists the last button first, so its entry is inside the cap.
+        screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=button.clicked)
+                                  for index, button in enumerate(reversed(buttons))]}
+    renpy.display.focus.focus_list[:] = [_FakeFocus(None, 100 * index, 100, 60, 40, widget=button)
+                                        for index, button in enumerate(buttons)]
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
