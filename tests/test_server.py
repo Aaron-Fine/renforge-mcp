@@ -292,6 +292,23 @@ def test_explain_passes_only_the_selectors_given_to_the_live_tool(tmp_path, monk
     })]
 
 
+def test_explain_passes_an_explicit_empty_variables_list_through(tmp_path, monkeypatch) -> None:
+    pytest.importorskip("fastmcp", reason="fastmcp not installed")
+    from fastmcp import Client
+
+    from renforge.tools import live
+
+    calls = []
+    monkeypatch.setattr(live, "explain", lambda *args, **kwargs: calls.append(kwargs) or {"ok": True})
+
+    async def _call():
+        async with Client(create_app()) as client:
+            return await client.call_tool("renforge_explain", {"project_path": str(tmp_path), "variables": []})
+
+    asyncio.run(_call())
+    assert calls[0]["variables"] == []
+
+
 def test_explain_without_a_running_game_names_the_launch_tool(tmp_path) -> None:
     from renforge.tools import live
 

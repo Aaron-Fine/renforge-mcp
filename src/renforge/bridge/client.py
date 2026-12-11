@@ -286,7 +286,8 @@ class BridgeClient:
             payload["search"] = search
         if limit is not None:
             payload["limit"] = limit
-        if variables:
+        if variables is not None:
+            # An explicit empty list is sent so the bridge can refuse it.
             payload["variables"] = list(variables)
         return self._normalize_error_reply(self.request("explain", payload))
 
