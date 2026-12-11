@@ -265,7 +265,7 @@ class BridgeClient:
         limit: int | None = None,
         variables: list[str] | None = None,
     ) -> dict:
-        """Explain game content from the loaded syntax trees, without evaluating it.
+        """Explain game content from the loaded syntax trees, without evaluating its code.
 
         With no selector this indexes labels and screens, filtered by ``query``.
         ``label`` and ``screen`` name one definition; ``id`` names a control
