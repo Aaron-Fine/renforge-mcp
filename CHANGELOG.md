@@ -551,7 +551,8 @@ versioning.
   engine callback), which it skipped while moving its cursor past them.
 - `renforge_explain(id=...)` resolves observe's control id before a
   published UI-element id, so a widget published under the same string
-  (`hub/door`) no longer takes another control's lookup. It traces a shown
+  (`hub/door`) no longer takes another control's lookup; on such a
+  collision the observe control wins (docs/MCP.md says so). It traces a shown
   control through the screen variant Ren'Py shows (the first of
   `config.variants` that defines it), not the variant-less one; a static
   `screen=` lookup still lists the variant-less definition. A name local to
