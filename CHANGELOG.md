@@ -22,6 +22,9 @@ versioning.
 
 ### Fixed
 
+- The story map's cache key includes a shipped game's `lib/` runtimes, which
+  pick a dual Python 2/3 build's engine, so adding one rebuilds the map.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added
