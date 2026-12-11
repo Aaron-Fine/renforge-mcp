@@ -5571,6 +5571,36 @@ def test_a_ren_py_8_5_rollback_from_a_run_action_keeps_the_selection_reply(runni
     assert caught.wait(2.0)
 
 
+def test_a_semantic_rollback_that_ends_the_interaction_reports_its_event(running_bridge, monkeypatch):
+    """A Rollback run as an action raises before returning; its rollback event is still emitted."""
+    import sys
+
+    signal = type("RollbackException", (BaseException,), {})
+    monkeypatch.setattr(running_bridge.renpy, "game", types.SimpleNamespace(), raising=False)
+    monkeypatch.setitem(sys.modules, "renpy.rollback", types.SimpleNamespace(RollbackException=signal))
+    caught = _catch_engine_signal(running_bridge, monkeypatch, signal)
+
+    def roll_back():
+        raise signal()
+
+    record = {"id": "quick_menu/back", "control_id": "quick_menu/back", "text": "Back", "role": "button",
+              "enabled": True, "semantic": True, "operations": ["click"], "bounds": None,
+              "click_point": None, "screen": "quick_menu", "action": "Rollback"}
+    focus = types.SimpleNamespace(widget=None, screen=None, menu_action=roll_back)
+    globs = running_bridge.globs
+    monkeypatch.setitem(globs, "_renforge_focusable_elements", lambda *a, **k: [(focus, record)])
+    monkeypatch.setitem(globs, "_renforge_observe_stability", lambda: (True, None))
+    running_bridge.renpy.display.behavior.run = lambda action: action()
+    running_bridge.client.poll_events()
+
+    reply = running_bridge.client.request("click_element", {"id": "quick_menu/back"})
+
+    assert reply["ok"] is True and reply["ended_interaction"] is True and reply["action"] == "Rollback", reply
+    assert caught.wait(2.0)
+    events = [event["type"] for event in running_bridge.client.poll_events()["events"]]
+    assert "rollback.completed" in events, events
+
+
 def test_a_base_exception_that_is_no_signal_is_answered_as_an_error_and_raised(running_bridge, monkeypatch):
     """SystemExit and the like are not swallowed, but the request still gets a reply."""
     class Stop(BaseException):

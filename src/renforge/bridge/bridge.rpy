@@ -2687,6 +2687,13 @@ init python:
                 # Ren'Py 8.5's rollback, load and restart signals are BaseException.
                 if not _renforge_is_script_control_flow(exc):
                     raise
+                # Rollback and QuickLoad end the interaction by raising: emit
+                # their event as the pointer path does, or wait_for_effect
+                # waits out its timeout for it.
+                try:
+                    _renforge_click_business_event(element.get("action"))
+                except Exception:
+                    pass
                 setattr(exc, "renforge_result", result)
                 raise
             return result
