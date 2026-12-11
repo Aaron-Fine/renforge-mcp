@@ -673,3 +673,43 @@ def test_legacy_screen_parameters_are_names_too(running_bridge):
     assert names(legacy) == {"ready", "title", "args", "kw"}
     assert names(_signature("ready")) == {"ready"}
     assert names(None) == set()
+
+
+# --- one byte budget for the whole reply -------------------------------------
+
+
+def test_many_names_for_one_wide_value_stay_inside_the_reply_cap(running_bridge):
+    """100 names for a grid of non-BMP strings would encode past the 64 MiB
+    frame cap; the reply stops at its byte budget and says it was cut."""
+    row = ["\U0001F600" * 200] * 40
+    grid = [list(row) for _ in range(10)]
+    store = running_bridge.renpy.store
+    names = ["grid_%03d" % number for number in range(100)]
+    for name in names:
+        setattr(store, name, grid)
+
+    reply = running_bridge.client.explain(variables=names)
+
+    assert reply["ok"] is True and reply["truncated"] is True
+    assert 0 < len(reply["variables"]) < 100
+    assert list(reply["variables"]) == names[:len(reply["variables"])]
+
+
+def test_condition_values_past_the_byte_budget_are_named_as_cut(running_bridge, monkeypatch):
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_EXPLAIN_REPLY_BYTES", 200)
+    f = "game/a.rpy"
+    store = running_bridge.renpy.store
+    store.first, store.second = "x" * 150, "y" * 150
+    check = _script_node("If", f, 2, entries=[("first and second", [_script_node("Pass", f, 3)])])
+    _set_script(running_bridge, {"start": _script_node("Label", f, 1, block=[check])})
+
+    reply = running_bridge.client.explain(label="start")
+
+    assert reply["values"] == {"first": "x" * 150}
+    assert reply["values_truncated"] == ["second"]
+
+
+def test_a_name_asked_for_twice_is_not_a_cut_reply(running_bridge):
+    reply = running_bridge.client.explain(variables=["score", "score"])
+
+    assert reply["variables"] == {"score": {"value": 7}} and reply["truncated"] is False
