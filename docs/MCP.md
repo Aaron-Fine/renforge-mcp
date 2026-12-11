@@ -682,8 +682,9 @@ elif snapshot["forward"] == "dismiss":
     renforge_act(project_path=project, observation_id=snapshot["observation_id"])
 ```
 
-`renforge_select_choice` and `renforge_click_element` accept the same
-`observation_id` guard.
+`renforge_select_choice` accepts the same `observation_id` guard.
+`renforge_click_element` does not take one: guard it with `expected_frame_id`
+(the `frame_id` from `renforge_list_ui_elements`) and `interaction_id`.
 
 ## Act
 
@@ -735,7 +736,11 @@ nothing can continue because the game waits for one of its controls, or a
 line waits under a modal screen, the result says so in `hint`.
 
 `ok` describes whether the action succeeded and `action_outcome` is
-`succeeded`, `refused`, `unknown`, or `none` (when continuing). The follow-up
+`succeeded`, `refused`, `unknown`, or `none` (when continuing). When continuing
+(no `id`), `ok` is false only when the game or its bridge was lost
+(`observation_status` `exited`, `crash` or `transport_error`); a fault in
+RenForge's progression check leaves `ok` true, with `progress.ok: false`,
+`stop: "error"` and the text in `progress.error`. The follow-up
 is reported separately in `observation_status`: `ready`, `timeout`,
 `transport_error`, `exited`, or `crash`. `action_outcome=unknown` with
 `retry_safe=false` marks a lost input reply: observe before deciding whether to
@@ -768,7 +773,8 @@ started is refused. The time budget includes cleanup, the final observation,
 and transcript retrieval. While an operation runs, the bridge's raw `observe`
 reply carries its `progression` record (`id`, `active`, `stop`, `steps`).
 
-`progress` reports `stop`, `steps`, `elapsed_ms`, `ending`, and `crossed`:
+`progress` reports `ok` (whether progression itself succeeded), `error` (what
+failed, when it did), `stop`, `steps`, `elapsed_ms`, `ending`, and `crossed`:
 the labels entered and the lines passed, in order, with `seen: true` on lines
 already read since launch. `crossed_truncated` reports gaps in the bridge's
 bounded event buffer or a failed retrieval. `stop` is:
