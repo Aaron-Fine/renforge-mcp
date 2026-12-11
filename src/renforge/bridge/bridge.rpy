@@ -7617,7 +7617,9 @@ init python:
         (``"if x > 3"``, ``"for i in items"``); ``_conditions`` and ``_bound``
         are the raw conditions and loop targets a label, screen or script
         walk recorded. A name whose read fails is left out; the names whose
-        value was cut short are appended to ``cut`` when it is given."""
+        value was cut short, or left out once the values pass
+        ``_RENFORGE_EXPLAIN_REPLY_BYTES``, are appended to ``cut`` when it
+        is given."""
         texts = []
         # Names a for loop binds are the loop's own, not store variables.
         bound = builtins.set(result.get("_bound") or ())
