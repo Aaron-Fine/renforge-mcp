@@ -5311,6 +5311,15 @@ init python:
             # the matched case; with no button, the item's action is all there is.
             run = (_renforge_focus_action_value(types.SimpleNamespace(widget=button, screen=owner))
                    if button is not None else None)
+            if enabled and button is not None:
+                # The button's own `sensitive` (Button.is_sensitive) can disable
+                # it, and with it the actions beside the item's.
+                is_sensitive = getattr(button, "is_sensitive", None)
+                try:
+                    enabled = bool(is_sensitive()) if callable(is_sensitive) else (
+                        getattr(button, "sensitive", None) is not False)
+                except Exception:
+                    enabled = False
             focus = types.SimpleNamespace(widget=None, screen=owner, action=action,
                                           menu_action=action if run is None else run, menu_item_action=action)
             pairs.append((focus, {"screen": name, "layer": getattr(owner, "layer", None),
