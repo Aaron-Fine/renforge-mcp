@@ -4812,10 +4812,11 @@ init python:
             return False
         return int(getattr(bridge, "observe_generation", 0) or 0) >= stale_from
 
-    def _renforge_observe_dialogue(screen_nodes, say_dismiss):
+    def _renforge_observe_dialogue(screen_nodes, say_dismiss, source=None):
         """The current line as {"who", "what"}, or None when there is none.
 
-        A say screen's scope (or its rendered who/what widgets) wins. Without
+        A ``source`` dict gets ``screen``: the say screen the line was read
+        from, None when it came from the stored line. A say screen's scope (or its rendered who/what widgets) wins. Without
         one, the line the say callbacks stored is used while its statement
         is still this interaction's, which also covers NVL and custom say
         screens; a hard pause shows no dialogue.
@@ -4826,6 +4827,7 @@ init python:
         scoped_who_set = False
         scoped_what = None
         scoped_rank = None
+        scoped_screen = None
         # Text read from a rendered widget has its tags stripped already; a
         # second pass would remove a literal "{b}" an escaped "{{b}}" became.
         who_plain = what_plain = False
@@ -4842,6 +4844,7 @@ init python:
             if scoped_rank is not None and rank >= scoped_rank:
                 continue
             scoped_rank = rank
+            scoped_screen = name
             scoped_who_set = "who" in scope
             scoped_who = scope.get("who") if scoped_who_set else None
             scoped_what = _renforge_flatten_what(scope.get("what"))
@@ -4904,12 +4907,15 @@ init python:
                     what = stored
             who = speaker_from_store()
             who_plain = what_plain = False
+            scoped_screen = None
         if isinstance(what, builtins.str):
             what = (what if what_plain else _renforge_strip_say_tags(what)) or None
         if isinstance(who, builtins.str):
             who = (who if who_plain else _renforge_strip_say_tags(who)).strip() or None
         if who is None and what is None:
             return None
+        if source is not None:
+            source["screen"] = scoped_screen
         return {"who": who, "what": what}
 
 
@@ -6156,7 +6162,10 @@ init python:
         stable, reason = _renforge_observe_stability()
         inventory = _renforge_scene_inventory()
         screens, say_dismiss, walk_truncated, screen_nodes = _renforge_collect_interaction(inventory)
-        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss)
+        # The say screen the line came from: only its texts repeat the line.
+        dialogue_source = {}
+        dialogue = _renforge_observe_dialogue(screen_nodes, say_dismiss, dialogue_source)
+        dialogue_screen = dialogue_source.get("screen") if dialogue else None
         reveal_flags = [getattr(node.widgets.get("what"), "slow", None)
                         for node in screen_nodes
                         if isinstance(getattr(node, "widgets", None), builtins.dict) and "what" in node.widgets]
@@ -6210,6 +6219,7 @@ init python:
             "label": label,
             "lifecycle": _renforge_game_lifecycle(),
             "dialogue": dialogue,
+            "dialogue_screen": dialogue_screen,
             "text_revealing": text_revealing,
             "screens": screens,
             "say_dismiss": say_dismiss,

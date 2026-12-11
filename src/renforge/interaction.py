@@ -482,12 +482,20 @@ def _readout(raw: Mapping[str, Any]) -> list[dict[str, Any]]:
     return records
 
 
-def _without_dialogue(readout: list[dict[str, Any]], dialogue: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """Drop readout that only repeats the say window's name and line; ``dialogue`` has them."""
+def _without_dialogue(readout: list[dict[str, Any]], dialogue: Mapping[str, Any] | None,
+                      raw: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Drop readout that only repeats the say window's name and line; ``dialogue`` has them.
+
+    When the bridge names the say screen the line came from
+    (``dialogue_screen``), only that screen's texts are dropped: a HUD that
+    shows the speaker's name keeps it. Without a name, any matching text goes.
+    """
     if not dialogue:
         return readout
     said = {dialogue.get("who"), dialogue.get("what")} - {None}
-    return [record for record in readout if record.get("text") not in said]
+    source = raw.get("dialogue_screen") if isinstance(raw.get("dialogue_screen"), str) else None
+    return [record for record in readout
+            if record.get("text") not in said or (source is not None and record.get("screen") != source)]
 
 
 def _statement(raw: Mapping[str, Any]) -> dict[str, Any] | None:
@@ -604,7 +612,7 @@ def classify(raw: Mapping[str, Any]) -> dict[str, Any]:
         "forward": forward,
         "controls": controls,
         "chrome": chrome,
-        "readout": _without_dialogue(_readout(raw), dialogue),
+        "readout": _without_dialogue(_readout(raw), dialogue, raw),
         "input_candidates": list(raw.get("input_candidates") or []),
         # Key bindings of the screens shown: a screen may continue only on a
         # key ("Press SPACE to go on").

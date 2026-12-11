@@ -96,6 +96,15 @@ def test_timed_paragraphs_and_spacing_tags_keep_words_apart():
     assert classify(_raw(dialogue={"who": "{b}Mira{/b}", "what": "Hi."}))["dialogue"]["who"] == "Mira"
 
 
+def test_only_the_say_screen_texts_are_dropped_as_dialogue():
+    """A HUD that shows the speaker's name is not the say window repeating it."""
+    snapshot = classify(_raw(dialogue={"who": "Mira", "what": "A fine name."}, dialogue_screen="say",
+                             readout=[{"screen": "say", "text": "Mira"},
+                                      {"screen": "say", "text": "A fine name."},
+                                      {"screen": "party_hud", "text": "Mira"}]))
+    assert snapshot["readout"] == [{"screen": "party_hud", "text": "Mira"}]
+
+
 def test_readout_does_not_change_forward_or_become_a_control():
     snapshot = classify(
         _raw(

@@ -6159,6 +6159,7 @@ def test_an_escaped_brace_in_a_line_survives_the_snapshot(running_bridge):
     _showing(renpy, say)
     raw = running_bridge.client.observe(screenshot=False)
     assert raw["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+    assert raw["dialogue_screen"] == "say"
     assert classify(raw)["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
 
 
