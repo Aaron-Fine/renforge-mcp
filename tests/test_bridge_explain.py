@@ -8,10 +8,12 @@ from __future__ import annotations
 
 import types
 
+import pytest
 from bridge_harness import _node, _screen, _script_node, _set_screens, _set_script
 
 
 def _rows(reply):
+    """The (kind, depth, text) of each statement row in an explain reply."""
     return [(row["kind"], row["depth"], row["text"]) for row in reply["statements"]]
 
 
@@ -48,17 +50,6 @@ def test_explain_rejects_a_query_or_variables_of_the_wrong_type(running_bridge):
     for variables in ("score", [], {"score": 1}):
         assert request("explain", {"variables": variables}) == {
             "ok": False, "error": "variables must be a list of names"}
-
-
-def test_explain_limit_that_is_not_a_number_falls_back_to_the_default(running_bridge):
-    labels = {"label_%04d" % number: _script_node("Label", "game/big.rpy", number + 1) for number in range(250)}
-    _set_script(running_bridge, labels)
-    _set_screens(running_bridge, {})
-
-    reply = running_bridge.client.request("explain", {"limit": "many"})
-
-    assert len(reply["labels"]) == 200 and reply["truncated"] is True
-    assert len(running_bridge.client.explain(limit=5000)["labels"]) == 250
 
 
 # --- index ---------------------------------------------------------------
@@ -123,12 +114,17 @@ def test_index_is_bounded_by_limit_and_flags_truncation(running_bridge):
     assert len(reply["labels"]) == 200
     assert reply["labels"][0]["line"] == 1
     assert len(running_bridge.client.explain(limit=5)["labels"]) == 5
+    # A limit that is not a number falls back to the default; a large one lists all.
+    many = running_bridge.client.request("explain", {"limit": "many"})
+    assert len(many["labels"]) == 200 and many["truncated"] is True
+    assert len(running_bridge.client.explain(limit=5000)["labels"]) == 250
 
 
 # --- label walk ----------------------------------------------------------
 
 
 def _label_fixture():
+    """A start label with a say, a menu, an if/elif/else and the statements after them."""
     f = "game/script.rpy"
     block = [
         _script_node("Say", f, 2, who="e", what="Hello."),
@@ -192,21 +188,14 @@ def test_label_walk_flattens_translate_and_keeps_menu_and_if_structure(running_b
     assert "file" not in choice  # same file as the label
 
 
-def test_label_walk_respects_limit(running_bridge):
+@pytest.mark.parametrize(("limit", "expected"), [(3, 3), (0, 1)])
+def test_label_walk_respects_limit(running_bridge, limit, expected):
+    """A limit below one is clamped to one."""
     _set_script(running_bridge, {"start": _label_fixture()})
 
-    reply = running_bridge.client.explain(label="start", limit=3)
+    reply = running_bridge.client.explain(label="start", limit=limit)
 
-    assert len(reply["statements"]) == 3
-    assert reply["truncated"] is True
-
-
-def test_label_limit_is_clamped_to_at_least_one(running_bridge):
-    _set_script(running_bridge, {"start": _label_fixture()})
-
-    reply = running_bridge.client.explain(label="start", limit=0)
-
-    assert len(reply["statements"]) == 1
+    assert len(reply["statements"]) == expected
     assert reply["truncated"] is True
 
 
@@ -236,6 +225,7 @@ def test_label_walk_skips_a_broken_node_and_keeps_going(running_bridge):
 
 
 def _screen_fixture():
+    """An rf_hub screen tree with if/else, for, use, and a child whose name is a function."""
     f = "game/screens.rpy"
     door = _script_node("SLDisplayable", f, 6, name="textbutton", positional=["'Door'"],
                         keyword=[("action", 'Jump("rf_room")'), ("style", "x")], children=[], location=(f, 6))
@@ -268,7 +258,6 @@ def _screen_fixture():
 def test_screen_walk_covers_if_for_use_and_python(running_bridge):
     _set_screens(running_bridge, {
         ("rf_hub", None): _screen(("game/screens.rpy", 4), ast=_screen_fixture()),
-        ("py_screen", None): _screen(("game/screens.rpy", 30), ast=None),
     })
 
     reply = running_bridge.client.explain(screen="rf_hub")
@@ -317,6 +306,7 @@ def test_screen_walk_respects_limit(running_bridge):
 
 
 def _control_fixture(running_bridge, *, widget, screens=None):
+    """Resolve every control id to a door button around *widget*, with *screens* registered."""
     element = {"id": "door", "text": "Door", "screen": "rf_hub", "source": "game/screens.rpy:9"}
     focus = types.SimpleNamespace(widget=widget)
     running_bridge.globs["_renforge_resolve_ui_element"] = (
@@ -326,6 +316,7 @@ def _control_fixture(running_bridge, *, widget, screens=None):
 
 
 def _rf_hub_ast():
+    """An rf_hub screen whose door button sits in a for loop inside an if."""
     f = "game/screens.rpy"
     door = _script_node("SLDisplayable", f, 9, name="textbutton", positional=["'Door'"],
                         keyword=[("action", 'Jump("rf_room")')], children=[], location=(f, 9))
