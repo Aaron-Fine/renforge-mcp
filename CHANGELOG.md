@@ -526,6 +526,9 @@ versioning.
 
 ### Fixed
 
+- A launch delegated to the dashboard sends this server's startup deadline
+  (`RENFORGE_STARTUP_TIMEOUT`, default 180 s) when the caller gave none,
+  instead of letting the dashboard use its own environment's value.
 - A Ren'Py 7.4 build, which carries an `(8, 0, 0)` version line beside its
   own and ships no Python 3 runtime, is read as 7.4 and refused as pre-8.
   Lint, translation statistics and generation, dialogue export, web build,
