@@ -2327,3 +2327,46 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert excinfo.value.code == "BRIDGE_TOKEN_INVALID"
     assert created and created[0] is not None
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
+
+
+@pytest.mark.parametrize(
+    ("removal_error", "reaped"),
+    [
+        (RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT"), True),
+        (FileNotFoundError("bridge file already gone"), False),
+    ],
+)
+def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
+    monkeypatch, tmp_path: Path, removal_error: Exception, reaped: bool
+) -> None:
+    # The reaper retried forever and removed the session root only after the
+    # bridge files, so an ownership conflict kept the temp folder and the
+    # project lock until RenForge exited.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    (session_root / "home").mkdir(parents=True)
+    process = _FakeProcess()
+    process.returncode = 0
+
+    def refuse(*_args, **_kwargs):
+        raise removal_error
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", refuse)
+    # No real waiting: the reaper's retry window is already over.
+    monkeypatch.setattr(launcher, "_REAP_ARTIFACT_SECONDS", 0.0, raising=False)
+    released = threading.Event()
+
+    class _Lock:
+        owned_session_id = "session"
+        is_deferred = False
+
+        def release(self) -> None:
+            released.set()
+
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+
+    if reaped:
+        assert released.wait(5.0)
+    assert not session_root.exists()

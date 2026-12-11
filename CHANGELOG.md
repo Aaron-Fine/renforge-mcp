@@ -11,6 +11,12 @@ versioning.
 
 ### Fixed
 
+- After a failed launch, RenForge removes its temporary session folder before
+  the bridge files in `game/`, so a bridge file it cannot remove no longer
+  keeps that folder. It retries those files for 60 seconds instead of
+  forever, then releases the project lock; the next launch reports a bridge
+  file that is still there.
+
 ## [0.7.6] - 2026-11-18
 
 ### Added

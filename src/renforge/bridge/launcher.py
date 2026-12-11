@@ -1350,6 +1350,12 @@ def _signal_process(process: subprocess.Popen, headless: bool, *, force: bool) -
         pass
 
 
+# How long the failed-launch reaper retries removing the bridge files after
+# the game exited. A file still held open clears quickly; an ownership
+# conflict never does, and the project lock is held until the reaper ends.
+_REAP_ARTIFACT_SECONDS = 60.0
+
+
 def _teardown_failed_launch(
     process: subprocess.Popen,
     headless: bool,
@@ -1360,11 +1366,17 @@ def _teardown_failed_launch(
     expected_session_id: str | None = None,
 ) -> None:
     session_id = expected_session_id or project_lock.owned_session_id
+
+    def remove_session_root() -> None:
+        # The session root is RenForge's own temp folder: removing it does
+        # not depend on the bridge files in the game folder.
+        if temporary_savedir is not None:
+            shutil.rmtree(temporary_savedir, ignore_errors=True)
+
     if _terminate(process, headless):
+        remove_session_root()
         try:
             remove_bridge_artifacts(project_root, expected_session_id=session_id)
-            if temporary_savedir is not None:
-                shutil.rmtree(temporary_savedir, ignore_errors=False)
             return
         except FileNotFoundError:
             return
@@ -1380,20 +1392,23 @@ def _teardown_failed_launch(
                 process.wait(timeout=1.0)
             except Exception:
                 time.sleep(0.1)
+        remove_session_root()
+        # Retry a transient failure, but not forever: holding the lock would
+        # keep every later launch out with no reason given, and the next
+        # launch's own artifact checks report a file that is still there.
+        deadline = time.monotonic() + _REAP_ARTIFACT_SECONDS
         while True:
             try:
                 remove_bridge_artifacts(project_root, expected_session_id=session_id)
-                if temporary_savedir is not None:
-                    shutil.rmtree(temporary_savedir, ignore_errors=False)
-                project_lock.release()
-                _DEFERRED_LOCKS.discard(project_lock)
-                return
+                break
             except FileNotFoundError:
-                project_lock.release()
-                _DEFERRED_LOCKS.discard(project_lock)
-                return
+                break
             except Exception:
+                if time.monotonic() >= deadline:
+                    break
                 time.sleep(0.1)
+        project_lock.release()
+        _DEFERRED_LOCKS.discard(project_lock)
 
     threading.Thread(target=reap, name="renforge-bridge-reaper", daemon=True).start()
 
