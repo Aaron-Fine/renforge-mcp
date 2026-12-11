@@ -644,3 +644,16 @@ def test_list_directory_nofollow_reads_no_entry_metadata(
         "1-1-LT1.save",
         "2-1-LT1.save",
     ]
+
+
+def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+    # A truncated bridge file fails its digest check and blocks later launches.
+    target = tmp_path / "zzrenforge_bridge_x.rpy"
+
+    def interrupted(_fd: int) -> None:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(files_module.os, "fsync", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(target, b"payload")
+    assert not target.exists()

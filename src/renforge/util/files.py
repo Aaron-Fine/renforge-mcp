@@ -423,7 +423,9 @@ def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-    except Exception:
+    except BaseException:
+        # A partial bridge file would fail its digest check and block later
+        # launches, so an interrupt removes it too.
         try:
             target.unlink()
         except FileNotFoundError:

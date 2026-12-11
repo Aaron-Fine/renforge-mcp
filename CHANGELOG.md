@@ -25,6 +25,9 @@ versioning.
   The session stays registered, so stop can be retried.
 - The Live Editor closes its listening socket when binding it fails, instead
   of leaving it open.
+- An interrupted bridge file write (for example Ctrl+C during a launch)
+  removes the partial file, which used to fail its digest check and block
+  later launches of the project.
 
 ## [0.7.6] - 2026-11-18
 
