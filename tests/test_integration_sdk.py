@@ -1123,9 +1123,10 @@ def test_live_modal_hide_is_clickable_and_dismisses_its_screen(sdk, demo_copy: P
         assert hide, snapshot["controls"]
         assert hide[0]["covered"] is False and hide[0]["clickable"] is True, hide[0]
         assert snapshot["forward"] == "choose", snapshot
-        for control in snapshot["controls"]:
-            if control.get("text") == "Under":
-                assert control["covered"] is True, control
+        under = [control for control in snapshot["controls"]
+                 if control.get("screen") == "renforge_sdk_underlay" and control.get("text") == "Under"]
+        assert len(under) == 1, snapshot["controls"]
+        assert under[0]["covered"] is True, under[0]
         reply = live.click_element(str(demo_copy), id=hide[0]["id"])
         assert reply.get("ok") is True, reply
         deadline = time.monotonic() + 10
