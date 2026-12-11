@@ -6948,7 +6948,7 @@ init python:
 
 
     def _renforge_explain_node_texts(node):
-        """Searchable text a script statement carries: dialogue, Python, conditions, captions."""
+        """Searchable text a script statement carries: dialogue, Python, ``if`` and ``while`` conditions, captions."""
         kind = node.__class__.__name__
         texts = []
         what = getattr(node, "what", None)
@@ -6961,6 +6961,10 @@ init python:
             for entry in getattr(node, "entries", None) or ():
                 if isinstance(entry[0], builtins.str):
                     texts.append(("if", entry[0]))
+        elif kind == "While":
+            condition = getattr(node, "condition", None)
+            if isinstance(condition, builtins.str):
+                texts.append(("while", condition))
         elif kind == "Menu":
             for item in getattr(node, "items", None) or ():
                 caption = item[0] if isinstance(item[0], builtins.str) else ""

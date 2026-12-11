@@ -567,3 +567,15 @@ def test_a_fall_through_cut_by_the_label_hop_cap_says_so(running_bridge):
 
     assert reply["statements"] == [] and len(reply["falls_into"]) == 50
     assert reply["truncated"] is True
+
+
+def test_explain_search_finds_a_while_condition(running_bridge):
+    f = "game/loop.rpy"
+    loop = _script_node("While", f, 3, condition="rf_keep_going", block=[])
+    _set_script(running_bridge, {"rf_loop": _script_node("Label", f, 1, block=[loop])})
+    running_bridge.renpy.game.script.all_stmts = [loop]
+    _set_screens(running_bridge, {})
+
+    reply = running_bridge.client.explain(search="rf_keep")
+
+    assert [(m["kind"], m["line"], m["label"]) for m in reply["matches"]] == [("while", 3, "rf_loop")]
