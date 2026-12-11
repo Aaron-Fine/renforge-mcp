@@ -537,6 +537,22 @@ def test_hovering_a_semantic_control_another_control_covers_is_refused(running_b
     assert running_bridge.renpy._moves == []
 
 
+def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, monkeypatch):
+    """The control cap is its own omission reason, apart from max_nodes."""
+    renpy = running_bridge.renpy
+    _arm_stable_interaction(running_bridge)
+    renpy.display.focus.focus_list[:] = [_FakeFocus("Button %d" % index, 10, 30 * index, 100, 20)
+                                        for index in range(3)]
+    tree = running_bridge.client.scene_tree()
+    assert "max_controls" not in tree["omitted"]["by_reason"]
+
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
+    assert tree["limits"]["max_nodes"] > 2
+
+
 class IgnoreLayers(Exception):
     """Named like Ren'Py's: a modal render grabbed the point."""
 

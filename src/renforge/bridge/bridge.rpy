@@ -3925,6 +3925,9 @@ init python:
             omit_by_reason["max_depth"] = counters["_omitted_max_depth"]
         if counters["_omitted_max_nodes"]:
             omit_by_reason["max_nodes"] = counters["_omitted_max_nodes"]
+        # The control collector's own cap, apart from max_nodes.
+        if inventory.get("controls_omitted"):
+            omit_by_reason["max_controls"] = inventory["controls_omitted"]
 
         return {
             "ok": True,
@@ -4864,13 +4867,15 @@ init python:
         Returns ``(pairs, truncated)``: ``(focus, record)`` for the focus list,
         inputs, bars/viewports/drags, unfocused Buttons, a game's own action
         widgets, click-anywhere key bindings and unmatched menu entries, in
-        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS.
+        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS. How many
+        controls the cap left out is kept in ``inventory["controls_omitted"]``.
         """
         if inventory is None:
             inventory = _renforge_scene_inventory()
         pairs = []
         seen_widgets = set()
         focus_truncated = False
+        focus_omitted = 0
         menu = _renforge_menu_entries(inventory)
         matched_menu = set()
         contexts = {id(node): (layer, name, screen) for node, layer, name, screen, _parents in inventory["nodes"]}
@@ -4927,7 +4932,8 @@ init python:
         for focus, record in _renforge_focus_list_records():
             if len(pairs) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
                 focus_truncated = True
-                break
+                focus_omitted += 1
+                continue
             add(focus, record)
         for widget, record in _renforge_observe_input_records(seen_widgets, inventory):
             add(types.SimpleNamespace(widget=widget, screen=contexts.get(id(widget), (None, None, None))[2]), record)
@@ -4945,6 +4951,7 @@ init python:
         _renforge_mark_coverage(pairs, inventory)
         truncated = (focus_truncated or len(pairs) > _RENFORGE_OBSERVE_MAX_CONTROLS
                      or inventory.get("menu_truncated", False) or inventory["geometry"]["truncated"])
+        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_OBSERVE_MAX_CONTROLS)
         pairs = pairs[:_RENFORGE_OBSERVE_MAX_CONTROLS]
         assigned = _renforge_runtime.interaction.assign_control_ids([record for _focus, record in pairs])
         for (_focus, record), identified in zip(pairs, assigned):

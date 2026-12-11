@@ -17,7 +17,9 @@ versioning.
   proven. Existing element ids keep their form. A drawn button with no action
   is listed with `enabled: false`.
 - `renforge_scene_tree` reports `input_candidates`: custom displayables that
-  handle input themselves, with no inferred action.
+  handle input themselves, with no inferred action. Controls beyond the
+  collector's cap of 400 are counted in `omitted.by_reason.max_controls`, with
+  `truncated: true`.
 
 ### Changed
 
