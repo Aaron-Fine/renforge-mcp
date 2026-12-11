@@ -243,7 +243,13 @@ class ProjectBridgeLock:
 
         from ..util import files as private_files
 
-        if private_files.is_link(self.path):
+        # Any reparse point, as for every RenForge control file: is_link
+        # passes the ones that do not redirect (cloud placeholders).
+        try:
+            unsafe = private_files.is_link_or_reparse_point(self.path)
+        except private_files.PrivatePathError as exc:
+            raise _LockPathUnsafe(f"bridge lock path is unsafe: {self.path}") from exc
+        if unsafe:
             raise _LockPathUnsafe(f"bridge lock must not be a reparse point: {self.path}")
 
         GENERIC_READ = 0x80000000
@@ -539,7 +545,9 @@ def _is_link_or_unreadable(path: Path) -> bool:
     """A link or junction, or a path whose attributes cannot be read: not walked."""
     try:
         return is_link(path)
-    except PrivatePathError:
+    except (PrivatePathError, OSError):
+        # is_link raises the lstat error itself (a folder listed without
+        # search permission, unreadable attributes on Windows).
         return True
 
 
@@ -1835,7 +1843,19 @@ def _teardown_failed_launch(
     if _terminate(process, headless):
         root_removed = _remove_session_root(temporary_savedir)
         artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
-        if root_removed and artifacts_removed:
+        if artifacts_removed:
+            if not root_removed:
+                # The game is gone and the project is clean; only RenForge's
+                # own session folder is left (a file held open for a moment).
+                # Retry it apart: holding the project lock for it would make
+                # the automatic relaunch fail with BRIDGE_PROJECT_LOCKED.
+                threading.Thread(
+                    target=_finish_failed_launch_cleanup,
+                    args=(project_root, temporary_savedir, session_id),
+                    kwargs={"root_removed": False, "artifacts_removed": True},
+                    name="renforge-session-folder-reaper",
+                    daemon=True,
+                ).start()
             return
 
     project_lock.is_deferred = True

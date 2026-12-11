@@ -555,6 +555,15 @@ versioning.
   a used screen (a parameter, say) is left out of `values` only for that
   screen's conditions: the host's own read of the store variable is
   reported.
+- A failed launch whose bridge files came off but whose session folder was
+  held for a moment no longer keeps the project lock while that folder is
+  retried, so the automatic relaunch is not refused with
+  `BRIDGE_PROJECT_LOCKED`; the folder is retried in the background within
+  the same 60-second bound.
+- A stop's cleanup listing prunes a session folder whose link state cannot
+  be read instead of failing before the removal starts (the lock was kept),
+  and on Windows the project bridge lock again refuses any reparse point,
+  a cloud-file placeholder included.
 - A progression start whose `timeout` ran out while the bridge read the
   start frame is refused `expired` before preferences or the timer change,
   with or without `expires_at`.

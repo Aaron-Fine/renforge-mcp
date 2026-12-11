@@ -1042,6 +1042,17 @@ def is_link(path: Path) -> bool:
     return _stat_is_link(st)
 
 
+def is_link_or_reparse_point(path: Path) -> bool:
+    """True when *path* itself is a symlink or, on Windows, any reparse point.
+
+    For RenForge's own control files, which must be plain files: unlike
+    :func:`is_link`, a reparse point that does not redirect (a cloud-file
+    placeholder) counts too. A missing path is not one. Raises
+    :class:`PrivatePathError` when Windows cannot read the path's attributes.
+    """
+    return _component_is_link(Path(path))
+
+
 def _stat_is_link(st: os.stat_result) -> bool:
     """:func:`is_link` for an ``lstat`` result."""
     if stat.S_ISLNK(st.st_mode):

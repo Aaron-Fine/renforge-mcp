@@ -669,6 +669,30 @@ def test_partial_savedir_cleanup_still_reports_the_paths_it_removed(
     assert surviving_file.exists()
 
 
+def test_cleanup_listing_prunes_a_folder_whose_link_state_cannot_be_read(monkeypatch, tmp_path: Path) -> None:
+    """is_link raises the lstat error itself; the stop receipt walk lists that folder and goes on."""
+    from renforge.bridge import launcher as launcher_module
+
+    session_root = tmp_path / "renforge-session-x"
+    unreadable = session_root / "home" / "locked"
+    (unreadable / "inner").mkdir(parents=True)
+    (session_root / "saves").mkdir()
+    (session_root / "saves" / "1-1-LT1.save").write_text("save", encoding="utf-8")
+
+    def is_link(path):
+        if Path(path) == unreadable:
+            raise PermissionError(13, "Permission denied", str(path))
+        return False
+
+    monkeypatch.setattr(launcher_module, "is_link", is_link, raising=False)
+
+    listed = set(launcher_module._existing_paths(session_root))
+
+    assert unreadable in listed
+    assert unreadable / "inner" not in listed
+    assert session_root / "saves" / "1-1-LT1.save" in listed
+
+
 def test_cleanup_listing_never_walks_into_a_junction_in_the_session(monkeypatch, tmp_path: Path) -> None:
     """rmtree removes a junction without following it, so the listing for a partial-delete receipt must not walk it.
 
@@ -2628,7 +2652,7 @@ def test_windows_project_bridge_lock_helper_wiring_and_cleanup(tmp_path: Path, m
         called["val_dacl"] = True
         raise RuntimeError("DACL check failed")
 
-    monkeypatch.setattr("renforge.util.files.is_link", fake_is_link)
+    monkeypatch.setattr("renforge.util.files.is_link_or_reparse_point", fake_is_link)
     monkeypatch.setattr("renforge.util.files._win_set_protected_dacl", fake_win_set_dacl)
     monkeypatch.setattr("renforge.util.files._win_validate_protected_dacl", fake_win_val_dacl)
 
@@ -2680,6 +2704,48 @@ def test_windows_project_bridge_lock_helper_wiring_and_cleanup(tmp_path: Path, m
     assert called["set_dacl"] is True
     assert called["val_dacl"] is True
     assert called["closed_file"] is True
+
+
+def _a_placeholder(_path) -> bool:
+    return True
+
+
+def _unreadable_attributes(_path) -> bool:
+    from renforge.util.files import PrivatePathError
+
+    raise PrivatePathError("FILE_UNSAFE", "failed to inspect path attributes")
+
+
+@pytest.mark.parametrize("probe,message", [
+    (_a_placeholder, "must not be a reparse point"),
+    (_unreadable_attributes, "bridge lock path is unsafe"),
+])
+def test_windows_project_bridge_lock_refuses_any_reparse_point(tmp_path: Path, monkeypatch, probe, message) -> None:
+    """A reparse point that does not redirect (a cloud placeholder) is refused too, before anything opens."""
+    import types
+
+    from renforge.bridge.launcher import ProjectBridgeLock, _LockPathUnsafe
+
+    monkeypatch.setitem(sys.modules, "msvcrt", types.ModuleType("msvcrt"))
+    monkeypatch.setattr("renforge.util.files.is_link_or_reparse_point", probe)
+    monkeypatch.setattr("renforge.util.files.is_link", lambda path: False)
+    lock = ProjectBridgeLock(tmp_path)
+
+    with pytest.raises(_LockPathUnsafe, match=message):
+        lock._open_lock_file_windows()
+
+
+def test_is_link_or_reparse_point_on_posix(tmp_path: Path) -> None:
+    from renforge.util.files import is_link_or_reparse_point
+
+    plain = tmp_path / "plain"
+    plain.write_text("x", encoding="utf-8")
+    assert is_link_or_reparse_point(plain) is False
+    assert is_link_or_reparse_point(tmp_path / "missing") is False
+    if sys.platform != "win32":
+        link = tmp_path / "link"
+        link.symlink_to(plain)
+        assert is_link_or_reparse_point(link) is True
 
 
 def test_pipe_reader_immediate_unbuffered_stderr_reading() -> None:
@@ -3242,6 +3308,10 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
 ) -> None:
     # The game is gone and the bridge files came off, but one file in the
     # session folder was held open at the first removal. Nothing retried it.
+    # The folder is RenForge's own: retrying it must not keep the project
+    # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
+    import time
+
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -3267,10 +3337,17 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
         def release(self) -> None:
             released.set()
 
-    launcher._teardown_failed_launch(process, False, tmp_path, session_root, _Lock())
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
 
-    assert released.wait(5.0)
+    # Not deferred: the caller releases the lock at once.
+    assert lock.is_deferred is False and not released.is_set()
+    assert lock not in launcher._DEFERRED_LOCKS
+    give_up = time.monotonic() + 5.0
+    while session_root.exists() and time.monotonic() < give_up:
+        time.sleep(0.02)
     assert not session_root.exists()
+    assert not released.is_set()
 
 
 class _FakeClock:
