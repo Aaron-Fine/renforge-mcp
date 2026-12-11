@@ -1892,7 +1892,9 @@ def _open_directory_nofollow_windows(
     """Open a directory by path without following a reparse point.
 
     *access* replaces the default list, traverse and read-attributes rights
-    (a read-only chain asks for list access only where it lists).
+    (a read-only chain asks for list access only where it lists). It must
+    include ``SYNCHRONIZE``; *writable* adds the add-file and add-folder
+    rights to it.
     """
     import ctypes
     from ctypes import wintypes
