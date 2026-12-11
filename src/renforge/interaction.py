@@ -438,7 +438,9 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
     ``events`` are bridge label and say records with ``seq``. ``frames`` are
     the stable snapshots ``advance_until`` already read, each stamped with
     ``event_seq``. A say event and a frame that show the same line are one
-    entry. The label is recorded only when it changes. Text tags are removed.
+    entry. The label is recorded only when it changes. Text tags are removed,
+    except from a frame or event marked ``plain_text`` (the bridge removed
+    them already; a second pass would drop an escaped brace).
     """
     ordered = [
         event
@@ -462,15 +464,18 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
         notes.append({"type": "label", "label": name})
 
     def emit_say(who: Any, what: Any, *, occurrence: Any = None, event: bool = False,
-                 seen: Any = None) -> None:
+                 seen: Any = None, plain: bool = False) -> None:
         nonlocal last_say
         if not isinstance(what, str):
             return
-        text = strip_text_tags(what)
+        text = what if plain else strip_text_tags(what)
         if not text:
             return
         # Speaker names carry text tags too ({noalt}{/noalt} for a nameless voice).
-        speaker = strip_text_tags(who).strip() or None if isinstance(who, str) else None
+        if isinstance(who, str):
+            speaker = (who if plain else strip_text_tags(who)).strip() or None
+        else:
+            speaker = None
         key = (speaker, text)
         if occurrence is not None:
             if occurrence in seen_occurrences:
@@ -501,7 +506,7 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
                 emit_label(event.get("label"))
             else:
                 emit_say(event.get("who"), event.get("what"), occurrence=event.get("say_id"), event=True,
-                         seen=event.get("seen"))
+                         seen=event.get("seen"), plain=event.get("plain_text") is True)
 
     for frame in frames:
         if not isinstance(frame, Mapping):
@@ -512,7 +517,8 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
         emit_label(frame.get("label"))
         dialogue = frame.get("dialogue")
         if isinstance(dialogue, Mapping):
-            emit_say(dialogue.get("who"), dialogue.get("what"), occurrence=frame.get("say_id"))
+            emit_say(dialogue.get("who"), dialogue.get("what"), occurrence=frame.get("say_id"),
+                     plain=frame.get("plain_text") is True)
     drain(2**31 - 1)
     return notes
 

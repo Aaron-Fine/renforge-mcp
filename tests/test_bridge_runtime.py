@@ -8284,6 +8284,20 @@ def test_progression_hands_back_when_it_comes_round_to_a_line_again(running_brid
     assert bridge.progression["stop"] == "loop"
 
 
+def test_progression_keeps_the_rendered_line_in_its_say_event_marked_plain(running_bridge, monkeypatch):
+    """The say event gets the observed, tag-free copy, marked so the host does not strip it again."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    raw["statement"], raw["label"] = {"file": "game/script.rpy", "line": 4}, "start"
+    raw["dialogue"] = {"who": None, "what": "Press {b} now"}
+    bridge.push_event("say", {"what": "Press {{b}} now", "who": None, "say_id": bridge.say_id})
+    renpy.config.start_interact_callbacks[0]()
+    raw["interaction"] = bridge.observe_generation
+    running_bridge.globs["_renforge_progress_tick"]()
+
+    said = [event for event in bridge.events if event["type"] == "say"][-1]
+    assert said["what"] == "Press {b} now" and said["plain_text"] is True
+
+
 def test_a_subroutine_line_called_from_another_place_is_not_a_loop(running_bridge, monkeypatch):
     """Each scene line `call Aside(odi)` says "*Hums*" from one label."""
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)

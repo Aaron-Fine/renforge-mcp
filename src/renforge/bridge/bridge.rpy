@@ -6722,6 +6722,8 @@ init python:
                 for event in reversed(bridge.events):
                     if event.get("type") == "say" and event.get("say_id") == bridge.say_id:
                         event.update(dialogue)
+                        # The observed copy has its text tags removed already.
+                        event["plain_text"] = True
                         break
             if not getattr(renpy.config, "allow_skipping", True) or not getattr(renpy.store, "_skipping", True):
                 # The game turned skipping off (in a battle, say): click

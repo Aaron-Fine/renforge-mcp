@@ -1776,7 +1776,8 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
         identity = (raw.get("interaction"), raw.get("say_id"), raw.get("label"), raw.get("dialogue"))
         previous = (frames[-1].get("interaction"), frames[-1].get("say_id"), frames[-1].get("label"), frames[-1].get("dialogue")) if frames else None
         if raw.get("stable") is True and not already and identity != previous:
-            frames.append({key: raw.get(key) for key in ("label", "dialogue", "event_seq", "say_id", "interaction")})
+            frames.append({key: raw.get(key)
+                           for key in ("label", "dialogue", "event_seq", "say_id", "interaction", "plain_text")})
         collect()
         return raw
 

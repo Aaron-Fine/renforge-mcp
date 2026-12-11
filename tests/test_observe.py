@@ -942,6 +942,20 @@ def test_crossed_transcript_keeps_labels_queued_before_the_first_frame():
     ]
 
 
+def test_crossed_transcript_strips_tags_once():
+    """Frames and progression-updated events are already plain; raw say events still carry tags."""
+    frames = [{"label": "start", "event_seq": 3, "say_id": 2, "plain_text": True,
+               "dialogue": {"who": "GUIDE", "what": "Press {b} now"}}]
+    events = [
+        {"seq": 1, "type": "say", "who": "{b}GUIDE{/b}", "what": "Use {{i}} here", "say_id": 1},
+        {"seq": 2, "type": "say", "who": "GUIDE", "what": "Press {b} now", "say_id": 2, "plain_text": True},
+        {"seq": 4, "type": "say", "who": None, "what": "Then {u}.", "say_id": 3, "plain_text": True},
+    ]
+    assert [(note.get("who"), note.get("what")) for note in crossed_transcript(events, frames)
+            if note["type"] == "say"] == [
+        ("GUIDE", "Use {i} here"), ("GUIDE", "Press {b} now"), (None, "Then {u}.")]
+
+
 def test_crossed_transcript_records_a_line_the_callback_missed():
     frames = [
         {"event_seq": 4, "label": "start", "dialogue": {"who": None, "what": "One{p}Two"}},
