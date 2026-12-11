@@ -1403,24 +1403,25 @@ def _launch_after_project_lock(
             shutil.rmtree(isolation.session_root, ignore_errors=True)
         raise
 
-    startup_event = threading.Event()
-    startup_code: list[str | None] = [None]
-    stdout_reader = _BoundedPipeReader(
-        process.stdout,
-        watch_startup=False,
-    )
-    stderr_reader = _BoundedPipeReader(
-        process.stderr,
-        watch_startup=True,
-        startup_event=startup_event,
-        startup_code=startup_code,
-    )
-    deadline = time.time() + startup_timeout
-    _phase("waiting_for_bridge", port=port or None)
-
     game_error: dict[str, Any] | None = None
     game_error_seen = 0.0
+    # The game is running from here on: every failure, including a reader
+    # thread that cannot start, must reach _teardown_failed_launch.
     try:
+        startup_event = threading.Event()
+        startup_code: list[str | None] = [None]
+        stdout_reader = _BoundedPipeReader(
+            process.stdout,
+            watch_startup=False,
+        )
+        stderr_reader = _BoundedPipeReader(
+            process.stderr,
+            watch_startup=True,
+            startup_event=startup_event,
+            startup_code=startup_code,
+        )
+        deadline = time.time() + startup_timeout
+        _phase("waiting_for_bridge", port=port or None)
         while time.time() < deadline:
             _raise_if_cancelled(cancel_event, phase="waiting_for_bridge")
             if startup_event.is_set() and startup_code[0] is not None:

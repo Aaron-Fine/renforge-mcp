@@ -776,6 +776,33 @@ def test_failed_launch_removes_every_generated_bridge_artifact(monkeypatch, tmp_
 
 
 
+def test_a_reader_thread_that_cannot_start_still_tears_the_game_down(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # A failure between spawning the game and the startup wait used to skip
+    # the teardown and leave the game running with its bridge files in game/.
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, root = _make_project(tmp_path)
+    process = _FakeProcess()
+
+    def fake_popen(*_args, **kwargs):
+        session_id = kwargs["env"]["RENFORGE_BRIDGE_SESSION_ID"]
+        (root / "game" / f"zzrenforge_bridge_{session_id}.rpyc").write_bytes(b"compiled")
+        return process
+
+    def no_threads(*_args, **_kwargs):
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr("renforge.bridge.launcher.subprocess.Popen", fake_popen)
+    monkeypatch.setattr("renforge.bridge.launcher._BoundedPipeReader", no_threads)
+
+    with pytest.raises(RuntimeError, match="new thread"):
+        launch_with_bridge(sdk, project)
+
+    assert process.terminated is True
+    assert not list((root / "game").glob("zzrenforge_bridge_*"))
+
+
 def test_launch_retries_until_ping_returns_pong(monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setenv("DISPLAY", ":0")
     project, sdk, project_root = _make_project(tmp_path)
