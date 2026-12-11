@@ -889,8 +889,9 @@ unrelated parts of the screen changed (the same session and interaction, and
 the same widget with the same action and availability; a drop's target must be
 unchanged too). Other refusals: `disabled`, `covered`, `value_required`,
 `text_required`, `unsupported`, `unsupported_input` (a `value` the control
-cannot take, or any `value` for a control that takes none), and
-`key_or_control`. An unknown key is refused with the list of accepted keys.
+cannot take, or any `value` for a control that takes none),
+`key_or_control`, and `no_pointer_target` (a control with neither an action to
+run nor a point to click). An unknown key is refused with the list of accepted keys.
 
 `ok` describes whether the action succeeded and `action_outcome` is
 `succeeded`, `refused`, `unknown`, or `none` (when continuing). When continuing
@@ -1166,7 +1167,7 @@ with nothing in the mod, `raw_tail` holds the end of Ren'Py's output. `guide` re
 | `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action can remain semantically selectable. |
 | `renforge_hover_element` | Move the pointer over a control by ID or text without clicking. Supports `exact`, `screen`, and `expected_frame_id`. Refused with `UI element has no pointer target` when other controls take every point of it. |
 | `renforge_get_ui_element_bounds` | Report `focus_bounds` and, for `ImageButton` controls, rendered `painted_bounds` for the active state. Returns `painted_bounds_available: false` with a reason when the painted content cannot be measured. |
-| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point; it is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |
+| `renforge_click_element` | Click a control by ID or text. Supports `exact`, `screen`, `expected_frame_id`, `interaction_id`, and `wait_for_effect`. Returns `received_by` when another control owns the hit point; it is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. A control with neither an action to run nor a point to click (no click point, bounds or focus rectangle) is refused with `UI element has no pointer target` (`no pointer target` from `renforge_select_choice`, `no_pointer_target` from `renforge_act`). |
 | `renforge_editor` | Public Live Editor: `status`, `select` (overlay hit path), and `save` (reload + attest). `save` with `dry_run` returns a unified source diff without writing, linting, reloading, or creating a transaction; it rejects `x`/`y` and older bridges without dry-run support (`DRY_RUN_UNSUPPORTED`). Locked targets return the lock code. Never call private `editor_task0_*` handlers. |
 | `renforge_click_at` | Click logical or source-capture pixels; pass `expected_frame_id=observation.frame` to map and guard pixels from a delivered gameplay image. Also accepts `expected_state`. On a game displayable that decides hover while rendering, the pointer rests on the point for a fixed 0.1 s before the press, so a later hover update may miss the click; `expected_frame_id` / `expected_screenshot` are checked when the request arrives, not again before that delayed press. |
 | `renforge_hit_test` | Inspect the interactive focus stack at a point (`topmost` + `underneath`) to diagnose overlays that intercept clicks. `topmost` is null with `unlisted_receiver: true` when the engine hit a widget the control list does not hold. |

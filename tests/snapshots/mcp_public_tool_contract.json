@@ -1970,7 +1970,7 @@
     }
   },
   "renforge_click_element": {
-    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold). Use `renforge_click_at` only as coordinate fallback.",
+    "description": "Click a semantic UI element by text/id/screen (preferred). Falls back safely through fresh frame guards and returns focus hints when another element captures the hit test (`received_by`; null with `unlisted_receiver=true` when the engine hit a widget the control list does not hold). A control with neither an action to run nor a point to click is refused with `UI element has no pointer target`. Use `renforge_click_at` only as coordinate fallback.",
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,
@@ -2032,7 +2032,7 @@
     }
   },
   "renforge_hover_element": {
-    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it.",
+    "description": "Move cursor over a semantic control by text/id/screen. Prefer this before click when checking hover states or tooltips. Refused with `UI element has no pointer target` when other controls take every point of it, or when it has neither bounds nor a focus rectangle.",
     "annotations": {
       "readOnlyHint": false,
       "idempotentHint": false,

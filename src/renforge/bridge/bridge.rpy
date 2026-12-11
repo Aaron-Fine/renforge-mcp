@@ -2610,6 +2610,24 @@ init python:
         px, py = find_position(focus, (None, None))
         return int(px), int(py)
 
+    def _renforge_has_focus_rect(focus):
+        """Whether ``focus`` has a positive focus rectangle the pointer can be aimed at."""
+        try:
+            int(focus.x)
+            int(focus.y)
+            return int(focus.w) > 0 and int(focus.h) > 0
+        except (AttributeError, TypeError, ValueError, OverflowError):
+            return False
+
+    def _renforge_has_pointer_target(focus, element):
+        """Whether the pointer tools have a point for this control.
+
+        A proven click point, its bounds, or a focus rectangle. A menu entry
+        clipped out of view or a click-anywhere key binding has none; the
+        click tools run a semantic control's action instead.
+        """
+        return bool(element.get("click_point") or element.get("bounds")) or _renforge_has_focus_rect(focus)
+
     def _renforge_click_focus(focus, element=None):
         """Click a control at ``_renforge_focus_point`` through the shared pointer path."""
         x, y = _renforge_focus_point(focus, element)
@@ -2773,6 +2791,8 @@ init python:
                 setattr(exc, "renforge_result", result)
                 raise
             return result
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
         try:
             x, y = _renforge_click_focus(focus, element)
@@ -3014,6 +3034,8 @@ init python:
         if element.get("covered") or element.get("clickable") is False:
             return {"ok": False, "error": "UI element has no eligible click", "element": element}
         target = element
+        if not _renforge_has_pointer_target(focus, element):
+            return {"ok": False, "error": "UI element has no pointer target", "element": element}
         if element.get("semantic"):
             # Clickable means its action can run, not that the pointer gets there.
             point = _renforge_semantic_pointer_point(focus, element)
@@ -3453,6 +3475,10 @@ init python:
         # The same rule as click_element: only a semantic control with a
         # click operation runs its action.
         runs_action = bool(record.get("semantic")) and "click" in record.get("operations", ())
+        if not runs_action and not _renforge_has_pointer_target(focus, record):
+            # Neither an action to run nor a point to click (a clipped entry
+            # of a screen that is not a menu).
+            return {"ok": False, "error": "no pointer target"}
         result = {"ok": True, "text": record["text"], "id": record["id"], "interaction": raw["interaction"]}
         try:
             if runs_action:
@@ -8735,7 +8761,7 @@ init python:
         a pointer click), or text. Replies ``{"ok": True, "operation", "id",
         "interaction", ...}``; refusals carry ``error`` (``stale``,
         ``missing``, ``unsupported``, ``value_required``, ``text_required``,
-        ``unsupported_input`` and the interaction contract's guards). When
+        ``unsupported_input``, ``no_pointer_target`` and the interaction contract's guards). When
         the action steers the script (a Jump), the success reply rides on
         the exception as ``renforge_result``."""
         payload = payload or {}
@@ -8828,6 +8854,10 @@ init python:
                 result["via"] = "action"
                 setattr(exc, "renforge_result", result)
                 raise
+            if not _renforge_has_pointer_target(focus, control):
+                # No action ran and there is no point to click (a clipped
+                # entry or a click-anywhere binding without an action).
+                return _renforge_act_refusal("no_pointer_target", interaction, wanted)
             result["via"] = "pointer"
             try:
                 x, y = _renforge_click_focus(focus, control)

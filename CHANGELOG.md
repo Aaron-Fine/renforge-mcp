@@ -526,6 +526,11 @@ versioning.
 
 ### Fixed
 
+- `renforge_select_choice`, `renforge_click_element`,
+  `renforge_hover_element` and `renforge_act` refuse a control with
+  neither an action to run nor a point to click (`no pointer target`,
+  `UI element has no pointer target`, `no_pointer_target`) instead of
+  failing inside Ren'Py's focus-position lookup.
 - A failed launch's cleanup retries its session folder as well as the
   bridge files within the reaper's 60-second bound and logs what it could
   not remove; an interrupted exclusive write keeps the original error when

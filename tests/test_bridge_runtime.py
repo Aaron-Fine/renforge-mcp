@@ -7806,10 +7806,7 @@ def test_select_choice_runs_an_action_only_for_a_control_with_a_click_operation(
                         lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
     running_bridge.renpy.display.behavior.run = lambda action: action()
 
-    # The fork has no "no pointer target" refusal (it clicks the focus
-    # rectangle); what matters here is that the action is not run.
-    reply = running_bridge.client.select_choice(text="Name")
-    assert reply["ok"] is False
+    assert running_bridge.client.select_choice(text="Name") == {"ok": False, "error": "no pointer target"}
     assert ran == []
 
 
@@ -8809,3 +8806,37 @@ def test_a_drag_click_with_an_unreadable_signature_follows_the_engine(running_br
     focus, _token = _drag_focus(running_bridge, Opaque())
     assert running_bridge.globs["_renforge_click_drag"](focus) is True
     assert calls == ["ran"]
+
+
+def test_act_refuses_a_control_with_no_action_and_no_point(running_bridge, monkeypatch):
+    """Act never reaches the pointer path without a point: refused by name, nothing clicked."""
+    renpy = running_bridge.renpy
+    record = {"id": "story/hidden", "control_id": "story/hidden", "screen": "story", "text": "Hidden",
+              "role": "button", "enabled": True, "clickable": True, "covered": False, "semantic": False,
+              "operations": ["click"], "bounds": None, "click_point": None}
+    pairs = [(types.SimpleNamespace(widget=_FakeWidget("Hidden")), record)]
+    raw = {"ok": True, "interaction": 1, "stable": True, "session_id": running_bridge.session_id,
+           "observation_id": "o1", "screens": [{"name": "story", "layer": "screens", "modal": False}],
+           "elements": [dict(record, widget_id="hidden")], "say_dismiss": None}
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
+                        lambda *a, **k: (dict(raw), list(pairs)) if k.get("with_pairs") else dict(raw))
+
+    reply = running_bridge.client.act(interaction=1, control_id="story/hidden", observation_id="o1")
+    assert reply == {"ok": False, "error": "no_pointer_target", "interaction": 1, "id": "story/hidden"}
+    assert renpy._clicks == []
+
+
+@pytest.mark.parametrize("command", ["click_element", "hover_element"])
+def test_the_pointer_tools_refuse_a_control_with_no_point(running_bridge, monkeypatch, command):
+    """A listed control with no click point, bounds or focus rectangle never reaches find_position."""
+    record = {"id": "story.hidden", "control_id": "story/hidden", "screen": "story", "text": "Hidden",
+              "role": "button", "enabled": True, "clickable": True, "covered": False, "semantic": False,
+              "operations": ["click"], "bounds": None, "click_point": None}
+    focus = types.SimpleNamespace(widget=None, screen=None)
+    monkeypatch.setitem(running_bridge.globs, "_renforge_resolve_ui_element",
+                        lambda *_a, **_k: (focus, dict(record), None))
+
+    reply = running_bridge.client.request(command, {"id": "story.hidden"})
+
+    assert reply["ok"] is False and reply["error"] == "UI element has no pointer target", reply
+    assert running_bridge.renpy._clicks == []
