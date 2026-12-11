@@ -74,6 +74,8 @@ export function translateDashboardApiError(payload: DashboardApiError, messageKe
       return i18next.t("errors.launch_editor_invalid");
     case "live_action_missing":
       return i18next.t("errors.live_action_missing");
+    case "live_stop_incomplete":
+      return i18next.t("errors.live_stop_incomplete");
     case "live_warp_invalid":
       return i18next.t("errors.live_warp_invalid");
     case "project_browser_failed":

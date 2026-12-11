@@ -23,8 +23,9 @@ versioning.
   cleanup code.
 - `renforge_stop` returns `ok: false` with `BRIDGE_TEARDOWN_INCOMPLETE` and
   the `failed` items when the game or its bridge files are still there,
-  instead of `ok: true`; the dashboard no longer shows the game as stopped.
-  The session stays registered, so stop can be retried.
+  instead of `ok: true`. The session stays registered, so stop can be
+  retried. The dashboard says the game did not stop completely (new error
+  code `live_stop_incomplete`) instead of showing it as stopped.
 - The Live Editor closes its listening socket when binding it fails, instead
   of leaving it open.
 - An interrupted bridge file write (for example Ctrl+C during a launch)
