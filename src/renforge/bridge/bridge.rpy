@@ -6804,8 +6804,9 @@ init python:
         saved = {name: getattr(prefs, name) for name in ("skip_unseen", "skip_after_choices", "transitions", "text_cps") if hasattr(prefs, name)}
         if "skip_unseen" not in saved or "skip_after_choices" not in saved:
             return {"ok": False, "error": "unsupported"}
-        if expires_at is not None and time.monotonic() >= deadline:
-            # The caller's budget ended while the frame was read.
+        if time.monotonic() >= deadline:
+            # The budget (``timeout``, or the caller's ``expires_at``) ended
+            # while the frame was read: nothing has changed yet.
             return {"ok": False, "error": "expired"}
         bridge.progression = {
             "id": operation_id, "active": True, "stop": None, "steps": 0,

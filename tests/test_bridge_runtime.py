@@ -8257,6 +8257,35 @@ def test_the_lease_deadline_counts_from_before_the_start_observation(running_bri
         assert bridge.progression["deadline"] == start + 5
 
 
+@pytest.mark.parametrize("observe_cost,expected", [(0.03, "lease"), (0.06, "expired")])
+def test_a_start_whose_timeout_ran_out_during_its_observation_is_expired(running_bridge, monkeypatch,
+                                                                        observe_cost, expected):
+    """Without ``expires_at`` too, a start whose own timeout ended while the frame was read changes nothing."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    running_bridge.client.progression("stop", "owner")
+    # The handler is called directly below; the pump must not tick it meanwhile.
+    running_bridge.stop_pump()
+    clock = _BridgeClock()
+    monkeypatch.setitem(running_bridge.globs, "_rfb_time", clock)
+
+    def slow_observe(*_args, **_kwargs):
+        clock.now += observe_cost
+        return dict(raw)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", slow_observe)
+    start = clock.now
+    result = running_bridge.globs["_renforge_h_progression"]({
+        "action": "start", "id": "late", "interaction": raw["interaction"], "max_steps": 2, "timeout": 0.05})
+    if expected == "expired":
+        assert result == {"ok": False, "error": "expired"}
+        assert not renpy.store._preferences.skip_unseen
+        assert renpy.config.skipping is None
+        assert bridge.progression is None or bridge.progression["id"] != "late"
+    else:
+        assert result["ok"], result
+        assert bridge.progression["deadline"] == start + 0.05
+
+
 def test_custom_input_candidates_keep_eligibility_unknown_and_block_dismiss(running_bridge):
     from renforge.interaction import classify
     renpy = running_bridge.renpy
