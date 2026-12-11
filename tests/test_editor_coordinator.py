@@ -2319,6 +2319,34 @@ def test_shadow_scan_charges_the_time_spent_resolving_the_link(monkeypatch, tmp_
     assert budget.seconds < 0
 
 
+@pytest.mark.parametrize("outcome", ["unreachable", "not_a_folder"])
+def test_shadow_scan_charges_a_slow_resolution_that_fails(monkeypatch, tmp_path: Path, outcome: str) -> None:
+    """A link whose target went away (or is a file) still spends the time resolving it took."""
+    import renforge.editor.shadow as shadow
+
+    afile = tmp_path / "afile"
+    afile.write_bytes(b"x")
+    now = [0.0]
+    monkeypatch.setattr(shadow, "time", SimpleNamespace(monotonic=lambda: now[0]))
+
+    class _SlowLink:
+        def resolve(self, strict: bool = False) -> Path:
+            now[0] += 3.0
+            if outcome == "unreachable":
+                raise OSError("network target unavailable")
+            return afile
+
+    budget = shadow._LinkedScanBudget(entries=100, seconds=5.0)
+
+    scan = shadow._scan_linked_directory(_SlowLink(), budget)  # type: ignore[arg-type]
+
+    assert scan is shadow._UNINSPECTABLE_LINKED_DIRECTORY
+    assert budget.seconds == 2.0
+    # The next link gets what is left, so failing links cannot multiply the time.
+    shadow._scan_linked_directory(_SlowLink(), budget)  # type: ignore[arg-type]
+    assert budget.seconds < 0
+
+
 def test_shadow_root_the_os_cannot_name_is_a_copy_failure(tmp_path: Path) -> None:
     import renforge.editor.shadow as shadow
 

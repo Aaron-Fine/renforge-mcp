@@ -579,6 +579,35 @@ def test_one_shot_commands_refuse_a_pre_8_game_before_resolving_an_sdk(
     assert result["details"]["detected_version"].startswith("7.4.11")
 
 
+@pytest.mark.parametrize("command", ["lint", "translation_stats", "generate_translations", "export_dialogue",
+                                     "web_build", "distribute"])
+def test_one_shot_commands_report_an_invalid_version_selector(monkeypatch, tmp_path: Path, command: str) -> None:
+    """A malformed selector is an error reply, as it was before the runtime check ran first, never a raise."""
+    from renforge import lint
+    from renforge.tools import project_ops
+
+    project = tmp_path / "game8"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('label start:\n    return\n', encoding="utf-8")
+    for module in (lint, project_ops):
+        monkeypatch.setattr(module, "get_or_install_sdk",
+                            lambda *_a, **_k: pytest.fail("must not resolve an SDK for a bad selector"))
+    bad = "../bad"
+    calls = {
+        "lint": lambda: lint.run_lint(project, version=bad),
+        "translation_stats": lambda: project_ops.translation_stats(str(project), "french", bad),
+        "generate_translations": lambda: project_ops.generate_translations(str(project), "french", bad),
+        "export_dialogue": lambda: project_ops.export_dialogue(str(project), version=bad),
+        "web_build": lambda: project_ops.web_build(str(project), version=bad),
+        "distribute": lambda: project_ops.distribute(str(project), version=bad),
+    }
+
+    result = calls[command]()
+
+    assert result["ok"] is False
+    assert "Invalid Ren'Py version identifier" in result["error"]
+
+
 def test_the_story_map_of_a_pre_8_game_skips_the_native_dump(monkeypatch, tmp_path: Path) -> None:
     """The map is built from the scan alone; no SDK is resolved or run for a game older than 8.0."""
     from renforge.ui import graph
@@ -611,5 +640,37 @@ def test_a_corrected_pin_rebuilds_a_story_map_cached_without_the_dump(monkeypatc
     assert resolved == []  # refused, then served from the cache
 
     (project / "renforge.json").write_text('{"renpy_version": "8.5.3"}', encoding="utf-8")
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert len(resolved) == 1
+
+
+def test_a_runtime_added_to_a_dual_build_rebuilds_a_story_map_cached_without_the_dump(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """lib/ picks a dual build's engine: adding a Python 3 runtime turns 7.4 into 8.0, so the cache must retry."""
+    from renforge.ui import graph
+
+    project = tmp_path / "dual"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('label start:\n    return\n', encoding="utf-8")
+    (project / "renpy").mkdir()
+    (project / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 4, 11, 2266)\nelse:\n    version_tuple = (8, 0, 3, 22090809)\n",
+        encoding="utf-8")
+    (project / "lib" / "python2.7").mkdir(parents=True)
+    (project / "lib" / "linux-x86_64").mkdir()
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+    resolved: list[Path] = []
+
+    def resolve(*_args, **kwargs):
+        resolved.append(kwargs["project_root"])
+        raise RuntimeError("no SDK in this test")
+
+    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert resolved == []  # 7.4 is refused, then served from the cache
+
+    (project / "lib" / "python3.9").mkdir()
     assert graph.build_story_map(str(project))["ok"] is True
     assert len(resolved) == 1

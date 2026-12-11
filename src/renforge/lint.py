@@ -185,6 +185,9 @@ def run_lint(project_root: str | Path, *, version: str = "stable", timeout: int 
         require_supported_runtime(version, project_root=project.abs_root)
     except LaunchError as exc:
         return exc.to_dict()
+    except Exception as exc:
+        # A malformed version selector: the same error reply as the SDK lookup's.
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
     try:
         sdk = get_or_install_sdk(version, project_root=project.abs_root)

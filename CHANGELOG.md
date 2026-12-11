@@ -564,6 +564,23 @@ versioning.
   be read instead of failing before the removal starts (the lock was kept),
   and on Windows the project bridge lock again refuses any reparse point,
   a cloud-file placeholder included.
+- Project scans (translation strings, scan, references, assets, story map)
+  no longer skip a link inside `game/` whose target holds a folder another
+  link already led to (`tl/french/a` to `shared/sub`, then `tl/french/b` to
+  `shared`): only folders actually walked count as walked. Links that loop
+  are still not entered.
+- `renforge_translation_stats`, `renforge_generate_translations`,
+  `renforge_export_dialogue`, `renforge_web_build`, `renforge_distribute`
+  and the dashboard's lint answer a malformed `version` selector with an
+  error reply again instead of raising.
+- The story map's cache key includes a shipped game's `lib/` runtimes, which
+  pick a dual Python 2/3 build's engine, so adding one rebuilds the map.
+- The shadow's linked-directory scans charge a link resolution that fails,
+  or leads to a file, to their shared time budget.
+- Stripping text tags from long readouts is linear: each escaped-brace
+  search is kept until the scan passes it.
+- The dashboard returns its structured 400 for a rejected value nested
+  deeper than Python's recursion limit.
 - A progression start whose `timeout` ran out while the bridge read the
   start frame is refused `expired` before preferences or the timer change,
   with or without `expires_at`.

@@ -119,10 +119,19 @@ def _file_signature(path: Path) -> tuple[int, int]:
     return (stats.st_mtime_ns, stats.st_size)
 
 
+def _runtime_names(project_root: Path) -> tuple[str, ...]:
+    """The names in a shipped game's ``lib/``: they pick which engine of a
+    dual Python 2/3 build runs (see ``sdk._sdk_internal_version``)."""
+    try:
+        return tuple(sorted(entry.name for entry in (project_root / "lib").iterdir()))
+    except OSError:
+        return ()
+
+
 def _story_map_signature(
     project_root: Path,
-) -> tuple[tuple[Any, ...], tuple[int, int], tuple[tuple[int, int], ...]]:
-    """What the cached story map depends on: the scripts, autopilot coverage and the engine-version files."""
+) -> tuple[tuple[Any, ...], tuple[int, int], tuple[Any, ...]]:
+    """What the cached story map depends on: the scripts, autopilot coverage, and the engine-version files and runtimes."""
     game_root = project_root / "game"
     entries: list[tuple[str, int, int]] = []
     # A game/ link that leads out of the project would list another tree.
@@ -140,7 +149,8 @@ def _story_map_signature(
             entries.append((relative, stats.st_mtime_ns, stats.st_size))
 
     autopilot_signature = _file_signature(project_state_dir(project_root) / "autopilot.json")
-    engine_signature = tuple(_file_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS)
+    engine_signature = (*(_file_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),
+                        _runtime_names(project_root))
     return (tuple(entries), autopilot_signature, engine_signature)
 
 

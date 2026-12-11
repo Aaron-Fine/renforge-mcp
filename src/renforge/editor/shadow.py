@@ -173,9 +173,13 @@ def _scan_linked_directory(
     last_check = time.monotonic()
     try:
         target = link.resolve(strict=True)
+        is_dir = target.is_dir()
     except (OSError, RuntimeError):
-        return _UNINSPECTABLE_LINKED_DIRECTORY
-    if not target.is_dir():
+        is_dir = False
+    if not is_dir:
+        # A failed resolution can be as slow as a listing: charge it, or
+        # each failing link would start again with the same allowance.
+        budget.seconds -= time.monotonic() - last_check
         return _UNINSPECTABLE_LINKED_DIRECTORY
 
     directories: list[str] = []

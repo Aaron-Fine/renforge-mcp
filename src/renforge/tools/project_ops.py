@@ -34,6 +34,9 @@ def _sdk_project(project_path: str, version: str) -> tuple[RenpySdk | None, Renp
         require_supported_runtime(version, project_root=project.abs_root)
     except LaunchError as exc:
         return None, None, exc.to_dict()
+    except Exception as exc:
+        # A malformed version selector: the same error reply as the SDK lookup's.
+        return None, None, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     try:
         return get_or_install_sdk(version, project_root=project.abs_root), project, None
     except Exception as exc:

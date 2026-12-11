@@ -367,9 +367,14 @@ def strip_text_tags(value: str) -> str:
     out: list[str] = []
     index = 0
     length = len(value)
+    # The next "}}" at or after index, searched again only once index passes
+    # it: searching the whole rest at every tag made long text quadratic.
+    # -1 once none is left.
+    close = value.find("}}")
     while index < length:
         start = value.find("{", index)
-        close = value.find("}}", index)
+        if 0 <= close < index:
+            close = value.find("}}", index)
         if close >= 0 and (start < 0 or close < start):
             # A doubled closing brace outside a tag is one literal brace.
             out.append(value[index:close] + "}")

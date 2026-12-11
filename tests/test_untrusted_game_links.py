@@ -571,3 +571,62 @@ def test_save_slot_listing_ignores_a_linked_sidecar(fork_project: Path, tmp_path
     (saves / "1-1-LT1.save.json").symlink_to(secret)
     listed = list_host_slots(fork_project, home=tmp_path / "home")
     assert [item["extra_info"] for item in listed["slots"]] == [""]
+
+
+def _link_folder(link: Path, target: Path) -> None:
+    try:
+        os.symlink(target, link, target_is_directory=True)
+    except OSError:
+        pytest.skip("symlinks are not available")
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_a_link_to_a_folder_holding_another_links_target_is_still_walked(tmp_path, monkeypatch, reverse) -> None:
+    """tl/french/a leads to shared/sub and tl/french/b to shared: whichever is walked first, shared/other.rpy is read.
+
+    Walking a's target once marked shared as covered, so b was pruned as a
+    loop although shared had never been walked.
+    """
+    import renforge.util.files as files
+    from renforge.translation import list_translation_strings
+
+    root = tmp_path / "proj"
+    shared = root / "game" / "shared"
+    (shared / "sub").mkdir(parents=True)
+    (shared / "other.rpy").write_text(
+        'translate french other_line:\n    # e "Hello"\n    e "Bonjour"\n', encoding="utf-8")
+    (shared / "sub" / "inner.rpy").write_text(
+        'translate french inner_line:\n    # e "Bye"\n    e "Salut"\n', encoding="utf-8")
+    french = root / "game" / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "a", shared / "sub")
+    _link_folder(french / "b", shared)
+
+    real_walk = os.walk
+
+    def ordered_walk(top, *args, **kwargs):
+        for current, dirs, names in real_walk(top, *args, **kwargs):
+            dirs.sort(reverse=reverse)  # in place: os.walk descends in this order
+            yield current, dirs, names
+
+    monkeypatch.setattr(files.os, "walk", ordered_walk)
+
+    ids = [entry["id"] for entry in list_translation_strings(root, "french")]
+
+    # sub may be listed once more through the other link, never left out.
+    assert set(ids) == {"inner_line", "other_line"}
+    assert ids.count("other_line") == 1 and ids.count("inner_line") <= 2
+
+
+def test_a_link_back_to_a_folder_holding_the_walk_is_still_a_loop(tmp_path) -> None:
+    from renforge.util.files import walk_project
+
+    game = tmp_path / "proj" / "game"
+    (game / "tl" / "french").mkdir(parents=True)
+    (game / "tl" / "french" / "x.rpy").write_text("label x:\n    return\n", encoding="utf-8")
+    _link_folder(game / "tl" / "french" / "up", game / "tl")
+    _link_folder(game / "tl" / "french" / "top", game)
+
+    walked = [Path(folder) for folder, _dirs, _names in walk_project(game / "tl" / "french", game.resolve())]
+
+    assert walked == [game / "tl" / "french"]
