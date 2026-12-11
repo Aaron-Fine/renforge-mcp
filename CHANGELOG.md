@@ -58,7 +58,8 @@ versioning.
   `_`-private field). Values are read without running game code (no
   function, method, property or `__getattr__` of the game's own classes),
   are bounded (40 entries per container, 3 levels, 200 characters per
-  string, 400 values; `truncated` and `cut` say what was left out) and
+  string or dict key, 400 values, an int wider than 1024 bits as a marker;
+  `truncated` and `cut` say what was left out) and
   cycle-safe, and a name that cannot be read is an error entry of its own.
   Output is bounded by `limit` (1-2000, default 200).
 
