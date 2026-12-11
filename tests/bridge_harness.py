@@ -261,6 +261,38 @@ def _exec_bridge_with_env(tmp_path, monkeypatch, *, env: dict[str, str], seed_st
     return project_root, bridge, stderr
 
 
+def _arm_stable_interaction(running_bridge, generation=1):
+    """Make the fake engine report an ongoing, settled interaction with an empty focus list; return the bridge."""
+    import sys
+
+    renpy = running_bridge.renpy
+    renpy.game = types.SimpleNamespace(
+        context=lambda: types.SimpleNamespace(
+            interacting=True,
+            scene_lists=types.SimpleNamespace(layers={}),
+        )
+    )
+    renpy.display.interface.ongoing_transition = {}
+    renpy.display.focus.focus_list[:] = []
+    bridge = sys.modules["_renforge_runtime"].bridge
+    bridge.observe_generation = generation
+    return bridge
+
+
+def _count_inventories(running_bridge, monkeypatch):
+    """Count the scene inventories the bridge builds from here on; returns the list it appends to."""
+    globs = running_bridge.globs
+    original = globs["_renforge_scene_inventory"]
+    calls = []
+
+    def counting():
+        calls.append(1)
+        return original()
+
+    monkeypatch.setitem(globs, "_renforge_scene_inventory", counting)
+    return calls
+
+
 def _completed_render(width, height, widgets=(), children=(), reverse=None, **extra):
     """A finished render: its size, the widgets it renders and its placed ``children``."""
     # A leaf stands for an image or solid: it draws through its mesh.

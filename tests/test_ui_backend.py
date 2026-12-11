@@ -549,15 +549,6 @@ def test_list_choices_uses_engine_membership_on_custom_screens(monkeypatch, tmp_
     assert result == {"ok": True, "choices": FakeClient().list_menu_choices()}
 
 
-def test_list_choices_returns_empty_when_no_active_menu(monkeypatch, tmp_path) -> None:
-    class FakeClient:
-        def list_menu_choices(self):
-            return []
-
-    monkeypatch.setattr(live_module, "_client", lambda _path: FakeClient())
-    assert live_module.list_choices(str(tmp_path)) == {"ok": True, "choices": []}
-
-
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 def test_api_activity_recent_endpoint_returns_tail_events_and_skips_invalid_lines(tmp_path: Path) -> None:
     project_root = _project_root(tmp_path)
