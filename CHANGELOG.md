@@ -526,6 +526,8 @@ versioning.
 
 ### Fixed
 
+- `renforge_lint` keeps an explicit severity on a Ren'Py 8 lint line
+  (`game/x.rpy:12 error: message` is an error, not a warning).
 - `renforge_explain` (review fixes from the play-loop explain branch): value
   reads run no game code (instance and class namespaces only; a game's own
   container class shows its `type` and base-type `entries`), are bounded
