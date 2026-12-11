@@ -682,14 +682,43 @@ def test_list_directory_nofollow_reads_no_entry_metadata(
     ]
 
 
+class _OsWithFsync:
+    """``os`` as ``files_module`` sees it, with fsync replaced.
+
+    Patched on the module only, so no other code (or thread) sees it.
+    """
+
+    def __init__(self, fsync) -> None:
+        self.fsync = fsync
+
+    def __getattr__(self, name: str):
+        return getattr(os, name)
+
+
+def _interrupted_fsync(_fd: int) -> None:
+    raise KeyboardInterrupt
+
+
 def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
     # A truncated bridge file fails its digest check and blocks later launches.
     target = tmp_path / "zzrenforge_bridge_x.rpy"
 
-    def interrupted(_fd: int) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(files_module.os, "fsync", interrupted)
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
     with pytest.raises(KeyboardInterrupt):
         files_module.write_exclusive_bytes(target, b"payload")
     assert not target.exists()
+
+
+def test_an_exclusive_write_keeps_the_interrupt_when_the_partial_file_is_held(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # On Windows a scanner can hold the new file open: the failed removal used
+    # to replace the KeyboardInterrupt with a PermissionError.
+    class _HeldPath(type(Path())):
+        def unlink(self, missing_ok: bool = False) -> None:
+            raise PermissionError("file is held open")
+
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
+    monkeypatch.setattr(files_module, "Path", _HeldPath)
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(tmp_path / "zzrenforge_bridge_x.rpy", b"payload")

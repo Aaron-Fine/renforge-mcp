@@ -425,10 +425,11 @@ def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None
             os.fsync(handle.fileno())
     except BaseException:
         # A partial bridge file would fail its digest check and block later
-        # launches, so an interrupt removes it too.
+        # launches, so an interrupt removes it too. A removal that fails must
+        # not replace the error (or the KeyboardInterrupt) that got here.
         try:
             target.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
         raise
 
