@@ -1103,6 +1103,20 @@ def test_act_forwards_its_guard_then_progresses(monkeypatch):
     assert calls[0][0] is client and calls[0][1]["screenshot"] is False
 
 
+@pytest.mark.parametrize("submit", [False, True])
+def test_act_keeps_submit_for_a_string_input(monkeypatch, submit):
+    """``input_value="Jun"`` becomes text on the bridge; ``submit=False`` must reach it to edit without Enter."""
+    from renforge.tools import live
+
+    client = _FakeBridge("act-submit", act=lambda _payload: {"ok": False, "error": "stale"})
+    monkeypatch.setattr(live, "_client", lambda path: client)
+    live.act("/tmp/action-flow", control_id="form/name", observation_id="o1", input_value="Jun", submit=submit)
+    assert client.acts == [{"id": "form/name", "observation_id": "o1", "input": "Jun", "submit": submit}]
+    # A number never becomes text: no submit rides with it.
+    live.act("/tmp/action-flow", control_id="form/volume", observation_id="o1", input_value=3, submit=submit)
+    assert "submit" not in client.acts[-1]
+
+
 def test_rendered_frame_replaces_raw_callback_text_for_the_same_occurrence():
     events = [{"seq": 1, "type": "say", "say_id": 1, "who": None, "what": "Hello [name]."}]
     frames = [{"event_seq": 1, "say_id": 1, "dialogue": {"who": None, "what": "Hello Jun."}}]

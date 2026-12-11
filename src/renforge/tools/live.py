@@ -1522,7 +1522,8 @@ def act(
         "session_id": session_id, "observation_id": observation_id,
         "input": input_value,
     }.items() if item is not None}
-    if text is not None:
+    # A string input may become text on the bridge, so it carries submit too.
+    if text is not None or isinstance(input_value, str):
         payload["submit"] = submit
     refusal = validate_act_payload(payload)
     if refusal:
