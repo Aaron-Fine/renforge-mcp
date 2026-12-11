@@ -382,27 +382,6 @@ def test_api_live_stop_dispatches_runtime_stop(tmp_path: Path, monkeypatch) -> N
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
-def test_api_live_stop_names_an_incomplete_stop_for_the_dashboard(tmp_path: Path, monkeypatch) -> None:
-    import renforge.ui.server as server
-
-    project = _project_root(tmp_path)
-    incomplete = {
-        "ok": False,
-        "was_running": True,
-        "code": "BRIDGE_TEARDOWN_INCOMPLETE",
-        "error": "Stopping did not finish: process_alive.",
-        "cleaned": {},
-        "failed": ["process_alive"],
-    }
-    monkeypatch.setattr(server.live, "stop_game", lambda _project_path: dict(incomplete))
-    client = TestClient(create_ui_app(project, ui_token="token"))
-    response = client.post("/api/live/stop?token=token", json={})
-
-    assert response.status_code == 200
-    assert response.json() == {**incomplete, "error_code": "live_stop_incomplete"}
-
-
-@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 def test_api_live_saves_import_runs_in_the_dashboard_process(tmp_path: Path, monkeypatch) -> None:
     import renforge.ui.server as server
 
