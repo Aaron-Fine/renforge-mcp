@@ -579,3 +579,19 @@ def test_explain_search_finds_a_while_condition(running_bridge):
     reply = running_bridge.client.explain(search="rf_keep")
 
     assert [(m["kind"], m["line"], m["label"]) for m in reply["matches"]] == [("while", 3, "rf_loop")]
+
+
+def test_explain_source_is_bounded_by_limit_and_says_when_it_cut(running_bridge):
+    f = "game/shop.rpy"
+    menu = _script_node("Menu", f, 42, items=[
+        ("Buy", "True", [_script_node("Say", f, 43, who=None, what="Bought.")]),
+        ("Leave", "True", [_script_node("Jump", f, 45, target="rf_street", expression=False)]),
+    ])
+    running_bridge.renpy.game = types.SimpleNamespace(script=types.SimpleNamespace(namemap={}, all_stmts=[menu]))
+    _set_screens(running_bridge, {})
+
+    cut = running_bridge.client.explain(source="game/shop.rpy:42", limit=2)
+    whole = running_bridge.client.explain(source="game/shop.rpy:42")
+
+    assert len(cut["script"][0]["statements"]) == 2 and cut["truncated"] is True
+    assert len(whole["script"][0]["statements"]) == 5 and whole["truncated"] is False
