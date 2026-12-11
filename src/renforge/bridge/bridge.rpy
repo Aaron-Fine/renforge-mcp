@@ -6820,10 +6820,26 @@ init python:
         return names
 
 
+    def _renforge_explain_assigned(code):
+        """Names a screen's ``$``/``python`` block assigns, found by parsing
+        its source text (never running it); none when it does not parse."""
+        import ast as _ast
+        source = _renforge_explain_pysrc(code)
+        if not source:
+            return builtins.set()
+        try:
+            tree = _ast.parse(source)
+        except SyntaxError:
+            return builtins.set()
+        return builtins.set(node.id for node in _ast.walk(tree)
+                            if isinstance(node, _ast.Name) and isinstance(node.ctx, _ast.Store))
+
+
     def _renforge_explain_screen_locals(screen):
-        """Names a screen binds in its own scope: its parameters and its
-        ``default`` statements. A condition reads these from the screen, not
-        from the store, so ``values`` leaves them out."""
+        """Names a screen binds in its own scope: its parameters, its
+        ``default`` statements and the names its ``$``/``python`` blocks
+        assign. A condition reads these from the screen, not from the store,
+        so ``values`` leaves them out."""
         names = _renforge_explain_parameter_names(getattr(screen, "parameters", None))
         stack = builtins.list(getattr(getattr(screen, "ast", None), "children", None) or ())
         while stack:
@@ -6833,6 +6849,8 @@ init python:
                     variable = getattr(node, "variable", None)
                     if isinstance(variable, builtins.str):
                         names.add(variable)
+                elif node.__class__.__name__ == "SLPython":
+                    names |= _renforge_explain_assigned(getattr(node, "code", None))
                 for _label, children in _renforge_explain_branches(node):
                     stack.extend(children or ())
             except Exception:
@@ -7271,6 +7289,10 @@ init python:
                             texts.extend(_renforge_explain_str(pair[1]) for pair in getattr(entry[1], "keyword", None) or ())
                     elif kind == "SLPython":
                         texts.append(_renforge_explain_pysrc(getattr(node, "code", None)) or "")
+                    elif kind == "SLFor":
+                        # The loop header as written, its tuple target read back.
+                        texts.append("%s in %s" % (_renforge_explain_for_target(node)[0],
+                                                   _renforge_explain_str(getattr(node, "expression", None))))
                     hit = next((text for text in texts if wanted in text.casefold()), None)
                     below = []
                     for _label, children in _renforge_explain_branches(node):
@@ -7734,12 +7756,15 @@ init python:
         results also carry ``values``, the current values of the plain
         variables their conditions read. All the values in one reply share
         ``_RENFORGE_EXPLAIN_REPLY_BYTES``. Errors: ``variables must be a list
-        of names``, ``pass variables alone, ...`` and the selector errors."""
+        of names``, ``variables must not be empty``, ``pass variables alone,
+        ...`` and the selector errors."""
         payload = payload or {}
         if payload.get("variables") is not None:
             names = payload["variables"]
-            if isinstance(names, builtins.str) or not isinstance(names, (builtins.list, builtins.tuple)) or not names:
+            if isinstance(names, builtins.str) or not isinstance(names, (builtins.list, builtins.tuple)):
                 return {"ok": False, "error": "variables must be a list of names"}
+            if not names:
+                return {"ok": False, "error": "variables must not be empty"}
             if any(payload.get(key) is not None for key in ("label", "screen", "id", "source", "search", "query")):
                 return {"ok": False,
                         "error": "pass variables alone, without label, screen, id, source, search or query"}
