@@ -28,6 +28,10 @@ versioning.
 - An interrupted bridge file write (for example Ctrl+C during a launch)
   removes the partial file, which used to fail its digest check and block
   later launches of the project.
+- On Windows a read through a drive or share root that allows traversal but
+  denies listing (save listing, source reads) no longer fails at the root:
+  the read-only chain asks the root for list access only when it is the
+  folder being listed.
 
 ## [0.7.6] - 2026-11-18
 
