@@ -6780,12 +6780,16 @@ init python:
         if not _renforge_runtime.interaction.is_real_number(timeout) or not 0.05 <= timeout <= 120:
             return {"ok": False, "error": "invalid_budget"}
         expires_at = payload.get("expires_at")
+        # The lease ends a fixed time after this reading of the clock, so the
+        # observation below spends the budget rather than extending it.
+        started = time.monotonic()
         if expires_at is not None:
             if not _renforge_runtime.interaction.is_real_number(expires_at):
                 return {"ok": False, "error": "invalid_budget"}
             timeout = min(timeout, expires_at - time.time())
             if timeout <= 0:
                 return {"ok": False, "error": "expired"}
+        deadline = started + timeout
         raw = _renforge_observe_raw(False, include_readout=False)
         refusal = _renforge_runtime.interaction.guard_identity(raw, payload.get("interaction"),
             session_id=payload.get("session_id"), observation_id=payload.get("observation_id"))
@@ -6799,9 +6803,12 @@ init python:
         saved = {name: getattr(prefs, name) for name in ("skip_unseen", "skip_after_choices", "transitions", "text_cps") if hasattr(prefs, name)}
         if "skip_unseen" not in saved or "skip_after_choices" not in saved:
             return {"ok": False, "error": "unsupported"}
+        if expires_at is not None and time.monotonic() >= deadline:
+            # The caller's budget ended while the frame was read.
+            return {"ok": False, "error": "expired"}
         bridge.progression = {
             "id": operation_id, "active": True, "stop": None, "steps": 0,
-            "deadline": time.monotonic() + timeout, "max_steps": max_steps,
+            "deadline": deadline, "max_steps": max_steps,
             "preferences": prefs, "saved_preferences": saved, "enabled_generation": None,
             "skip_delay": getattr(renpy.config, "skip_delay", None),
             "visited": builtins.dict(), "clicked": None,

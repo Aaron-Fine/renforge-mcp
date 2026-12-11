@@ -8134,6 +8134,52 @@ def test_expired_native_skip_start_never_changes_preferences(running_bridge, mon
     assert renpy.config.skipping is None
 
 
+class _BridgeClock:
+    """A fake clock for the bridge's own ``time`` import; reads that take time move it."""
+
+    def __init__(self):
+        import time as real
+        self._real = real
+        self.now = 1000.0
+
+    def monotonic(self):
+        return self.now
+
+    def time(self):
+        return 5000.0 + self.now
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+@pytest.mark.parametrize("observe_cost,expected", [(2.0, "lease"), (6.0, "expired")])
+def test_the_lease_deadline_counts_from_before_the_start_observation(running_bridge, monkeypatch,
+                                                                    observe_cost, expected):
+    """A slow start observation spends the caller's budget; it never extends it past ``expires_at``."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    running_bridge.client.progression("stop", "owner")
+    clock = _BridgeClock()
+    # The injected bridge binds its ``time`` import to a private name.
+    monkeypatch.setitem(running_bridge.globs, "_rfb_time", clock)
+
+    def slow_observe(*_args, **_kwargs):
+        clock.now += observe_cost
+        return dict(raw)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", slow_observe)
+    start = clock.now
+    result = running_bridge.globs["_renforge_h_progression"]({
+        "action": "start", "id": "late", "interaction": raw["interaction"], "max_steps": 2,
+        "timeout": 10, "expires_at": clock.time() + 5})
+    if expected == "expired":
+        assert result["error"] == "expired"
+        assert not renpy.store._preferences.skip_unseen
+        assert renpy.config.skipping is None
+    else:
+        assert result["ok"], result
+        assert bridge.progression["deadline"] == start + 5
+
+
 def test_custom_input_candidates_keep_eligibility_unknown_and_block_dismiss(running_bridge):
     from renforge.interaction import classify
     renpy = running_bridge.renpy
