@@ -489,7 +489,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             'Look at the running game: one compact snapshot of the current interaction. Read forward first. '
             'dismiss: a line or pause the player clicks past; renforge_advance continues it. wait: a pause that '
-            'ends by itself; observe again. choose: the game waits for a decision; pick one of controls with '
+            'normally ends by itself (a hard pause with no delay does not); observe again. choose: the game waits for a decision; pick one of controls with '
             'renforge_select_choice or renforge_click_element (by id). none: nothing known moves it on; check '
             'omitted, keys, input_candidates, and the screenshot. dialogue is the current line (who, what). controls '
             'are the gameplay buttons, choices, inputs, bars, and drags, each with its id, text, action, operations '

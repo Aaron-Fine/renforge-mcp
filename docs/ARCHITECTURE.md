@@ -58,7 +58,7 @@ never mutates shared `__annotations__` or `__doc__`, then applies description,
 unknown names, parameter drift, duplicate registrations, and backends that
 cannot accept required metadata raise instead of shipping a partial catalog.
 
-The public 54-tool contract is snapshotted in
+The public 57-tool contract is snapshotted in
 `tests/snapshots/mcp_public_tool_contract.json`. Intentional API changes must
 update that file; accidental ones fail CI.
 
@@ -206,8 +206,9 @@ defaults and repeats. Snapshots expose the launch `session_id`, the interaction
 generation, and an `observation_id` fingerprint of the actionable inventory,
 including concrete widget identity. `select_choice` and `click_element` reuse
 the observation: a semantic control runs its action in its screen once the
-interaction is stable, so clipped menu entries are selectable; callers that
-pass the identities are refused on a stale session or a rebuilt screen.
+interaction is stable, so clipped menu entries are selectable.
+`select_choice` takes the identities and refuses a stale session or a rebuilt
+screen; `click_element` takes only its `expected_frame_id` frame guard.
 
 Lifecycle classification reads engine main-menu context flags. A statement
 callback records root script returns only outside menus, replays, and init,

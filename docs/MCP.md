@@ -520,12 +520,17 @@ Menu entries are identified by current engine actions on any active layer,
 independently of screen names or caption equality. Duplicate captions remain
 distinct. `renforge_list_choices` indices retain the broader textual-control
 ordering; use the returned index rather than counting menu rows yourself. A
-current menu action whose button viewport clipping hides is still listed, with
-`semantic=true` and `bounds=null`, by `renforge_list_ui_elements`,
-`renforge_list_choices` and `renforge_observe`. `renforge_select_choice` and
+current menu action whose button viewport clipping hides is still listed by
+`renforge_list_ui_elements`, `renforge_list_choices` and `renforge_observe`;
+`renforge_list_ui_elements` returns its record with `semantic=true` and
+`bounds=null`. `renforge_select_choice` and
 `renforge_click_element` run such a semantic control's action rather than
 moving the pointer (`via="action"`), once the screen is settled; on an
 unsettled screen they refuse with `unstable` and the current `observation`.
+A matched menu button runs its whole action list, as a click on it would.
+When the action opens a nested interaction (a menu screen outside the game
+menu), the tool replies early with `{"ok": true, "nested_interaction": true,
+"command", "note"}`; observe to see the new interaction.
 Other controls are clicked through the pointer (`via="pointer"` for
 `select_choice`), at their proven `click_point` when they have one. A control with neither an action to run nor a point to click
 is refused with `UI element has no pointer target` (`no pointer target` from
@@ -577,8 +582,8 @@ Read its `forward` first:
 | `forward` | Meaning | Next call |
 | --- | --- | --- |
 | `dismiss` | A line or soft pause the player would click past | `renforge_advance` |
-| `wait` | A hard pause with no decision controls, which ends by itself | Observe again |
-| `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_select_choice`, or `renforge_click_element` with a control `id` |
+| `wait` | A hard pause with no decision controls; it normally ends by itself, but one with no delay does not | Observe again |
+| `choose` | The game waits for a decision: a menu, editable input, button, modal screen, or hard-pause hub | `renforge_select_choice` (by text or index), `renforge_click_element` with the control's `id` as `element_id`, or `renforge_send_input` for a text input |
 | `none` | Nothing RenForge knows moves the game on, including custom input it could not fully discover | Look at `omitted`, `keys`, `input_candidates`, and the screenshot |
 
 The snapshot carries:
@@ -586,7 +591,10 @@ The snapshot carries:
 - `session_id`, `interaction` (the `ui.interact` generation) and
   `observation_id` (a hash of the interaction's screens and controls);
 - `stable`, with `unstable_reason` `transition`, `pause` or `not_ready` while
-  the screen is still changing (observe again before acting on a control);
+  the screen is still changing (observe again before acting on a control). A
+  timed `pause` of 5 seconds or less is `unstable_reason="pause"` until it
+  ends, because the script moves on by itself; longer pauses are stable. An
+  unstable snapshot cannot authorize input on a control;
 - `dialogue` (`who`, `what`), the running `statement` (`file`, `line`) and the
   `label` that holds it;
 - `screens`, each with `modal` and `kept_up` (shown since an earlier
@@ -594,7 +602,9 @@ The snapshot carries:
 - `controls`, each with its `id`, `text`, `action`, `operations` (`click`,
   `text`, `value`, `drop`) and `source` (the `file:line` of the
   screen-language statement that built it); `chrome`, the game's interface
-  reduced to id and text; `readout`, other text on screen; `keys`, the key
+  reduced to id and text; input controls report what is typed so far as
+  `value`; `readout`, other text on screen (it can include text of a viewport
+  that is scrolled out of view); `keys`, the key
   bindings of the screens shown; `input_candidates`, custom displayables that
   handle input themselves; and `omitted`, the discovery limits that were hit;
 - `seen`, true when the current statement (a line, menu, or hub) already
@@ -603,7 +613,9 @@ The snapshot carries:
 - `lifecycle`: `phase` is `playing`, `main_menu`, `ended`, or `unknown`.
   `ended` needs a confirmed root script `return` followed by the main menu, and
   `ending` then names the returning statement; the evidence stays until a new
-  run starts. A main menu alone is not an ending;
+  run starts. A main menu alone is not an ending. A confirmed ending also
+  emits one `ending` event through `renforge_poll_events`, with
+  `reason="script_return"`;
 - `game_error`, set while Ren'Py's exception screen (`message`,
   `traceback_file`) or parse-error screen is up.
 
@@ -618,23 +630,33 @@ record; its `control_id` is the id `renforge_observe` reports, and
 actions (opening the game menu, saving, loading, skipping, rolling back,
 preferences). When nothing else on the interaction's own screen moves the game
 on, those buttons become its controls (a disclaimer whose only buttons are
-`MainMenu()` and `Quit()`). Buttons on screens kept up across lines never stop
-a line from being continued. Readout text never counts as a decision. Each
+`MainMenu()` and `Quit()`). Custom overlay screens remain gameplay controls:
+overlay registration is a rendering detail, not a reason to ignore a hub.
+Buttons on screens kept up across lines never stop a line from being
+continued. Readout text never counts as a decision, and readout truncation
+alone does not block `forward`. Each
 entry of `keys` names its `screen`, `binding` and `action`; mouse bindings and
 interface bindings (menus, rollback) are left out.
 
-`screenshot=true` (the default) attaches a PNG, scaled down to fit the MCP
-image limit when large. `frame_hash` is the SHA-256 of the attached image and
+`screenshot=true` (the default) attaches a PNG, scaled down to at most 384 KiB
+of PNG data when large, so large scenes do not exceed MCP event limits. `frame_hash` is the SHA-256 of the attached image and
 `frame` describes the capture: `frame_id` (the SHA-256 of the full-size
 capture), `session_id`, the delivered `width`/`height`, the capture's
 `original_width`/`original_height`, and the game's `logical_width`/
 `logical_height`. Pass `frame` to `renforge_click_at` as `expected_frame_id`
 with `coordinate_space="screenshot"` to click a pixel of the delivered image:
 the bridge refuses a descriptor from another session or a capture of another
-size, and a frame that changed since.
+size, and a frame that changed since. Bare screenshot-coordinate calls retain
+their legacy meaning: pixels in the engine's full capture. Resized, cropped, or
+annotated legacy captures do not carry the gameplay descriptor; their delivered
+PNG hash and pixels cannot be substituted for a full-capture guard and
+coordinates. A string guard must be a source `frame_id`, not a resized image's
+`frame_hash`.
 
 `renforge_select_choice` takes `interaction`, `session_id` and
-`observation_id` from a snapshot. Given any of them, a choice on a changed
+`observation_id` from a snapshot. The interaction number alone does not
+identify the session (it starts again with each launch): pass
+`observation_id` or `session_id` with it. Given them, a choice on a changed
 game is refused with `stale`, and one on an unsettled screen with `unstable`;
 the refusal carries the current `observation`. Without a running game the
 live tools answer `ok=false` with `code="NO_RUNNING_GAME"` (start one with

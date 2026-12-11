@@ -29,6 +29,15 @@ versioning.
 - `renforge_select_choice` accepts `interaction`, `session_id` and
   `observation_id` from `renforge_observe`, and refuses a choice on a changed
   game (`stale`) or an unsettled screen (`unstable`).
+- `renforge_select_choice` and `renforge_click_element` reply early with
+  `{"ok": true, "nested_interaction": true, "command", "note"}` when the action
+  opens a nested interaction (a menu screen outside the game menu); observe to
+  see it.
+- `renforge_poll_events` reports an `ending` event (`reason:
+  "script_return"`) once a root script return reaches the main menu, and a
+  `bridge.error` event (`where`, `error` cut to 300 characters) when the
+  bridge faults in its per-interaction callback; the fault no longer reaches
+  the game, and a fault repeated on the following interactions is reported once.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session or of another
