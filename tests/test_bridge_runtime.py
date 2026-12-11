@@ -8481,6 +8481,37 @@ def test_a_stopping_bridge_restores_the_settings(running_bridge, monkeypatch):
     _assert_restored(bridge, renpy, prefs, timer_calls, "cancelled")
 
 
+def test_a_fault_in_the_progression_accounting_ends_it_and_never_reaches_the_game(running_bridge, monkeypatch):
+    """The interaction callback counts progression steps; a fault there restores what it changed."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+    bridge.progression["max_steps"] = None  # the step comparison raises TypeError
+    before = bridge.observe_generation
+
+    renpy.config.start_interact_callbacks[0]()  # must not raise
+
+    assert bridge.observe_generation == before + 1
+    _assert_restored(bridge, renpy, prefs, timer_calls, "error")
+    assert bridge.progression["error"].startswith("TypeError")
+
+
+def test_a_progression_fault_text_is_bounded(running_bridge, monkeypatch):
+    """A check that raises with a huge message leaves at most 300 characters in ``error``."""
+    bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)
+    running_bridge.stop_pump()
+
+    def broken(*_args, **_kwargs):
+        raise RuntimeError("x" * 5000)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", broken)
+    renpy.config.start_interact_callbacks[0]()
+    running_bridge.globs["renforge_drain_bridge"]()
+
+    status = running_bridge.globs["_renforge_h_progression"]({"action": "status", "id": "owner"})
+    error = status["progression"]["error"]
+    assert error.startswith("RuntimeError: xxx") and error.endswith("...") and len(error) <= 300
+
+
 def test_a_bridge_fault_in_the_progression_tick_never_reaches_the_game(running_bridge, monkeypatch):
     """The tick runs on the engine's periodic callback: a fault ends the operation instead."""
     bridge, renpy, prefs, timer_calls = _progression_with_restorable_settings(running_bridge, monkeypatch)

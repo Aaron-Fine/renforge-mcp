@@ -6629,8 +6629,18 @@ init python:
             bridge = _renforge_runtime.bridge
             operation = bridge.progression if bridge is not None else None
             if operation is not None and operation["active"]:
-                operation["error"] = "%s: %s" % (type(exc).__name__, exc)
+                operation["error"] = _renforge_fault_text(exc)
             _renforge_progress_finish("error")
+
+    def _renforge_fault_text(exc):
+        """``Type: message`` for a bridge fault, cut to 300 characters (game data can be huge)."""
+        try:
+            text = "%s: %s" % (type(exc).__name__, exc)
+        except Exception:
+            text = type(exc).__name__
+        if len(text) > 300:
+            text = text[:297] + "..."
+        return text
 
     def _renforge_progress_check():
         """Advance the active progression by one check; runs on every drain.
@@ -8653,12 +8663,7 @@ init python:
         alternates with it; after an interaction that starts cleanly it is
         reported again.
         """
-        try:
-            text = "%s: %s" % (type(exc).__name__, exc)
-        except Exception:
-            text = type(exc).__name__
-        if len(text) > 300:
-            text = text[:297] + "..."
+        text = _renforge_fault_text(exc)
         reported = getattr(bridge, "callback_faults", None)
         if not isinstance(reported, builtins.set):
             reported = bridge.callback_faults = builtins.set()
@@ -8794,14 +8799,23 @@ init python:
                 """Count the line renforge_act skipped past; finish at its step limit."""
                 operation = bridge.progression
                 if operation is not None and operation["active"]:
-                    # Skipping ends with the line it was turned on for; the next
-                    # check turns it on again for the next one.
-                    renpy.config.skipping = None
-                    if operation["enabled_generation"] == previous_generation:
-                        operation["steps"] += 1
-                        operation["enabled_generation"] = None
-                    if operation["steps"] >= operation["max_steps"]:
-                        _renforge_progress_finish("max_steps")
+                    try:
+                        # Skipping ends with the line it was turned on for; the next
+                        # check turns it on again for the next one.
+                        renpy.config.skipping = None
+                        if operation["enabled_generation"] == previous_generation:
+                            operation["steps"] += 1
+                            operation["enabled_generation"] = None
+                        if operation["steps"] >= operation["max_steps"]:
+                            _renforge_progress_finish("max_steps")
+                    except Exception as exc:
+                        # As in _renforge_progress_tick: end the progression,
+                        # restoring what it changed, with the fault text.
+                        if _renforge_is_script_control_flow(exc):
+                            raise
+                        if operation["active"]:
+                            operation["error"] = _renforge_fault_text(exc)
+                        _renforge_progress_finish("error")
 
             def apply_transitions_off():
                 """Once per launch, turn transitions off when the launcher asks for it."""
