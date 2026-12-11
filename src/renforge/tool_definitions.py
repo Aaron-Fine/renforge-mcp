@@ -484,11 +484,17 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "`search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, "
             "jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. "
             "Results for a label, screen, id, or source also carry `values`: the current values of the plain "
-            "variables their conditions read. `variables` reads named store variables or dotted fields "
-            "(`player.day`, `persistent.seen_intro`) as data, so what is on screen can be checked "
-            "against the state of the playthrough; game objects come back as their simple public fields, and a "
-            "long list or dict lists its first entries with `size` and `truncated` (read a key by path: `flags.scene_a`). "
-            "Nothing is called or evaluated. Output is bounded by `limit`."
+            "variables their conditions read (`values_truncated` names those cut short). `variables` reads named "
+            "store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen "
+            "can be checked against the state of the playthrough. Values are read without running game code: "
+            "attributes come from the instance and class namespaces, so no function, method, property or "
+            "`__getattr__` of the game runs; a list, dict or set class the game defines shows its `type` and the "
+            "`entries` its base type holds; the variable's own game object comes back as its simple public instance "
+            "fields, and objects inside it as `<type>`; a dict key other than a plain string, number, bool or None "
+            "shows as `<type>`. Each value lists at most 40 entries per "
+            "container, 3 levels deep, 200 characters per string, and 400 values in all; a long top-level "
+            "container adds `size`, and `truncated` with `cut` names what was cut short (read a key by path: "
+            "`flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
         ),
         annotations=_ann(
             readOnlyHint=True,
@@ -498,8 +504,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root with active game session.",
-            "label": "Label name to explain. Pass at most one of label, screen, id, or source.",
-            "screen": "Screen name to explain. Pass at most one of label, screen, id, or source.",
+            "label": "Label name to explain. Pass at most one of label, screen, id, source, or search.",
+            "screen": "Screen name to explain. Pass at most one of label, screen, id, source, or search.",
             "id": "Control id from renforge_observe to trace back to its screen-language statement.",
             "source": "A `file:line` reported as `source` by renforge_observe controls or input candidates.",
             "query": "Index only: case-insensitive substring to filter label and screen names.",

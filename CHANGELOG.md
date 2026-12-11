@@ -55,7 +55,12 @@ versioning.
   Results carry `values`, the current values of the variables their
   conditions read; `variables=[...]` reads up to 100 store variables or
   dotted fields as data (passed alone, and never through a module or a
-  `_`-private field). Output is bounded by `limit` (1-2000, default 200).
+  `_`-private field). Values are read without running game code (no
+  function, method, property or `__getattr__` of the game's own classes),
+  are bounded (40 entries per container, 3 levels, 200 characters per
+  string, 400 values; `truncated` and `cut` say what was left out) and
+  cycle-safe, and a name that cannot be read is an error entry of its own.
+  Output is bounded by `limit` (1-2000, default 200).
 
 ### Changed
 

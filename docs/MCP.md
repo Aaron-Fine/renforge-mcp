@@ -716,16 +716,42 @@ matches, and `truncated` says when it cut the reply short.
 
 To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain
-variables their conditions read (a loop's own variables are left out).
-`variables=["day", "player.day"]` reads named store variables or dotted
-fields directly. Pass `variables` alone: combined with `label`, `screen`,
-`id`, `source`, `search` or `query` it is refused. It reads at most 100
-names; with more, the reply carries `truncated: true`. Game objects come back
-as their simple public fields, and a long list or dict lists its first
-entries with `size` and `truncated` (read any key by path). Functions and
-properties are never called. A dotted path never steps into a module or a
-private (`_`) field after its first name, so `renpy.os.environ` is refused;
-dict keys may start with `_`.
+variables their conditions read (a loop's own variables are left out), with
+`values_truncated` naming any value cut short. A name whose read fails is
+left out of `values`. `variables=["day", "player.day"]` reads named store
+variables or dotted fields directly. Pass `variables` alone: combined with
+`label`, `screen`, `id`, `source`, `search` or `query` it is refused. It
+reads at most 100 names; with more, the reply carries `truncated: true`. A
+name that cannot be read is an `error` entry of its own (`not a variable
+name`, `not defined`, `not data (<type>)`, `no field <name>`, or `not
+readable (<exception>)`); the other names still return.
+
+Values are read without running any of the game's code:
+
+- an attribute is looked up in the object's instance `__dict__` and its
+  classes' namespaces, never through `getattr`, so no function, method,
+  property, other descriptor, `__getattr__` or `__getattribute__` the game
+  defines runs. A property or method on the path is `no field <name>`;
+- a list, tuple, set or dict is read through the builtin type's own methods.
+  Python's and Ren'Py's own containers come back as plain lists and objects;
+  a container class the game defines comes back as `{"type", "entries"}`,
+  the entries its base type holds, without its overrides running;
+- the variable's own game object comes back as `{"type", "fields"}`, its
+  public instance fields; objects inside it show as `<type>`, and an object
+  whose fields cannot be read without its code shows `fields: null` with an
+  `unread` reason;
+- a dict key other than a plain string, number, bool or `None` shows as
+  `<type>`, and a dotted path only matches string keys;
+- an enum member reads as `Day.MONDAY`.
+
+Each value is bounded: at most 40 entries per container and 40 fields per
+object, 3 levels deep (a deeper container shows as `<list: N entries>`),
+200 characters per string, and 400 values in all (the rest show as `<...>`).
+A container that contains itself shows `<cycle>` where it repeats. A long
+top-level container adds its `size`, and `truncated: true` with `cut` (the
+paths cut short) says what was left out; read any key by path. A dotted path
+never steps into a module or a private (`_`) field after its first name, so
+`renpy.os.environ` is refused; dict keys may start with `_`.
 
 ## Tool catalogue
 
