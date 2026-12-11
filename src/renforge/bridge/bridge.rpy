@@ -2086,11 +2086,19 @@ init python:
 
 
     def _renforge_h_list_menu_choices(payload):
-        """The select_choice controls that are entries of an active menu, with their select_choice index."""
+        """The select_choice controls that are entries of an active menu, with their select_choice index.
+
+        ``observation_id`` names the frame they were read from: select_choice
+        given it with an index refuses that index once the frame changed (a
+        control that went away shifts every later index).
+        """
+        raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         return {"choices": [
             {"index": index, "text": element["text"], "screen": element.get("screen")}
-            for index, (_focus, element) in enumerate(_renforge_text_pairs())
-            if element.get("menu_index") is not None]}
+            for index, (_focus, element) in enumerate(
+                [(focus, record) for focus, record in pairs if record.get("text")])
+            if element.get("menu_index") is not None],
+            "observation_id": raw.get("observation_id")}
 
     def _renforge_h_list_ui_elements(payload):
         payload = payload or {}
