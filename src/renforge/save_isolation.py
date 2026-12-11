@@ -46,7 +46,9 @@ from .util.files import (
     open_regular_at_nofollow,
     receipt_path,
     replace_file_at_nofollow,
+    resolves_inside,
     scan_directory_nofollow,
+    scan_target,
 )
 
 EXISTING_TOKENS: frozenset[str] = frozenset({"existing", "default"})
@@ -842,22 +844,31 @@ def parse_save_directory(project_root: str | Path) -> str | None:
     game folder is the game's own, so a FIFO swapped in or a huge sparse file
     must not hang or exhaust an observational listing.
     """
-    game_dir = Path(project_root) / "game"
-    if not game_dir.is_dir():
+    root = Path(project_root)
+    game_dir = root / "game"
+    # A game/ that links out of the project, or a script that links out of
+    # game/, is not read, as in the project scans.
+    if not game_dir.is_dir() or not resolves_inside(game_dir, root):
         return None
-    # Resolve the folder only (a linked game library is fine); the script
-    # itself is opened without following a link out of the project.
     try:
-        game_dir = game_dir.resolve()
-    except (OSError, RuntimeError, ValueError):
+        game_real = game_dir.resolve()
+    except (OSError, RuntimeError):
         return None
     candidates = [game_dir / "options.rpy", *sorted(game_dir.glob("*.rpy"))]
     seen: set[Path] = set()
     for path in candidates:
-        if path in seen:
+        # The path checked is the path read: a script in the resolved game/
+        # (which may itself be a link inside the project), or the resolved
+        # target of a link to one. The reader refuses a linked folder on the
+        # way, so it is given the real path.
+        target = scan_target(path, game_real)
+        if target is None:
             continue
-        seen.add(path)
-        text = _read_script_bounded(path)
+        real = target if target != path else game_real / path.name
+        if real in seen:
+            continue
+        seen.add(real)
+        text = _read_script_bounded(real)
         if text is None:
             continue
         match = SAVE_DIRECTORY_RE.search(text)
@@ -978,10 +989,9 @@ def slot_name_error(slot: str) -> str | None:
     of the file ``page`` rather than a save file. The bridge's
     ``_renforge_slot_name_error`` keeps the same rule.
     """
-    # Both separators on every OS (os.sep and os.altsep are among them), a
-    # colon, and a Windows drive such as "C:", which os.path.join honours there.
-    if (any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}
-            or PureWindowsPath(slot).drive):
+    # Both separators on every OS (os.sep and os.altsep are among them) and a
+    # colon. Every Windows drive ("C:", "\\\\server\\share") has one of them.
+    if any(char in slot for char in ("/", "\\", "\x00", ":")) or slot.strip() in {".", ".."}:
         return "slot must be a save slot name such as 1-1 or quick-1, not a path"
     return None
 

@@ -205,6 +205,14 @@ def test_list_translation_strings_refuses_a_language_that_is_not_a_name(tmp_path
     assert list_translation_strings(tmp_path, "french/.") == []
     assert translation.invalid_language("french") is None
     assert translation.invalid_language("../x")["code"] == "LANGUAGE_INVALID"
+    # A folder whose name is not a language, holding blocks that name it.
+    for name in ("french", "fr.old"):
+        (tmp_path / "game" / "tl" / name).mkdir(parents=True, exist_ok=True)
+        (tmp_path / "game" / "tl" / name / "x.rpy").write_text(
+            f'translate {name} strings:\n    old "a"\n    new "b"\n', encoding="utf-8"
+        )
+    assert list_translation_strings(tmp_path, "fr.old") == []
+    assert list_translation_strings(tmp_path, "french") != []
 
 
 @pytest.mark.parametrize("wrapper", ["translation_stats", "generate_translations", "export_dialogue"])

@@ -109,7 +109,7 @@ def _is_link(path: Path) -> bool:
     """True for a symlink or, on Windows, a junction or other reparse point."""
     try:
         return is_link(path)
-    except PrivatePathError:
+    except (PrivatePathError, OSError):
         return True
 
 
@@ -217,7 +217,12 @@ def _write_manifest(
 
 
 def _files_on_disk(mod_dir: Path) -> list[str]:
-    """Return every regular file under the mod dir as a sorted POSIX path."""
+    """Return every regular file under the mod dir as a sorted POSIX path.
+
+    The mod folder is RenForge's own write area, so a linked folder in it is
+    never walked, even one that leads to another folder of ``game/``: the
+    files behind it are not the mod's, and ``remove`` must not count them.
+    """
     found: list[str] = []
     if not mod_dir.is_dir():
         return found

@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
+from .util.files import read_project_text, resolves_inside, walk_project
 
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -143,16 +143,16 @@ def find_references(
     game = root / "game"
     occurrences: list[dict[str, Any]] = []
     if game.is_dir() and resolves_inside(game, root):
-        for path in sorted(
-            Path(folder) / name for folder, _dirs, names in walk_nofollow(game) for name in names if name.endswith(".rpy")
-        ):
+        game_real = game.resolve()
+        scripts = (Path(folder) / name for folder, _dirs, names in walk_project(game, game_real) for name in names)
+        for path in sorted(path for path in scripts if path.name.endswith(".rpy")):
             relative = path.relative_to(root).as_posix()
             if file_glob and not fnmatch(relative, file_glob):
                 continue
             triple_quote: str | None = None
             try:
-                # A linked .rpy could point anywhere; its lines would be returned.
-                lines = read_text_nofollow(path, errors="replace").splitlines()
+                # Refuses a link that leads out of game/ or to a non-script: its lines would be returned.
+                lines = read_project_text(path, game_real, errors="replace").splitlines()
             except OSError:
                 continue
             for line_number, line in enumerate(lines, start=1):

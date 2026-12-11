@@ -746,12 +746,22 @@ versioning.
   `renforge_session` save, which needs no `authorize`, could write into the
   player's own saves. The bridge's `save_slot` and `load_slot` refuse such a
   slot themselves too, with the same code.
-- Project scans (`renforge_scan_project`, `renforge_assets`,
-  `renforge_find_references`, and the dashboard's script list, story map and
-  translation strings) no longer walk into a folder under `game/` that is a
-  Windows junction and read the scripts in the tree it points to; symlinked
-  folders were already skipped. Stopping a session likewise lists a
-  junction in its session root without walking the tree it points to.
+- Project scans no longer follow links out of an untrusted game folder.
+  A scan follows a symlink or junction under `game/` only when its target
+  resolves inside `game/` and, for a file, its name ends in `.rpy` (as
+  Ren'Py loads it); every other link, and a `game/` that resolves outside
+  the project, is skipped, and a link loop ends. This holds for
+  `renforge_scan_project`, `renforge_assets`, `renforge_find_references`,
+  `renforge_languages`, the save-folder lookup behind `list_user` and
+  `import`, and the dashboard's script list, story map, file view and
+  translation strings. A link from `game/` to a script elsewhere in the
+  project is no longer read, so its labels are not found; dangling and
+  looping links are left out. On Windows only name-surrogate reparse points
+  (symlinks, junctions) count as links; others, such as OneDrive
+  placeholder folders, are scanned as ordinary folders. `renforge_mod`
+  still never walks a linked folder inside a mod: its folders are
+  RenForge's own write area. Stopping a session likewise lists a junction
+  in its session root without walking the tree it points to.
 - Autopilot's `autopilot.json` progress report is written without
   following a link at the file itself; one planted there is refused.
 - `renforge_mod` `write` records a new path as pending, with a digest of

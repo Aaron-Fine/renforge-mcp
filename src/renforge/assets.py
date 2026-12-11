@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any
 
-from .util.files import read_text_nofollow, resolves_inside, walk_nofollow
+from .util.files import read_project_text, resolves_inside, walk_project
 
 IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".tga", ".bmp"}
 AUDIO_EXTS = {".ogg", ".opus", ".mp3", ".wav", ".flac", ".m4a", ".aac", ".mp2", ".wma"}
@@ -31,8 +31,8 @@ def _game_dir(project_path: str | Path) -> Path:
     return Path(project_path).expanduser().resolve() / "game"
 
 
-def _iter_rpy(game: Path):
-    for root, _dirs, files in walk_nofollow(game):
+def _iter_rpy(game: Path, game_real: Path):
+    for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             path = Path(root) / name
             # A linked .rpy could point anywhere; its strings would be reported.
@@ -64,7 +64,8 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
 
     # 1. Asset files on disk (relative to game/, posix-style).
     disk_files: list[str] = []
-    for root, _dirs, files in walk_nofollow(game):
+    game_real = game.resolve()
+    for root, _dirs, files in walk_project(game, game_real):
         for name in files:
             if Path(name).suffix.lower() in ASSET_EXTS:
                 rel = (Path(root) / name).relative_to(game).as_posix()
@@ -76,9 +77,10 @@ def analyze_assets(project_path: str | Path) -> dict[str, Any]:
     quoted: set[str] = set()
     defined_images: set[str] = set()
     shown_images: set[str] = set()
-    for rpy in _iter_rpy(game):
+    for rpy in _iter_rpy(game, game_real):
         try:
-            text = read_text_nofollow(rpy, errors="replace")
+            # Refuses a link that leads out of game/ or to a non-script.
+            text = read_project_text(rpy, game_real, errors="replace")
         except OSError:
             continue
         for line in text.splitlines():

@@ -1012,26 +1012,125 @@ def _component_is_link(path: Path) -> bool:
     return _is_symlink(path)
 
 
-def is_link(path: Path) -> bool:
-    """True when *path* itself is a symlink or, on Windows, a junction or other reparse point.
+# A Windows reparse tag with this bit is a name surrogate: it redirects to
+# another file or folder (symlinks, junctions and the like). Cloud-file
+# placeholders and deduplicated files lack it.
+_REPARSE_TAG_NAME_SURROGATE: int = 0x20000000
 
-    A missing path is not a link. Raises :class:`PrivatePathError` when
-    Windows cannot read the path's attributes.
+
+def _windows() -> bool:
+    return os.name == "nt"
+
+
+def _lstat(path: Path) -> os.stat_result:
+    return os.lstat(path)
+
+
+def is_link(path: Path) -> bool:
+    """True when *path* itself is a symlink or, on Windows, a junction or other name-surrogate reparse point.
+
+    Only these redirect to another tree. Other Windows reparse points, such
+    as cloud-file placeholders (OneDrive Files On-Demand) or deduplicated
+    files, are ordinary folders and files to a project scan; a reparse point
+    whose tag cannot be read counts as a link. A missing path is not a link;
+    any other ``lstat`` error is raised.
     """
-    return _component_is_link(Path(path))
+    try:
+        st = _lstat(Path(path))
+    except FileNotFoundError:
+        return False
+    return _stat_is_link(st)
+
+
+def _stat_is_link(st: os.stat_result) -> bool:
+    """:func:`is_link` for an ``lstat`` result."""
+    if stat.S_ISLNK(st.st_mode):
+        return True
+    if not _windows() or not getattr(st, "st_file_attributes", 0) & _REPARSE_POINT:
+        return False
+    # A tag of 0 (unreadable, or a non-surrogate point lstat traversed)
+    # counts as a link. That is the safe side: a link is resolved and must
+    # stay inside the scanned tree, so misclassifying a placeholder as a
+    # link costs a resolve, never a skipped folder that stays inside.
+    tag = getattr(st, "st_reparse_tag", 0)
+    return not tag or bool(tag & _REPARSE_TAG_NAME_SURROGATE)
+
+
+SCRIPT_SUFFIX: str = ".rpy"
+
+
+def scan_target(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> Path | None:
+    """The path a scan of *tree* reads for *path*, or None when it must not follow it.
+
+    *tree* is the scanned folder (a project's ``game/``), already resolved,
+    and *path* names an entry of a folder known to be inside it: one
+    :func:`walk_project` yielded, or *tree* itself. Such an entry that is
+    not a link is returned as given. A link is resolved once, strictly
+    (a dangling link or a loop is refused), and returned resolved only when
+    the target is inside *tree* and, when *suffix* is given, its name ends
+    in *suffix*. A game folder is untrusted: a link in it must not make a
+    scan read RenForge's own state, another project file, or anything else
+    on the machine. The caller reads exactly the returned path, without
+    following a link at its leaf (:func:`read_project_text`), so what was
+    checked is what is read.
+    """
+    target = Path(path)
+    try:
+        if not is_link(target):
+            return target
+        real = target.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not real.is_relative_to(tree) or (suffix is not None and not real.name.endswith(suffix)):
+        return None
+    return real
+
+
+def scan_stat(path: Path, tree: Path, *, suffix: str | None = SCRIPT_SUFFIX) -> os.stat_result | None:
+    """The ``stat`` of what a scan of *tree* reads for *path* (see :func:`scan_target`), or None.
+
+    One ``lstat`` for an entry that is not a link, so listing a large
+    project costs no more than before.
+    """
+    try:
+        st = _lstat(path)
+        if not _stat_is_link(st):
+            return st
+    except OSError:
+        return None
+    target = scan_target(path, tree, suffix=suffix)
+    if target is None:
+        return None
+    try:
+        return target.stat()
+    except OSError:
+        return None
+
+
+def read_project_text(
+    path: Path, tree: Path, *, suffix: str = SCRIPT_SUFFIX, encoding: str = "utf-8", errors: str = "strict"
+) -> str:
+    """Read a file found by a scan of the resolved *tree*, following a link only as :func:`scan_target` allows.
+
+    Raises ``OSError`` for a link that leads out of *tree*, to a name
+    without *suffix*, or nowhere, and for anything that is not a regular
+    file (a link swapped in after the check included).
+    """
+    target = scan_target(path, tree, suffix=suffix)
+    if target is None:
+        raise OSError(errno.EACCES, "path leads out of the scanned folder", str(path))
+    return read_text_nofollow(target, encoding=encoding, errors=errors)
 
 
 def walk_nofollow(top: str | Path) -> Iterator[tuple[str, list[str], list[str]]]:
     """Walk ``top`` like :func:`os.walk`, never descending into a linked folder.
 
-    ``os.walk`` skips a symlinked folder, but on Windows a junction is not a
-    symlink, so a scan of ``game/`` would read whatever tree it points to.
-    Each folder :func:`is_link` reports, or whose attributes cannot be read,
-    is pruned. ``top`` itself is walked even when it is a link (a project's
-    ``game`` folder may be one that stays inside the project): a caller
-    checks where it leads first, with :func:`resolves_inside`. Files are
-    still listed as found: a caller that opens one checks it itself (for
-    example with :func:`read_text_nofollow`).
+    For RenForge's own write and remove paths (``renforge_mod`` empties and
+    removes its folders deepest first), where even a link that stays inside
+    ``game/`` must not be followed: removing through it would act on a
+    folder the mod does not own. Project scans use :func:`walk_project`.
+    Each folder :func:`is_link` reports, or whose link state cannot be
+    read, is pruned; ``top`` itself is walked.
     """
     for root, dirs, filenames in os.walk(top):
         dirs[:] = [name for name in dirs if not _linked_folder(Path(root) / name)]
@@ -1045,6 +1144,73 @@ def _linked_folder(path: Path) -> bool:
         # Fail closed: an unreadable reparse state may be a junction, and a
         # POSIX folder listed without search permission cannot be inspected.
         return True
+
+
+def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tuple[str, list[str], list[str]]]:
+    """Walk ``top`` like :func:`os.walk`, entering a linked folder only when it resolves inside ``tree``.
+
+    ``tree`` defaults to ``top``. Ren'Py enters a symlinked folder or
+    junction under ``game/`` (``renpy.loader.walkdir`` uses
+    ``DirEntry.is_dir()``), so a link that leads to another folder of the
+    scanned tree is walked. One that leads out of ``tree``, or whose link
+    state or target cannot be read (for example a POSIX folder listed
+    without search permission), is pruned. Pruning is done here because
+    ``os.walk`` and pathlib may enter a Windows junction, depending on the
+    Python version. A folder that is not a link lies inside its parent, so
+    it is entered without a resolve; only links cost one. A folder already
+    walked is not entered again through a link, nor an ancestor of one, so
+    a link loop ends. ``top`` itself is walked as given: a caller checks
+    where it leads first, with :func:`resolves_inside`. Files are listed as
+    found: a caller reads one with :func:`read_project_text`.
+    """
+    try:
+        top_real = Path(top).resolve()
+        tree_real = top_real if tree is None else Path(tree).resolve()
+    except (OSError, RuntimeError):
+        return
+    real_of = {os.fspath(top): top_real}
+    # Every folder walked, with each of its ancestors up to the tree: a link
+    # whose target is in it would walk a folder again (a loop).
+    covered: set[Path] = set()
+    _cover(top_real, tree_real, covered)
+    for current, dirs, filenames in os.walk(top, followlinks=True):
+        current_real = real_of.pop(current, None)
+        kept = []
+        for name in dirs:
+            child = os.path.join(current, name)
+            real = _folder_real(Path(child), current_real, tree_real, covered)
+            if real is not None:
+                _cover(real, tree_real, covered)
+                real_of[child] = real
+                kept.append(name)
+        dirs[:] = kept
+        yield current, dirs, filenames
+
+
+def _cover(folder: Path, tree: Path, covered: set[Path]) -> None:
+    """Add *folder* and its ancestors up to *tree* to *covered*, stopping at one already there."""
+    while folder not in covered:
+        covered.add(folder)
+        if folder == tree or folder.parent == folder or not folder.is_relative_to(tree):
+            return
+        folder = folder.parent
+
+
+def _folder_real(path: Path, parent_real: Path | None, tree: Path, covered: set[Path]) -> Path | None:
+    """Where the folder *path* really is, or None when the walk must not enter it."""
+    try:
+        linked = is_link(path)
+        if not linked and parent_real is not None:
+            return parent_real / path.name
+        real = path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None  # fail closed: its link state or target cannot be read
+    if not resolves_inside(path, tree):
+        return None
+    # A link back to a folder already walked, or to one of its ancestors, is a loop.
+    if linked and real in covered:
+        return None
+    return real
 
 
 def _reject_link_components(path: Path, *, code: str, include_leaf: bool) -> Path:
