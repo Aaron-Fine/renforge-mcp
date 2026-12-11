@@ -13,9 +13,11 @@ versioning.
 
 - After a failed launch, RenForge removes its temporary session folder before
   the bridge files in `game/`, so a bridge file it cannot remove no longer
-  keeps that folder. It retries those files for 60 seconds instead of
-  forever, then releases the project lock; the next launch reports a bridge
-  file that is still there.
+  keeps that folder. Once the game has exited it retries whichever of the two
+  is left for up to 60 seconds, instead of retrying the bridge files forever,
+  then releases the project lock. A session folder it still cannot remove is
+  logged as a warning; the next launch reports a bridge file that is still
+  there.
 - `renforge_stop` and the dashboard Stop button report the error that
   stopping the session raised, instead of an `UnboundLocalError` from the
   cleanup code.
