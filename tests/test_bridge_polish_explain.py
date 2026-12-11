@@ -449,3 +449,99 @@ def test_one_name_that_cannot_be_read_leaves_the_others_intact(running_bridge, m
     assert got["ok"] is True
     assert got["variables"] == {"boom": {"error": "not readable (KeyError)"}, "score": {"value": 7}}
     assert running_bridge.client.explain(label="start")["values"] == {"points": 5}
+
+
+# --- types are compared by identity: no game metaclass runs -----------------
+
+
+def _watched_metaclass(calls, base=type):
+    """A metaclass whose ``__eq__`` and ``__hash__`` record the call and raise."""
+
+    class Watched(base):
+        def __eq__(cls, other):
+            calls.append("eq")
+            raise RuntimeError("metaclass __eq__ ran")
+
+        def __hash__(cls):
+            calls.append("hash")
+            raise RuntimeError("metaclass __hash__ ran")
+
+    return Watched
+
+
+def test_a_class_with_a_game_metaclass_is_read_without_running_it(running_bridge):
+    """As a value, as a container, and as a dict key, the type is never compared or hashed."""
+    import enum
+
+    calls = []
+    Watched = _watched_metaclass(calls)
+    Token = Watched("Token", (), {})
+    Bag = Watched("Bag", (list,), {})
+
+    class Colour(enum.Enum, metaclass=_watched_metaclass(calls, type(enum.Enum))):
+        RED = 1
+
+    token = Token()
+    token.size = 3
+    store = running_bridge.renpy.store
+    store.token, store.bag, store.keyed, store.colour = token, Bag([1, 2]), {Token(): 1}, Colour.RED
+    calls.clear()  # building the values above is the test's own doing
+
+    got = running_bridge.client.explain(variables=["token", "bag", "keyed", "colour", "score"])["variables"]
+
+    assert calls == []
+    assert got["token"] == {"value": {"type": "Token", "fields": {"size": 3}}}
+    assert got["bag"] == {"value": {"type": "Bag", "entries": [1, 2]}}
+    assert got["keyed"] == {"value": {"<Token>": 1}}
+    assert got["colour"] == {"value": "Colour.RED"}
+    assert got["score"] == {"value": 7}
+
+
+def test_an_enum_whose_instance_dict_is_a_game_dict_is_read_without_its_methods(running_bridge):
+    import enum
+
+    calls = []
+
+    class Fields(dict):
+        def __len__(self):
+            calls.append("len")
+            raise RuntimeError("dict subclass __len__ ran")
+
+        def __bool__(self):
+            calls.append("bool")
+            raise RuntimeError("dict subclass __bool__ ran")
+
+    class Mood(enum.Enum):
+        CALM = 1
+
+    Mood.CALM.__dict__ = Fields(Mood.CALM.__dict__)
+    running_bridge.renpy.store.mood = Mood.CALM
+
+    got = running_bridge.client.explain(variables=["mood"])["variables"]
+
+    assert calls == []
+    assert got["mood"] == {"value": "Mood.CALM"}
+
+
+def test_a_long_dict_key_is_cut_like_a_value(running_bridge):
+    running_bridge.renpy.store.notes = {"k" * 5000: 1, 10 ** 5000: 2}
+
+    got = running_bridge.client.explain(variables=["notes", "score"])["variables"]
+
+    keys = list(got["notes"]["value"])
+    assert all(len(key) <= 200 for key in keys), [len(key) for key in keys]
+    assert keys[0].startswith("kkk") and keys[0].endswith("...")
+    assert got["notes"]["value"][keys[1]] == 2
+    assert got["notes"]["truncated"] is True
+    assert got["score"] == {"value": 7}
+
+
+def test_a_huge_int_is_a_marker_not_a_failed_reply(running_bridge):
+    store = running_bridge.renpy.store
+    store.big, store.small = 10 ** 5000, 12
+
+    got = running_bridge.client.explain(variables=["big", "small"])["variables"]
+
+    assert got["big"]["value"] == "<int: %d bits>" % (10 ** 5000).bit_length()
+    assert got["big"]["truncated"] is True
+    assert got["small"] == {"value": 12}
