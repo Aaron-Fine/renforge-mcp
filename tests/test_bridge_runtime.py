@@ -5976,11 +5976,15 @@ def test_expired_native_skip_start_never_changes_preferences(running_bridge, mon
 def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridge):
     import sys
 
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
+
     globs = running_bridge.globs
     bridge = sys.modules['_renforge_runtime'].bridge
     renpy = running_bridge.renpy
     clock = [100.0]
-    globs['_renforge_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
+    # The store guard renames the bridge's `import time as _renforge_time` alias.
+    globs['_rfb__renforge_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
     request = types.SimpleNamespace(event=threading.Event(), error=None)
     bridge.current_request = request
     renpy.display.focus.focus_list = []
@@ -6009,11 +6013,15 @@ def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridg
 def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(running_bridge, reason):
     import sys
 
+    # These tests tick the pointer by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
+
     globs = running_bridge.globs
     bridge = sys.modules['_renforge_runtime'].bridge
     renpy = running_bridge.renpy
     clock = [100.0]
-    globs['_renforge_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
+    # The store guard renames the bridge's `import time as _renforge_time` alias.
+    globs['_rfb__renforge_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
     request = types.SimpleNamespace(event=threading.Event(), error=None)
     bridge.current_request = request
     renpy.display.focus.focus_list = []
