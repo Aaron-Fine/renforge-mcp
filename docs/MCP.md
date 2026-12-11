@@ -738,8 +738,9 @@ To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain
 variables their conditions read. A screen's loop variables, parameters,
 `default` names and the names its `$`/`python` blocks assign belong to the
-screen, not the store, and are left out; when
-no variable could be read there is no `values` key. `values_truncated`
+screen, not the store, and are left out of that screen's conditions (a host
+screen's condition on the same name still reads the store); when no
+variable could be read there is no `values` key. `values_truncated`
 names any value cut short, or left out once the reply's values reach 16 MiB
 encoded (read those alone). A name whose read fails is left out of
 `values`. `variables=["day", "player.day"]` reads named store

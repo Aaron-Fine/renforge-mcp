@@ -872,3 +872,23 @@ def test_explain_control_traces_the_host_variant_the_game_shows(running_bridge):
     # A static screen lookup still lists the variant-less definition.
     assert running_bridge.client.explain(screen="rf_hub")["variant"] is None
 
+
+
+def test_a_child_parameter_does_not_hide_the_hosts_store_read(running_bridge):
+    """``if unlocked`` in the host reads the store even when the used screen has a parameter ``unlocked``."""
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Row'"], keyword=[],
+                          children=[], location=(f, 22))
+    child = _screen((f, 21), parameters=types.SimpleNamespace(parameters={"unlocked": object()}),
+                    ast=_node("SLScreen", children=[_if("unlocked and ready", button, line=23)]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[_if("unlocked", _use("rf_child", 3))]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): hub, ("rf_child", None): child})
+    store = running_bridge.renpy.store
+    store.unlocked, store.ready = True, 7
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["if unlocked", "use rf_child", "if unlocked and ready"]
+    # The host's read of the store is reported; the child's parameter is not read from it.
+    assert reply["values"] == {"unlocked": True, "ready": 7}

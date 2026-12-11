@@ -6967,8 +6967,8 @@ init python:
     def _renforge_explain_add_path(found, item, ctx):
         """Append ``item`` to ``found`` unless an identical path is there; flag
         ``ctx["more"]`` instead once it holds ``_RENFORGE_EXPLAIN_PATHS``."""
-        for node, conditions, _screens in found:
-            if node is item[0] and conditions == item[1]:
+        for existing in found:
+            if existing[0] is item[0] and existing[1] == item[1]:
                 return
         if len(found) >= _RENFORGE_EXPLAIN_PATHS:
             ctx["more"] = True
@@ -6981,9 +6981,11 @@ init python:
         and the screens it uses.
 
         Returns ``(items, cuts)``: ``items`` are ``(node, conditions,
-        screens)``, the ``screens`` entered on the way (this one first) as
-        ``(name, variant, screen)``; ``cuts`` names the screens, open further
-        up, that this search did not re-enter.
+        screens, scopes)``, the ``screens`` entered on the way (this one
+        first) as ``(name, variant, screen)``, and for each condition the
+        index in ``screens`` of the screen whose scope it is read in;
+        ``cuts`` names the screens, open further up, that this search did
+        not re-enter.
 
         Ren'Py keeps a used screen's tree apart from the ``use`` statement's
         inline (transcluded) block, so a plain ``use name`` is followed into
@@ -7015,7 +7017,7 @@ init python:
             finally:
                 ctx["open"].discard(name)
         cuts.discard(name)
-        result = [(node, conditions, [match] + screens) for node, conditions, screens in found]
+        result = [(node, conditions, [match] + screens, scopes) for node, conditions, screens, scopes in found]
         if not cuts:
             ctx["memo"][name] = result
         return result, cuts
@@ -7029,7 +7031,7 @@ init python:
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
                         and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
-                    _renforge_explain_add_path(found, (node, path, []), ctx)
+                    _renforge_explain_add_path(found, (node, path, [], [0] * len(path)), ctx)
                     continue
                 for label, children in _renforge_explain_branches(node):
                     _renforge_explain_collect(children, wanted, path + [label] if label else path, ctx, found, cuts)
@@ -7037,8 +7039,12 @@ init python:
                 if node.__class__.__name__ == "SLUse" and type(target) is builtins.str:
                     inner_paths, inner_cuts = _renforge_explain_paths(target, wanted, ctx)
                     cuts |= inner_cuts
-                    for inner, conditions, screens in inner_paths:
-                        _renforge_explain_add_path(found, (inner, path + ["use " + target] + conditions, screens), ctx)
+                    for inner, conditions, screens, scopes in inner_paths:
+                        # The used screen's conditions are read in its own
+                        # scope: one screen further along ``screens``.
+                        _renforge_explain_add_path(found, (
+                            inner, path + ["use " + target] + conditions, screens,
+                            [0] * (len(path) + 1) + [scope + 1 for scope in scopes]), ctx)
             except Exception:
                 continue
 
@@ -7054,15 +7060,20 @@ init python:
         return shared
 
 
-    def _renforge_explain_statement_reply(node, screen_name, conditions, screens):
+    def _renforge_explain_statement_reply(node, screen_name, conditions, screens, scoped=None):
         """The reply for a statement found in ``screen_name``; ``screens`` are
-        the screens on its paths, whose parameters and defaults ``values`` skips."""
+        the screens on its paths, whose parameters and defaults ``values`` skips.
+
+        ``scoped``, when given, pairs each condition ``values`` reads with
+        the names local to the screen it is read in, so a name local to one
+        screen is still read from the store for a condition of another."""
         bound = builtins.set()
-        seen = builtins.set()
-        for screen in screens:
-            if id(screen) not in seen:
-                seen.add(id(screen))
-                bound |= _renforge_explain_screen_locals(screen)
+        if scoped is None:
+            seen = builtins.set()
+            for screen in screens:
+                if id(screen) not in seen:
+                    seen.add(id(screen))
+                    bound |= _renforge_explain_screen_locals(screen)
         where = _renforge_explain_loc(node) or {}
         return {
             "defined_in_screen": screen_name,
@@ -7078,6 +7089,7 @@ init python:
             },
             "conditions": list(conditions),
             "_bound": builtins.sorted(bound),
+            **({"_scoped": scoped} if scoped is not None else {}),
         }
 
 
@@ -7097,12 +7109,24 @@ init python:
             ctx = {"memo": {}, "open": builtins.set(), "more": False, "searches": 0}
             found, _cuts = _renforge_explain_paths(host, wanted, ctx)
             if found:
-                node, _conditions, screens = found[0]
+                node, _conditions, screens, _scopes = found[0]
                 paths = [builtins.list(item[1]) for item in found]
                 shared = [] if ctx["more"] else _renforge_explain_common(paths)
+                locals_of = {}
+
+                def scope_locals(screen):
+                    if id(screen) not in locals_of:
+                        locals_of[id(screen)] = builtins.sorted(_renforge_explain_screen_locals(screen))
+                    return locals_of[id(screen)]
+
+                # values reads every path's conditions when there are several,
+                # else the shared ones, each in its own screen's scope.
+                read = found if len(paths) > 1 else [(None, found[0][1][:len(shared)], found[0][2], found[0][3])]
+                scoped = [[[text, scope_locals(item[2][scope][2])] for text, scope in zip(item[1], item[3])]
+                          for item in read]
                 reply = _renforge_explain_statement_reply(
                     node, screens[-1][0], shared,
-                    [screen[2] for item in found for screen in item[2]])
+                    [screen[2] for item in found for screen in item[2]], scoped)
                 if len(paths) > 1:
                     reply["paths"] = paths
                     reply["_paths"] = paths
@@ -7753,19 +7777,27 @@ init python:
         texts = []
         # Names a for loop binds are the loop's own, not store variables.
         bound = builtins.set(result.get("_bound") or ())
-        # A statement reached by several paths reads the conditions of each.
-        for path in result.get("_paths") or [result.get("conditions") or ()]:
-            for text in path:
+        scoped = result.get("_scoped")
+        if scoped is not None:
+            # Each condition with the names local to the screen it is read in.
+            paths = [[(text, builtins.frozenset(local)) for text, local in path] for path in scoped]
+        else:
+            # A statement reached by several paths reads the conditions of each.
+            paths = [[(text, builtins.frozenset()) for text in path]
+                     for path in result.get("_paths") or [result.get("conditions") or ()]]
+        for path in paths:
+            for text, local in path:
                 if text.startswith("for "):
                     bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
                 else:
-                    texts.append(text)
-        texts.extend(result.get("_conditions") or ())
+                    texts.append((text, local))
+        texts.extend((text, builtins.frozenset()) for text in result.get("_conditions") or ())
         values = {}
         budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
-        for text in texts:
+        for text, local in texts:
             for name in _renforge_condition_names(text):
-                if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or name.split(".")[0] in bound:
+                root = name.split(".")[0]
+                if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or root in bound or root in local:
                     continue
                 read = _renforge_explain_read(name)
                 if "value" not in read:
@@ -7852,6 +7884,7 @@ init python:
             result.pop("_conditions", None)
             result.pop("_bound", None)
             result.pop("_paths", None)
+            result.pop("_scoped", None)
         return result
 
     def _renforge_h_explain_selected(payload):
