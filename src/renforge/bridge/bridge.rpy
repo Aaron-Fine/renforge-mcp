@@ -7103,6 +7103,17 @@ init python:
     _RENFORGE_TYPE_NAME = builtins.type.__dict__["__name__"]
     # Exact scalar types whose value and text are the builtin's own.
     _RENFORGE_PLAIN_SCALARS = (builtins.str, builtins.int, builtins.float, builtins.bool, type(None))
+    # An int wider than this is shown as a marker: its decimal text can pass
+    # the interpreter's digit limit and fail the whole JSON reply.
+    _RENFORGE_VALUE_INT_BITS = 1024
+
+    def _renforge_explain_is_one_of(cls, kinds):
+        """True when ``cls`` is one of ``kinds``, compared by identity: ``in``
+        would call a game metaclass's ``__eq__`` or ``__hash__``."""
+        for kind in kinds:
+            if cls is kind:
+                return True
+        return False
 
     def _renforge_explain_type_name(value):
         """The name of ``value``'s type, read from the type's own slot."""
@@ -7130,7 +7141,8 @@ init python:
         found, entry = _renforge_explain_static(type(value), "__dict__")
         # Only the interpreter's own slot kinds; a class that replaces
         # ``__dict__`` with a property or other descriptor is not read.
-        if not found or type(entry) not in (types.GetSetDescriptorType, types.MemberDescriptorType):
+        if not found or not _renforge_explain_is_one_of(
+                type(entry), (types.GetSetDescriptorType, types.MemberDescriptorType)):
             return None
         fields = entry.__get__(value, type(value))
         return fields if issubclass(type(fields), builtins.dict) else None
@@ -7144,7 +7156,7 @@ init python:
             kind = getattr(revertable, name, None)
             if isinstance(kind, builtins.type):
                 kinds.append(kind)
-        return builtins.frozenset(kinds)
+        return builtins.tuple(kinds)
 
     def _renforge_explain_container(value):
         """``(size, iterator)`` over a list, tuple, set, frozenset or dict
@@ -7170,11 +7182,25 @@ init python:
                 return True, item
         return False, None
 
-    def _renforge_explain_key(key):
-        """A dict key as text: a plain scalar as itself, anything else as ``<type>``."""
-        if type(key) in _RENFORGE_PLAIN_SCALARS:
-            return key if type(key) is builtins.str else builtins.repr(key)
-        return "<%s>" % _renforge_explain_type_name(key)
+    def _renforge_explain_key(key, state=None, path=""):
+        """A dict key as text: a plain scalar as itself, anything else as ``<type>``.
+
+        Key text is cut to ``_RENFORGE_VALUE_TEXT`` characters like a value,
+        and a huge int key is its ``<int: N bits>`` marker; either cut is
+        recorded in ``state`` at ``path``."""
+        kind = type(key)
+        if not _renforge_explain_is_one_of(kind, _RENFORGE_PLAIN_SCALARS):
+            return "<%s>" % _renforge_explain_type_name(key)
+        if kind is builtins.int and key.bit_length() > _RENFORGE_VALUE_INT_BITS:
+            if state is not None:
+                _renforge_explain_cut(state, path)
+            return "<int: %d bits>" % key.bit_length()
+        text = key if kind is builtins.str else builtins.repr(key)
+        if len(text) > _RENFORGE_VALUE_TEXT:
+            if state is not None:
+                _renforge_explain_cut(state, path)
+            text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+        return text
 
     def _renforge_explain_cut(state, path):
         """Record that the value at ``path`` was cut short."""
@@ -7204,11 +7230,14 @@ init python:
             return "<...>"
         cls = type(value)
         if issubclass(cls, _enum.Enum):
-            fields = _renforge_explain_fields(value) or {}
+            fields = _renforge_explain_fields(value)
+            if fields is None:
+                fields = {}
             member = builtins.dict.get(fields, "_name_")
             return "%s.%s" % (_renforge_explain_type_name(value),
                               member if type(member) is builtins.str else "?")
-        if cls in _RENFORGE_PLAIN_SCALARS or issubclass(cls, (builtins.str, builtins.int, builtins.float)):
+        if _renforge_explain_is_one_of(cls, _RENFORGE_PLAIN_SCALARS) or issubclass(
+                cls, (builtins.str, builtins.int, builtins.float)):
             if issubclass(cls, builtins.str):
                 text = builtins.str.__str__(value)
                 if len(text) > _RENFORGE_VALUE_TEXT:
@@ -7218,7 +7247,11 @@ init python:
             if cls is builtins.bool or value is None:
                 return value
             if issubclass(cls, builtins.int):
-                return builtins.int.__index__(value)
+                number = builtins.int.__index__(value)
+                if number.bit_length() > _RENFORGE_VALUE_INT_BITS:
+                    _renforge_explain_cut(state, path)
+                    return "<int: %d bits>" % number.bit_length()
+                return number
             return builtins.float.__float__(value)
         container = _renforge_explain_container(value)
         if container is not None:
@@ -7236,7 +7269,7 @@ init python:
                 if is_dict:
                     view = {}
                     for key, item in _itertools.islice(iterator, _RENFORGE_VALUE_FIELDS):
-                        text = _renforge_explain_key(key)
+                        text = _renforge_explain_key(key, state, path)
                         name, count = text, 1
                         while name in view:
                             count += 1
@@ -7247,7 +7280,7 @@ init python:
                             for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_VALUE_FIELDS))]
             finally:
                 state["open"].discard(id(value))
-            if cls in _renforge_explain_engine_containers():
+            if _renforge_explain_is_one_of(cls, _renforge_explain_engine_containers()):
                 return view
             # A container class the game defines: its entries as the base type holds them.
             return {"type": _renforge_explain_type_name(value), "entries": view}
