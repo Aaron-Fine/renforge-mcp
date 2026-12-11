@@ -814,3 +814,35 @@ def test_a_corrected_pin_rebuilds_a_story_map_cached_without_the_dump(monkeypatc
     (project / "renforge.json").write_text('{"renpy_version": "8.5.3"}', encoding="utf-8")
     assert graph.build_story_map(str(project))["ok"] is True
     assert len(resolved) == 1
+
+
+def test_a_runtime_added_to_a_dual_build_rebuilds_a_story_map_cached_without_the_dump(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """lib/ picks a dual build's engine: adding a Python 3 runtime turns 7.4 into 8.0, so the cache must retry."""
+    from renforge.ui import graph
+
+    project = tmp_path / "dual"
+    (project / "game").mkdir(parents=True)
+    (project / "game" / "script.rpy").write_text('label start:\n    return\n', encoding="utf-8")
+    (project / "renpy").mkdir()
+    (project / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 4, 11, 2266)\nelse:\n    version_tuple = (8, 0, 3, 22090809)\n",
+        encoding="utf-8")
+    (project / "lib" / "python2.7").mkdir(parents=True)
+    (project / "lib" / "linux-x86_64").mkdir()
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+    resolved: list[Path] = []
+
+    def resolve(*_args, **kwargs):
+        resolved.append(kwargs["project_root"])
+        raise RuntimeError("no SDK in this test")
+
+    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert resolved == []  # 7.4 is refused, then served from the cache
+
+    (project / "lib" / "python3.9").mkdir()
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert len(resolved) == 1

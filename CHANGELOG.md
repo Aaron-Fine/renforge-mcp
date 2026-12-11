@@ -142,6 +142,8 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- The story map's cache key includes a shipped game's `lib/` runtimes, which
+  pick a dual Python 2/3 build's engine, so adding one rebuilds the map.
 
 ## [0.7.6] - 2026-11-18
 
