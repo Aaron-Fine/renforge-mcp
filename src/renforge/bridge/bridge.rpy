@@ -4929,10 +4929,28 @@ init python:
                 record["center"] = _renforge_bounds_center(record["bounds"])
             pairs.append((focus, record))
 
+        def omit(focus):
+            """Mark a control the cap left out as seen, so later collectors do not list it again."""
+            widget = getattr(focus, "widget", None)
+            if widget is None:
+                return
+            seen_widgets.add(id(widget))
+            context = contexts.get(id(widget))
+            screen = getattr(focus, "screen", None)
+            if screen is None and context:
+                screen = context[2]
+            value = _renforge_focus_action_value(focus) if menu else None
+            for entry_number, (owner, _index, _caption, action) in enumerate(menu):
+                if owner is screen and (_renforge_action_contains(value, action)
+                                        or _renforge_action_wraps(value, action)):
+                    matched_menu.add(entry_number)
+                    break
+
         for focus, record in _renforge_focus_list_records():
             if len(pairs) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
                 focus_truncated = True
                 focus_omitted += 1
+                omit(focus)
                 continue
             add(focus, record)
         for widget, record in _renforge_observe_input_records(seen_widgets, inventory):
