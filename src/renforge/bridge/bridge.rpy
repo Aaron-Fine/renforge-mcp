@@ -2523,16 +2523,13 @@ init python:
         if elements is None:
             elements = _renforge_focusable_elements()
 
-        def matching(by_alias):
+        def matching(key):
+            """The elements whose ``key`` is the wanted id and whose screen and text match."""
             found = []
             for focus, element in elements:
                 if wanted_screen and str(element.get("screen") or "").casefold() != wanted_screen:
                     continue
-                # A published UI-element id first; widget names and canonical
-                # control ids resolve only when no published id matches.
-                if wanted_id is not None and (
-                        (element.get("widget_id") != wanted_id and element.get("control_id") != wanted_id)
-                        if by_alias else str(element.get("id")) != wanted_id):
+                if wanted_id is not None and (element.get(key) is None or str(element.get(key)) != wanted_id):
                     continue
                 if wanted_text is not None:
                     actual_text = str(element.get("text") or "")
@@ -2542,9 +2539,13 @@ init python:
                 found.append((focus, element))
             return found
 
-        candidates = matching(False)
-        if not candidates and wanted_id is not None:
-            candidates = matching(True)
+        # A published UI-element id first, then a canonical control id, then
+        # a widget name: each resolves only when no earlier kind matches.
+        candidates = matching("id")
+        for alias in ("control_id", "widget_id"):
+            if candidates or wanted_id is None:
+                break
+            candidates = matching(alias)
         if not candidates:
             return None, None, {"ok": False, "error": "no UI element matching %r/%r" % (wanted_text, wanted_id)}
         if len(candidates) > 1:

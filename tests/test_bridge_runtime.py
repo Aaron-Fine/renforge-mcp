@@ -2315,6 +2315,22 @@ def test_a_published_id_wins_over_another_control_named_the_same(running_bridge)
     assert error is None and element["id"] == "ok#2"
 
 
+def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge):
+    """Widget ``door`` has control id ``hub/door``; another widget named ``hub/door`` does not take it."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(object(), door), (object(), named)]
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    _focus, element, error = resolve({"id": "hub/hub/door"}, "click_element", elements)
+    assert error is None and element is named
+    # Published ids are unique; with "hub/door" published elsewhere, the control id is the alias.
+    named["id"] = "hub.door"
+    _focus, element, error = resolve({"id": "hub/door"}, "click_element", elements)
+    assert error is None and element is door, error
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
