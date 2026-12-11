@@ -718,7 +718,8 @@ and `truncated` says when it cut the reply short.
 
 To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain
-variables their conditions read (a loop's own variables are left out), with
+variables their conditions read (a screen's loop variables, parameters and
+`default` names belong to the screen, not the store, and are left out), with
 `values_truncated` naming any value cut short. A name whose read fails is
 left out of `values`. `variables=["day", "player.day"]` reads named store
 variables or dotted fields directly. Pass `variables` alone: combined with

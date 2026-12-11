@@ -640,3 +640,36 @@ def test_a_single_name_loop_keeps_a_leading_python_statement(running_bridge):
 
     assert [(node["kind"], node["text"]) for node in reply["nodes"]] == [
         ("for", "i in items"), ("python", "label_text = i")]
+
+
+# --- names a screen binds: parameters and defaults --------------------------
+
+
+def _signature(*names):
+    """Screen parameters as Ren'Py 8.3+ keeps them: a Signature keyed by name."""
+    return types.SimpleNamespace(parameters={name: object() for name in names})
+
+
+def test_screen_parameters_and_defaults_are_not_read_from_the_store(running_bridge):
+    f = "game/panel.rpy"
+    store = running_bridge.renpy.store
+    store.ready, store.shown, store.gold = False, False, 4
+    button = _script_node("SLDisplayable", f, 5, name="textbutton", positional=["'Go'"], keyword=[],
+                          children=[], location=(f, 5))
+    ast = _node("SLScreen", children=[
+        _script_node("SLDefault", f, 2, variable="shown", expression="True"),
+        _script_node("SLIf", f, 4, entries=[("ready and shown and gold", _node("SLBlock", children=[button]))]),
+    ])
+    _set_screens(running_bridge, {("panel", None): _screen((f, 1), ast=ast, parameters=_signature("ready"))})
+
+    assert running_bridge.client.explain(screen="panel")["values"] == {"gold": 4}
+    assert running_bridge.client.explain(source="game/panel.rpy:5")["values"] == {"gold": 4}
+
+
+def test_legacy_screen_parameters_are_names_too(running_bridge):
+    names = running_bridge.globs["_renforge_explain_parameter_names"]
+    legacy = types.SimpleNamespace(parameters=[("ready", None), ("title", "''")], extrapos="args", extrakw="kw")
+
+    assert names(legacy) == {"ready", "title", "args", "kw"}
+    assert names(_signature("ready")) == {"ready"}
+    assert names(None) == set()

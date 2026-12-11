@@ -6800,6 +6800,46 @@ init python:
             emit(state, depth, kind, loc, "")
 
 
+    def _renforge_explain_parameter_names(params):
+        """Names a screen's parameters bind.
+
+        Ren'Py 8.3's Signature keys its parameters by name; 8.0-8.2's
+        ParameterInfo keeps (name, default) pairs and the *args/**kwargs names."""
+        names = builtins.set()
+        pairs = getattr(params, "parameters", None)
+        if isinstance(pairs, builtins.dict):
+            names.update(key for key in pairs if isinstance(key, builtins.str))
+        elif _renforge_observe_is_sequence(pairs):
+            for pair in pairs:
+                if _renforge_observe_is_sequence(pair) and len(pair) == 2 and isinstance(pair[0], builtins.str):
+                    names.add(pair[0])
+        for extra in ("extrapos", "extrakw"):
+            value = getattr(params, extra, None)
+            if isinstance(value, builtins.str):
+                names.add(value)
+        return names
+
+
+    def _renforge_explain_screen_locals(screen):
+        """Names a screen binds in its own scope: its parameters and its
+        ``default`` statements. A condition reads these from the screen, not
+        from the store, so ``values`` leaves them out."""
+        names = _renforge_explain_parameter_names(getattr(screen, "parameters", None))
+        stack = builtins.list(getattr(getattr(screen, "ast", None), "children", None) or ())
+        while stack:
+            node = stack.pop()
+            try:
+                if node.__class__.__name__ == "SLDefault":
+                    variable = getattr(node, "variable", None)
+                    if isinstance(variable, builtins.str):
+                        names.add(variable)
+                for _label, children in _renforge_explain_branches(node):
+                    stack.extend(children or ())
+            except Exception:
+                continue
+        return names
+
+
     def _renforge_explain_screen(name, limit):
         """A screen's displayable tree, the variant-less definition first; none for a screen defined in Python."""
         match = None
@@ -6824,7 +6864,8 @@ init python:
         if ast is None:
             head.update({"nodes": [], "truncated": False, "reason": "screen defined in Python"})
             return head
-        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file")}
+        state = {"entries": [], "limit": limit, "truncated": False, "file": where.get("file"),
+                 "bound": _renforge_explain_screen_locals(screen)}
         _renforge_explain_screen_walk(getattr(ast, "children", None), 0, state)
         head.update({"nodes": state["entries"], "truncated": state["truncated"]})
         head.update(_renforge_explain_noted(state))
@@ -6895,6 +6936,7 @@ init python:
                     },
                 },
                 "conditions": list(conditions),
+                "_bound": builtins.sorted(_renforge_explain_screen_locals(screen)),
             }
         return {"statement": None, "reason": "location not found in screen definitions"}
 
