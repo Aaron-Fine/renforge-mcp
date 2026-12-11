@@ -1863,7 +1863,7 @@ init python:
 
     # Hit tests for one grid over the focus-masked buttons that no probe
     # reached (a full-screen button whose mask is one photo). It runs once per
-    # interaction and is cached; on a 1920x1080 screen it tests a point about
+    # completed render and is cached; on a 1920x1080 screen it tests a point about
     # every 55 px. One hit test costs about 50 microseconds.
     _RENFORGE_MASK_SCAN_POINTS = 700
 
@@ -1899,15 +1899,18 @@ init python:
         on a full-screen board), so the fixed probes can miss it. One grid of
         engine hit tests over their bounds finds each button's region.
         """
-        # Scan once per interaction: listing again in the same interaction
-        # reuses what this interaction's scan found.
+        # Scan once per completed render: listing again before Ren'Py draws
+        # another frame reuses what the scan found. A mask can change shape
+        # within one interaction, so a new frame scans again. The cache holds
+        # the frame itself, so a later frame cannot reuse its id().
         bridge = _renforge_runtime.bridge
         generation = getattr(bridge, "observe_generation", None)
+        frame = getattr(getattr(getattr(renpy, "display", None), "render", None), "screen_render", None)
         cache = getattr(_renforge_runtime, "mask_scan", None)
-        if not cache or cache[0] != generation:
-            cache = (generation, {})
+        if not cache or cache[0] != generation or cache[1] is not frame:
+            cache = (generation, frame, {})
             _renforge_runtime.mask_scan = cache
-        known = cache[1]
+        known = cache[2]
         fresh = []
         for widget, element in pending:
             key = (id(widget), tuple(element["bounds"][k] for k in ("x", "y", "width", "height")))

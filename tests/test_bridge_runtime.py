@@ -5180,6 +5180,37 @@ def test_focus_masked_buttons_report_the_region_a_click_reaches(running_bridge, 
     assert again["click_point"] == point and len(calls) - scanned == 9
 
 
+def test_a_new_frame_scans_focus_masks_again(running_bridge, monkeypatch):
+    """A mask that changes shape within one interaction: the old frame's point is not reused."""
+    globs = running_bridge.globs
+    renpy = running_bridge.renpy
+    photo = types.SimpleNamespace(style=types.SimpleNamespace(focus_mask="portrait mask.webp"))
+    region = {"x": (1200, 1500)}
+
+    def hit(x, y):
+        if region["x"][0] <= x < region["x"][1] and 100 <= y < 500:
+            return ("displayable", photo)
+        return "none"
+
+    monkeypatch.setitem(globs, "_renforge_render_hit", hit)
+    monkeypatch.setitem(globs, "_renforge_engine_focus_ids", lambda: set())
+    monkeypatch.setattr(renpy.display, "render", types.SimpleNamespace(screen_render=object()), raising=False)
+    screen = {"x": 0, "y": 0, "width": 1920, "height": 1080}
+
+    def scan():
+        element = {"enabled": True, "bounds": dict(screen)}
+        globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=photo), element)])
+        return element
+
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    region["x"] = (600, 900)  # no fixed probe lands here
+    # The same frame still reuses its scan.
+    assert 1200 <= scan()["click_point"]["x"] < 1500
+    renpy.display.render.screen_render = object()
+    moved = scan()
+    assert moved["clickable"] is True and 600 <= moved["click_point"]["x"] < 900
+
+
 def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, monkeypatch):
     """`call screen` (modal) of full-screen masked imagebuttons.
 
