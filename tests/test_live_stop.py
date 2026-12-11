@@ -1198,3 +1198,24 @@ def test_stop_game_reports_the_close_error_itself(tmp_path: Path) -> None:
     finally:
         live._LAUNCHES.pop(key, None)
         live._SESSIONS.pop(key, None)
+
+
+def test_stop_game_reports_an_incomplete_teardown_as_not_ok(tmp_path: Path) -> None:
+    project = _make_project(tmp_path)
+    key = live._key(project)
+    session = _RetryingSession()
+    live._SESSIONS[key] = session
+    try:
+        result = live.stop_game(str(project))
+        # Still registered, so a second stop retries the teardown.
+        assert live._SESSIONS.get(key) is session
+        session.process_exited = True
+        retried = live.stop_game(str(project))
+    finally:
+        live._SESSIONS.pop(key, None)
+
+    assert result["ok"] is False
+    assert result["code"] == "BRIDGE_TEARDOWN_INCOMPLETE"
+    assert result["failed"] == ["process_alive"]
+    assert "process_alive" in result["error"]
+    assert retried["ok"] is True

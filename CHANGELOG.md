@@ -19,6 +19,10 @@ versioning.
 - `renforge_stop` and the dashboard Stop button report the error that
   stopping the session raised, instead of an `UnboundLocalError` from the
   cleanup code.
+- `renforge_stop` returns `ok: false` with `BRIDGE_TEARDOWN_INCOMPLETE` and
+  the `failed` items when the game or its bridge files are still there,
+  instead of `ok: true`; the dashboard no longer shows the game as stopped.
+  The session stays registered, so stop can be retried.
 
 ## [0.7.6] - 2026-11-18
 

@@ -1096,6 +1096,18 @@ def stop_game(project_path: str) -> dict:
                 ):
                     _LAUNCHES.pop(key, None)
         payload = cleaned if isinstance(cleaned, dict) else {"cleaned": {}, "failed": ["close"]}
+        if not session.closed:
+            # The game or its bridge files are still there; the session stays
+            # registered so stop can be retried.
+            failed = ", ".join(payload.get("failed") or ["close"])
+            message = f"The game did not stop completely: {failed}."
+            return {
+                "ok": False,
+                "was_running": True,
+                "code": "BRIDGE_TEARDOWN_INCOMPLETE",
+                "error": message,
+                **payload,
+            }
         return {"ok": True, "was_running": True, **payload}
 
     if (
