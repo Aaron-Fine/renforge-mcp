@@ -939,6 +939,7 @@ def test_a_timeout_json_cannot_carry_is_refused_not_a_server_error(tmp_path: Pat
         # Every launch refuses display='none', so the dashboard does not offer it.
         ("/api/live/launch", {"display": "none"}, "launch_display_invalid"),
         ("/api/live/launch", {"audio": "loud"}, "launch_audio_invalid"),
+        ("/api/live/launch", {"audio": 3}, "launch_audio_invalid"),
         ("/api/warp", {"target": "start", "timeout": "abc"}, "launch_timeout_invalid"),
         ("/api/warp", {"target": "start", "version": False}, "launch_version_invalid"),
         ("/api/warp", {"target": "start", "cleanup_on_stop": "false"}, "launch_cleanup_on_stop_invalid"),
@@ -1002,10 +1003,11 @@ def test_api_live_launch_treats_an_empty_warp_as_none(tmp_path: Path, monkeypatc
     monkeypatch.setattr(server.live, "launch_game", _recording_launch(seen))
     client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
 
-    response = client.post("/api/live/launch?token=token", json={"warp": ""})
+    response = client.post("/api/live/launch?token=token", json={"warp": "", "timeout": 0})
 
     assert response.status_code == 200
     assert seen["warp"] is None
+    assert seen.get("timeout") is None
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")

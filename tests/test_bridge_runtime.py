@@ -7842,6 +7842,10 @@ def test_engine_chrome_action_table(running_bridge):
     assert chrome([shot, show_menu]) is True
     assert chrome([shot, jump]) is False
     assert chrome([shot, show, jump]) is False
+    # A Show-named class the game defines is not the engine's screen action:
+    # beside the thumbnail it is judged as usual, so the list is not chrome.
+    game_show = type("Show", (object,), {"__call__": lambda self: None})()
+    assert chrome([shot, game_show]) is False
 
 
 def test_a_request_drained_inside_a_nested_interaction_restores_the_outer_context(running_bridge):

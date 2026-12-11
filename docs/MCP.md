@@ -914,12 +914,15 @@ failed. `timeout` (default 30 seconds, 0.1 to 120) budgets the action and its
 progression. Without a running game the reply is `code="NO_RUNNING_GAME"`, or
 `GAME_STARTING` while it starts.
 
-Coordinate clicks on unfocused creator-defined displayables hold a synthetic
-cursor through a short hover/render interval before mouse-down/up. The bridge
-serializes this fallback and replies after clearing its cursor/button state;
-a 0.75-second lease and an interaction-generation guard prevent delayed clicks
-from starting in a different interaction. Ordinary focused controls keep their
-immediate dispatch path. Custom displayables may still have no semantic control
+Coordinate clicks on unfocused creator-defined displayables rest a synthetic
+cursor on the point for 0.1 seconds before mouse-down/up; a displayable whose
+hover updates later than that may miss the click. The bridge serializes this
+fallback and replies after clearing its cursor/button state; a 0.75-second
+lease and an interaction-generation guard prevent delayed clicks from starting
+in a different interaction. `expected_frame_id` and `expected_screenshot` are
+checked when the request arrives; frame changes within the same interaction
+before the delayed press are not re-checked. Ordinary focused controls keep
+their immediate dispatch path. Custom displayables may still have no semantic control
 ID. Inspect `input_candidates` and the screenshot, then pass the gameplay
 `frame` descriptor with `coordinate_space="screenshot"` for a pixel click. An
 empty control list does not prove that no clickable content exists.

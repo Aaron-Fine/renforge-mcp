@@ -1052,7 +1052,7 @@ def _raise_game_error(report: dict[str, str]) -> None:
         suggested_fix=(
             f"Read {report['file']} in the project root. Ren'Py shows this error to "
             "players too; an error raised while compiling changed scripts may not "
-            "recur on the next launch."
+            "recur, so one relaunch is worth trying."
         ),
         details={"file": report["file"], "report": summary[-4000:],
                  "scripts_compiled": bool(report.get("scripts_compiled"))},
