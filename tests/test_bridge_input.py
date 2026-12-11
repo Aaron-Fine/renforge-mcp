@@ -150,6 +150,23 @@ def test_hover_goes_to_the_point_a_click_would_use(running_bridge):
     assert (hovered["x"], hovered["y"]) == (clicked_x, element["click_point"]["y"])
 
 
+def test_click_element_clicks_the_proven_point_not_a_center_another_widget_owns(running_bridge):
+    """A masked button whose center belongs to another widget is clicked where it is proven."""
+    renpy = running_bridge.renpy
+    target = _FakeWidget("Masked")
+    other = object()
+    renpy.display.focus.focus_list[:] = [_FakeFocus("", 10, 10, 100, 20, widget=target)]
+    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
+        focus_at_point=lambda x, y, _screen: (target if x < 45 else other, None, None)))
+    element = running_bridge.client.list_ui_elements()[0]
+    point = element["click_point"]
+    assert point["x"] < 45
+
+    clicked = running_bridge.client.request("click_element", {"id": element["id"]})
+    assert clicked["ok"] is True, clicked
+    assert renpy._clicks[-1] == (1, point["x"], point["y"])
+
+
 def test_hover_refuses_a_control_with_no_reachable_point(running_bridge):
     renpy = running_bridge.renpy
     target = _FakeWidget("Hidden")

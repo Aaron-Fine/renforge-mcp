@@ -2545,6 +2545,7 @@ init python:
         return candidates[0][0], candidates[0][1], None
 
     def _renforge_h_click_element(payload):
+        """Click one listed control by id or text, at its proven click point or focus-rectangle centre."""
         payload = payload or {}
         expected_frame_id = payload.get("expected_frame_id") or payload.get("expected_screenshot")
         focus, element, error = _renforge_resolve_ui_element(payload, "click_element")
@@ -2563,13 +2564,14 @@ init python:
                 }
         if not element.get("enabled", True):
             return {"ok": False, "error": "UI element is disabled", "element": element}
-        # The click goes to the centre of the focus rectangle (or Ren'Py's
-        # test position for it); a control listed without one has no target.
+        # The click goes to the point coverage proved reaches the control,
+        # else the centre of its focus rectangle (or Ren'Py's test position
+        # for it); a control listed without a focus rectangle has no target.
         if not _renforge_has_focus_rect(focus):
             return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
         try:
-            x, y = _renforge_click_focus(focus)
+            x, y = _renforge_click_focus(focus, element if element.get("click_point") else None)
         except Exception as exc:
             if not _renforge_is_end_interaction(exc):
                 raise
