@@ -823,15 +823,6 @@ def test_api_live_launch_rejects_an_unknown_state_mode(tmp_path: Path, monkeypat
 
 
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
-@pytest.mark.parametrize("route", ["/api/translation-strings", "/api/translation-stats"])
-def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path, route: str) -> None:
-    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
-    response = client.get(route, params={"token": "token", "language": "../.."})
-    assert response.status_code == 400
-    assert response.json()["error_code"] == "translation_language_invalid"
-
-
-@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 @pytest.mark.parametrize("field", ["persistent", "preferences"])
 @pytest.mark.parametrize("mode", ["auto", "existing", "empty"])
 def test_api_live_launch_forwards_supported_state_mode(
@@ -1113,3 +1104,21 @@ def test_a_rejected_value_json_cannot_carry_is_still_a_400(tmp_path: Path, route
 
     assert response.status_code == 400, response.text
     assert response.json()["error_code"] == code
+
+
+@pytest.mark.skipif(TestClient is None, reason="starlette not installed")
+@pytest.mark.parametrize("route", ["/api/translation-strings", "/api/translation-stats"])
+def test_translation_routes_reject_a_language_that_is_not_a_name(tmp_path: Path, monkeypatch, route: str) -> None:
+    import renforge.ui.server as server
+    from renforge.translation import invalid_language
+
+
+    monkeypatch.setattr(
+        server.project_ops, "translation_stats", lambda *_a, **_k: pytest.fail("Ren'Py must not run")
+    )
+    client = TestClient(create_ui_app(_project_root(tmp_path), ui_token="token"))
+    response = client.get(route, params={"token": "token", "language": "../.."})
+    assert response.status_code == 400
+    assert response.json()["error_code"] == "translation_language_invalid"
+    # The same wording as the MCP tools' LANGUAGE_INVALID.
+    assert response.json()["error"] == invalid_language("../..")["error"]

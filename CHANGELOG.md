@@ -526,6 +526,10 @@ versioning.
 
 ### Fixed
 
+- `renforge_translation_stats`, `renforge_generate_translations` and
+  `renforge_export_dialogue` refuse an invalid language before any SDK
+  lookup or download; no-follow reads open non-blocking, so a file swapped
+  for a FIFO is refused without waiting.
 - Dashboard and scenario input (review fixes from fixes round 2): an
   infinite or NaN value anywhere in a request body is a 400 that echoes the
   value as text; a `null` screenshot width or height is refused; a choice
