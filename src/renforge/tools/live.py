@@ -1398,11 +1398,25 @@ def _crossed_since(project_path: str, client: BridgeClient) -> int:
     return slot[1]
 
 
+_crossed_lock = threading.Lock()
+
+
 def _mark_crossed(project_path: str, client: BridgeClient, seq: Any) -> None:
-    """Record *seq* as the event cursor already reported for this bridge process."""
+    """Record *seq* as the event cursor already reported for this bridge process.
+
+    The cursor never moves back for the same process: an older observation
+    that finishes after a newer one keeps the newer cursor. A new bridge
+    process starts again from *seq*.
+    """
     if isinstance(seq, bool) or not isinstance(seq, int) or seq < 0:
         return
-    _crossed_after[_key(project_path)] = (_bridge_session(client), seq)
+    session = _bridge_session(client)
+    key = _key(project_path)
+    with _crossed_lock:
+        slot = _crossed_after.get(key)
+        if slot is not None and slot[0] == session and slot[1] >= seq:
+            return
+        _crossed_after[key] = (session, seq)
 
 
 # A screenshot that does not decode; PIL raises OSError for a corrupt image.
@@ -1549,6 +1563,10 @@ def act(
             result["observation_status"] = failure_status(BridgeError(str(result.get("error"))), process)
             result["hint"] = "Observe before deciding whether to retry; the input may have taken effect."
         if isinstance(result.get("observation"), dict):
+            if result["action_outcome"] == "refused":
+                # Returned to the agent as the current state, so its lines
+                # count as reported, as an observe's do.
+                _mark_crossed(project_path, client, result["observation"].get("event_seq"))
             result["observation"] = _observation_from_reply(result["observation"])
             if result["action_outcome"] == "refused":
                 # A refusal returns at once with the current state: nothing
@@ -1561,9 +1579,13 @@ def act(
                 result["observation_status"] = "ready" if result["observation"].get("stable") else "timeout"
         if result.get("ok") is False or result.get("error"):
             return result
+        # The public minimum budget applies to the call, not to what is left
+        # of it: a short remainder still settles the frame.
         remaining = deadline - time.monotonic()
-        if remaining < 0.1:
-            result.update({"observation": None, "observation_status": "timeout"})
+        if remaining < _MIN_SETTLE_SECONDS:
+            result.update({"observation": None, "observation_status": "timeout",
+                           "progress": {"ok": True, "stop": "timeout", "steps": 0,
+                                        "observation_status": "timeout"}})
             return result
         progress = _advance_with_client(project_path, client, max_steps=max_steps,
                                         timeout=remaining, screenshot=screenshot)
@@ -1579,6 +1601,9 @@ def act(
 
 
 KEY_CONTROL_PREFIX = "key/"
+
+# Below this, what is left of a step's budget cannot carry one observation.
+_MIN_SETTLE_SECONDS = 0.01
 
 
 def play(
@@ -1638,13 +1663,14 @@ def play(
                     if now.get("ok") is False or now.get("interaction") != current["interaction"]:
                         break
                     time.sleep(0.02)
-        # Progression gets what the observe and the dismiss left of the budget.
+        # Progression gets what the observe and the dismiss left of the
+        # budget, even less than the public minimum: it still settles.
         remaining = deadline - time.monotonic()
-        if remaining < 0.1:
+        if remaining < _MIN_SETTLE_SECONDS:
             progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
                         "observation_status": "timeout"}
         else:
-            progress = advance_until(project_path, max_steps=200, timeout=remaining, screenshot=screenshot)
+            progress = _advance(project_path, max_steps=200, timeout=remaining, screenshot=screenshot)
         # Top-level ok is the action, progress.ok the progression. Continuing
         # takes no action, so a fault in RenForge's own progression check
         # (stop "error" with progress.error) leaves ok true; other progression
@@ -1682,14 +1708,16 @@ def play(
         if value is not None and not isinstance(value, bool):
             return {"ok": False, "error": "a key takes value true (hold), false (release), or nothing (tap)"}
         return act(project_path, key=control_id[len(KEY_CONTROL_PREFIX):], hold=value, **common)
+    deadline = time.monotonic() + timeout
     result = act(project_path, control_id=control_id, input_value=value, **common)
     if result.get("error") == "missing":
         # A mistyped or remembered id: say so, and show what is there now.
         result["message"] = (f"{control_id!r} is not a control on the current screen; use an id from "
                              "the observation's controls or chrome, or key/<name>")
-        if not result.get("observation"):
-            # Returned to the agent, so it counts as reported.
-            current = _observe(project_path, screenshot=False, deadline=None, mark=True)
+        if not result.get("observation") and time.monotonic() < deadline:
+            # Within the caller's budget. Returned to the agent, so it
+            # counts as reported.
+            current = _observe(project_path, screenshot=False, deadline=deadline, mark=True)
             if current.get("ok") is not False and current.get("observation_id"):
                 current.pop("ok", None)
                 result["observation"] = current
@@ -1709,6 +1737,11 @@ def advance_until(
             or not isinstance(screenshot, bool)):
         return {"ok": False, "stop": "invalid_arguments", "steps": 0, "observation": None,
                 "error": "Require max_steps 1..200, timeout 0.1..120, and boolean screenshot"}
+    return _advance(project_path, max_steps=max_steps, timeout=timeout, screenshot=screenshot)
+
+
+def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: bool) -> dict:
+    """:func:`advance_until` on checked arguments; *timeout* may be what is left of a checked budget."""
     try:
         client = _client(project_path)
     except BridgeNotRunningError as exc:
@@ -1816,6 +1849,10 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
     elif result.get("stop") == "end":
         # An earlier observation is historical if the final frame was lost.
         result["stop"] = status if status != "ready" else "timeout"
+    if final is None and status == "transport_error" and result.get("ok"):
+        # The bridge was lost while settling: there is nothing to continue
+        # on. An earlier progression failure keeps its own stop and error.
+        result.update(ok=False, stop="transport_error", ending=None)
     exited = process_exit(process)
     if exited is not None:
         result["process"] = exited

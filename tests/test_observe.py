@@ -1528,7 +1528,7 @@ def test_continue_names_a_modal_screen_holding_a_line(monkeypatch, say_dismiss, 
     monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(observed))
     # The bridge refuses to click past a line a modal screen holds.
     monkeypatch.setattr(live, "_with_client", lambda *_a, **_k: {"ok": False, "error": "modal"})
-    monkeypatch.setattr(live, "advance_until", lambda *_a, **_k: {
+    monkeypatch.setattr(live, "_advance", lambda *_a, **_k: {
         "ok": True, "stop": "choose", "steps": 0, "observation": dict(observed),
         "observation_status": "ready"})
 

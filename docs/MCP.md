@@ -787,8 +787,8 @@ bounded event buffer or a failed retrieval. `stop` is:
   (the top-level `ok` describes the action, and is true when continuing), and
   the game keeps running;
 - `timeout` or `max_steps` when the budget ran out, `exited` or `crash` when the
-  game process this server launched ended, and `cancelled` when the operation
-  was stopped.
+  game process this server launched ended, `transport_error` when the bridge
+  connection was lost, and `cancelled` when the operation was stopped.
 
 If the final frame cannot settle, `observation` is null and
 `last_observation` is the last one read, marked historical; it is never proof

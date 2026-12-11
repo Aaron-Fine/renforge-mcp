@@ -227,7 +227,10 @@ observation stands while its control is the same widget with the same action.
 Input success and observation/progression failure stay separate. Say callbacks
 assign occurrence ids, so repeated words remain distinct and frame/event copies
 merge in the `crossed` transcript; event polling reports bounded-buffer gaps.
-Action follow-up observations do not advance the transcript cursor.
+Every observation `renforge_act` returns to the agent, a refusal's current
+state included, advances the transcript cursor (never backwards for one
+bridge process); observations read only inside progression or settling do
+not.
 
 `progression.py` orchestrates an owned `progression` bridge lease that enables
 native slow skip rather than issuing one request per dismiss; fast skip is

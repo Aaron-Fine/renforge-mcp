@@ -35,13 +35,13 @@ def _continue_from_a_line(monkeypatch, *, timeout: float, observe_cost: float) -
 
     budgets: list[float] = []
 
-    def fake_advance_until(*_args, timeout, **_kwargs):
+    def fake_advance(*_args, timeout, **_kwargs):
         budgets.append(timeout)
         return {"ok": True, "stop": "choose", "steps": 1, "observation": dict(line), "observation_status": "ready"}
 
     monkeypatch.setattr(live, "_observe", fake_observe)
     monkeypatch.setattr(live, "_with_client", lambda *_a, **_k: {"ok": True})
-    monkeypatch.setattr(live, "advance_until", fake_advance_until)
+    monkeypatch.setattr(live, "_advance", fake_advance)
     return live.play("/tmp/renforge-play-budget", "o1", timeout=timeout), budgets
 
 
@@ -83,13 +83,13 @@ def test_continue_holds_observation_and_dismissal_to_its_deadline(monkeypatch) -
 
     budgets: list[float] = []
 
-    def fake_advance_until(*_args, timeout, **_kwargs):
+    def fake_advance(*_args, timeout, **_kwargs):
         budgets.append(timeout)
         return {"ok": True, "stop": "choose", "steps": 1, "observation": dict(line), "observation_status": "ready"}
 
     monkeypatch.setattr(live, "_observe", fake_observe)
     monkeypatch.setattr(live, "_with_client", lambda _path, fn: fn(_Client()))
-    monkeypatch.setattr(live, "advance_until", fake_advance_until)
+    monkeypatch.setattr(live, "_advance", fake_advance)
 
     result = live.play("/tmp/renforge-play-deadline", "o1", timeout=1.0)
 
@@ -310,7 +310,7 @@ def test_a_progression_fault_leaves_the_actions_ok_on_both_paths(monkeypatch) ->
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     monkeypatch.setattr(live, "_owned_session", lambda _path: None)
     monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
-    monkeypatch.setattr(live, "advance_until", lambda *_a, **_k: dict(_FAULTED))
+    monkeypatch.setattr(live, "_advance", lambda *_a, **_k: dict(_FAULTED))
     monkeypatch.setattr(live, "_advance_with_client", lambda *_a, **_k: dict(_FAULTED))
 
     continued = live.play("/tmp/renforge-play-fault", "o1", timeout=5.0, screenshot=False)
@@ -340,3 +340,155 @@ def test_a_poll_that_lost_events_marks_the_transcript_truncated(monkeypatch) -> 
 
     assert game.current == "C"
     assert result["progress"]["crossed_truncated"] is True
+
+
+def test_continue_settles_with_a_remainder_below_the_public_minimum(monkeypatch) -> None:
+    """0.1 s is the call's minimum; what is left of it after the first observe still settles the frame."""
+    clock = _Clock()
+    _fake_time(monkeypatch, clock)
+    line = {"observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+
+    def fake_observe(*_args, **_kwargs):
+        clock.now += 0.1
+        return dict(line)
+
+    budgets: list[float] = []
+
+    def fake_advance(*_args, timeout, **_kwargs):
+        budgets.append(timeout)
+        return {"ok": True, "stop": "timeout", "steps": 0, "observation": dict(line), "observation_status": "ready"}
+
+    monkeypatch.setattr(live, "_observe", fake_observe)
+    monkeypatch.setattr(live, "_advance", fake_advance)
+
+    result = live.play("/tmp/renforge-play-remainder", "o1", timeout=0.15)
+
+    assert len(budgets) == 1 and abs(budgets[0] - 0.05) < 1e-6
+    assert result["observation"] == line and result["observation_status"] == "ready"
+
+
+def test_an_action_settles_with_a_remainder_below_the_public_minimum(monkeypatch) -> None:
+    clock = _Clock()
+    _fake_time(monkeypatch, clock)
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="tok")
+
+        def send_act(self, payload, deadline=None):
+            clock.now += 0.07
+            return {"ok": True, "id": payload["id"]}
+
+    budgets: list[float] = []
+
+    def fake_advance_with_client(*_args, timeout, **_kwargs):
+        budgets.append(timeout)
+        return {"ok": True, "stop": "timeout", "steps": 0, "observation": {"observation_id": "o2"},
+                "observation_status": "ready"}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "_advance_with_client", fake_advance_with_client)
+
+    result = live.play("/tmp/renforge-act-remainder", "o1", "say/go", timeout=0.1, screenshot=False)
+
+    assert len(budgets) == 1 and abs(budgets[0] - 0.03) < 1e-6
+    assert result["observation"] == {"observation_id": "o2"} and result["progress"]["stop"] == "timeout"
+    # With nothing left at all, the action still reports a progress record.
+    monkeypatch.setattr(_Client, "send_act", lambda self, payload, deadline=None: (
+        setattr(clock, "now", clock.now + 0.2) or {"ok": True, "id": payload["id"]}))
+    spent = live.play("/tmp/renforge-act-remainder", "o1", "say/go", timeout=0.1, screenshot=False)
+    assert len(budgets) == 1
+    assert spent["observation"] is None and spent["progress"]["stop"] == "timeout"
+
+
+def test_the_missing_control_recovery_stays_within_the_callers_deadline(monkeypatch) -> None:
+    clock = _Clock()
+    _fake_time(monkeypatch, clock)
+    observed: list[float | None] = []
+    cost = {"act": 0.0}
+
+    def fake_act(*_args, **_kwargs):
+        clock.now += cost["act"]
+        return {"ok": False, "error": "missing", "action_outcome": "refused"}
+
+    def fake_observe(_path, *, screenshot=True, deadline=None, mark=True):
+        observed.append(deadline)
+        return {"ok": True, "observation_id": "o2"}
+
+    monkeypatch.setattr(live, "act", fake_act)
+    monkeypatch.setattr(live, "_observe", fake_observe)
+
+    start = clock.now
+    shown = live.play("/tmp/renforge-missing", "o1", "hall/nowhere", timeout=0.2)
+    assert observed == [start + 0.2] and shown["observation"] == {"observation_id": "o2"}
+
+    cost["act"] = 0.3
+    spent = live.play("/tmp/renforge-missing", "o1", "hall/nowhere", timeout=0.2)
+    assert len(observed) == 1
+    assert spent["error"] == "missing" and not spent.get("observation")
+
+
+def test_a_bridge_lost_while_settling_fails_the_progression(monkeypatch) -> None:
+    """Progression reached a decision, then the final observation lost the bridge: nothing to continue on."""
+    from renforge.bridge.client import BridgeError
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="lost")
+
+        def observe(self, screenshot=False, deadline=None):
+            raise BridgeError("connection reset")
+
+        def poll_events(self, since=0, deadline=None):
+            raise BridgeError("connection reset")
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "run_native_skip", lambda *_a, **_k: {
+        "ok": True, "stop": "choose", "steps": 2, "observation": {"interaction": 4}})
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
+
+    result = live.play("/tmp/renforge-settle-lost", "o1", timeout=2.0, screenshot=False)
+
+    assert result["observation_status"] == "transport_error"
+    assert result["progress"]["ok"] is False and result["progress"]["stop"] == "transport_error"
+    assert result["ok"] is False, result
+    # An earlier progression failure keeps its own stop and error.
+    monkeypatch.setattr(live, "run_native_skip", lambda *_a, **_k: {
+        "ok": False, "stop": "unsupported", "steps": 0, "observation": None, "error": "progression_busy"})
+    earlier = live.play("/tmp/renforge-settle-lost", "o1", timeout=2.0, screenshot=False)
+    assert earlier["progress"]["stop"] == "unsupported" and earlier["progress"]["error"] == "progression_busy"
+
+
+def test_the_transcript_cursor_never_moves_back_for_one_bridge(monkeypatch) -> None:
+    """An older observation that finishes last must not make the next progression repeat newer lines."""
+    project = "/tmp/renforge-cursor-order"
+    first = SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", port=9, token="one"))
+    live._mark_crossed(project, first, 20)
+    live._mark_crossed(project, first, 10)
+    assert live._crossed_since(project, first) == 20
+    # A new bridge process starts again.
+    second = SimpleNamespace(config=SimpleNamespace(host="127.0.0.1", port=9, token="two"))
+    live._mark_crossed(project, second, 5)
+    assert live._crossed_since(project, second) == 5
+
+
+def test_a_refusals_observation_counts_as_reported(monkeypatch) -> None:
+    """A stale refusal shows the agent the current line; a continue must not list it again."""
+    project = "/tmp/renforge-refusal-cursor"
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="refusal")
+
+        def send_act(self, payload, deadline=None):
+            return {"ok": False, "error": "stale", "interaction": 5,
+                    "observation": {"interaction": 5, "stable": True, "event_seq": 12}}
+
+    client = _Client()
+    monkeypatch.setattr(live, "_client", lambda _path: client)
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+
+    result = live.play(project, "o1", "hall/door", timeout=1.0, screenshot=False)
+
+    assert result["action_outcome"] == "refused" and result["error"] == "stale"
+    assert live._crossed_since(project, client) == 12
