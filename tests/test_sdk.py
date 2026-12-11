@@ -513,3 +513,103 @@ def test_demo_game_pins_its_engine_without_script_version() -> None:
     # script_version.txt would switch Ren'Py's developer mode off.
     assert not (demo / "game" / "script_version.txt").exists()
     assert sdk.bundled_engine_version(demo) == "8.5.3"
+
+
+def test_a_7_4_build_with_an_8_0_line_and_no_python3_runtime_is_7_4(tmp_path: Path) -> None:
+    """7.4 builds carry an (8, 0, 0) line beside their own; lib/ holds no py2-* or py3-* folder."""
+    from renforge.launch_env import LaunchError
+
+    root = tmp_path / "game"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 21102801\n")
+    (root / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 4, 10, vc_version)\nelse:\n    version_tuple = (8, 0, 0, vc_version)\n",
+        encoding="utf-8",
+    )
+    (root / "game").mkdir()
+    for runtime in ("linux-x86_64", "python2.7"):
+        (root / "lib" / runtime).mkdir(parents=True)
+
+    assert sdk._sdk_internal_version(root).startswith("7.4.10")
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("stable", project_root=root)
+    assert excinfo.value.code == "UNSUPPORTED_RENPY_VERSION"
+    assert excinfo.value.details["detected_version"].startswith("7.4.10")
+
+    (root / "lib" / "python3.9").mkdir()
+    assert sdk._sdk_internal_version(root).startswith("8.0.0")
+
+
+
+def _pre_8_project(root: Path) -> Path:
+    """A shipped Ren'Py 7 game: its engine records 7.4.11."""
+    (root / "game").mkdir(parents=True)
+    (root / "game" / "script.rpy").write_text('label start:\n    "Hello."\n    return\n', encoding="utf-8")
+    (root / "renpy").mkdir()
+    (root / "renpy" / "vc_version.py").write_text("version = '7.4.11.2266'\n", encoding="utf-8")
+    return root
+
+
+@pytest.mark.parametrize("command", ["lint", "translation_stats", "generate_translations", "export_dialogue",
+                                     "web_build", "distribute"])
+def test_one_shot_commands_refuse_a_pre_8_game_before_resolving_an_sdk(
+    monkeypatch, tmp_path: Path, command: str
+) -> None:
+    """As for a launch: nothing is downloaded and Ren'Py never runs on a game older than 8.0."""
+    from renforge import lint
+    from renforge.tools import project_ops
+
+    project = _pre_8_project(tmp_path / "game7")
+    for module in (lint, project_ops):
+        monkeypatch.setattr(module, "get_or_install_sdk",
+                            lambda *_a, **_k: pytest.fail("must not resolve an SDK below 8.0"))
+    calls = {
+        "lint": lambda: lint.run_lint(project),
+        "translation_stats": lambda: project_ops.translation_stats(str(project), "french"),
+        "generate_translations": lambda: project_ops.generate_translations(str(project), "french"),
+        "export_dialogue": lambda: project_ops.export_dialogue(str(project)),
+        "web_build": lambda: project_ops.web_build(str(project)),
+        "distribute": lambda: project_ops.distribute(str(project)),
+    }
+
+    result = calls[command]()
+
+    assert result["ok"] is False
+    assert result["code"] == "UNSUPPORTED_RENPY_VERSION"
+    assert result["details"]["detected_version"].startswith("7.4.11")
+
+
+def test_the_story_map_of_a_pre_8_game_skips_the_native_dump(monkeypatch, tmp_path: Path) -> None:
+    """The map is built from the scan alone; no SDK is resolved or run for a game older than 8.0."""
+    from renforge.ui import graph
+
+    project = _pre_8_project(tmp_path / "game7")
+    monkeypatch.setattr(graph, "get_or_install_sdk", lambda *_a, **_k: pytest.fail("must not resolve an SDK"))
+    monkeypatch.setattr(graph, "run_native_dump", lambda *_a, **_k: pytest.fail("must not run Ren'Py"))
+
+    story_map = graph.build_story_map(str(project))
+
+    assert story_map["ok"] is True
+    assert [node["label"] for node in story_map["nodes"]] == ["start"]
+
+
+def test_a_corrected_pin_rebuilds_a_story_map_cached_without_the_dump(monkeypatch, tmp_path: Path) -> None:
+    """A refused engine caches the scan-only map; fixing renforge.json must retry the dump, not reuse it."""
+    from renforge.ui import graph
+
+    project = _pre_8_project(tmp_path / "pinned")
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+    resolved: list[Path] = []
+
+    def resolve(*_args, **kwargs):
+        resolved.append(kwargs["project_root"])
+        raise RuntimeError("no SDK in this test")
+
+    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert resolved == []  # refused, then served from the cache
+
+    (project / "renforge.json").write_text('{"renpy_version": "8.5.3"}', encoding="utf-8")
+    assert graph.build_story_map(str(project))["ok"] is True
+    assert len(resolved) == 1

@@ -526,6 +526,14 @@ versioning.
 
 ### Fixed
 
+- A Ren'Py 7.4 build, which carries an `(8, 0, 0)` version line beside its
+  own and ships no Python 3 runtime, is read as 7.4 and refused as pre-8.
+  Lint, translation statistics and generation, dialogue export, web build,
+  distribution and the dashboard's story-map dump refuse a pre-8 game
+  (`UNSUPPORTED_RENPY_VERSION`) before resolving or running an SDK, and the
+  story map is rebuilt when the engine-version files (`renforge.json`,
+  `renpy/vc_version.py`, `renpy/__init__.py`, `game/script_version.txt`)
+  change.
 - A game that exits before the bridge comes up is `DISPLAY_START_FAILED` or
   `AUDIO_INITIALIZATION_FAILED` only when its output states that failure
   (SDL, Xlib or Ren'Py's own messages); a crash whose traceback runs through

@@ -8,7 +8,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk
+from ..sdk import get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..state import project_state_dir
 from ..util.files import resolves_inside, walk_nofollow
@@ -94,7 +94,29 @@ def resolve_game_file_path(
     }
 
 
-def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int, int]]:
+# What decides which engine the dump runs on (or whether it is refused), so a
+# corrected pin or an updated engine rebuilds a map cached without the dump.
+_ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
+    ("renforge.json",),
+    ("renpy", "vc_version.py"),
+    ("renpy", "__init__.py"),
+    ("game", "script_version.txt"),
+)
+
+
+def _file_signature(path: Path) -> tuple[int, int]:
+    """``(mtime_ns, size)`` of *path*, or ``(0, 0)`` when it cannot be read."""
+    try:
+        stats = path.stat()
+    except OSError:
+        return (0, 0)
+    return (stats.st_mtime_ns, stats.st_size)
+
+
+def _story_map_signature(
+    project_root: Path,
+) -> tuple[tuple[Any, ...], tuple[int, int], tuple[tuple[int, int], ...]]:
+    """What the cached story map depends on: the scripts, autopilot coverage and the engine-version files."""
     game_root = project_root / "game"
     entries: list[tuple[str, int, int]] = []
     # A game/ link that leads out of the project would list another tree.
@@ -111,14 +133,9 @@ def _story_map_signature(project_root: Path) -> tuple[tuple[Any, ...], tuple[int
                 continue
             entries.append((relative, stats.st_mtime_ns, stats.st_size))
 
-    autopilot = project_state_dir(project_root) / "autopilot.json"
-    try:
-        autopilot_stats = autopilot.stat()
-        autopilot_signature = (autopilot_stats.st_mtime_ns, autopilot_stats.st_size)
-    except OSError:
-        autopilot_signature = (0, 0)
-
-    return (tuple(entries), autopilot_signature)
+    autopilot_signature = _file_signature(project_state_dir(project_root) / "autopilot.json")
+    engine_signature = tuple(_file_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS)
+    return (tuple(entries), autopilot_signature, engine_signature)
 
 
 def build_story_map(project_root: str) -> dict:
@@ -143,6 +160,9 @@ def build_story_map(project_root: str) -> dict:
     native_locations: dict[str, dict] = {}
     try:
         project = RenpyProject(root)
+        # A game older than Ren'Py 8.0 is refused (and the map built from the
+        # scan alone) before any SDK download.
+        require_supported_runtime(project_root=project.abs_root)
         sdk = get_or_install_sdk(project_root=project.abs_root)
         raw_dump = run_native_dump(sdk, project)
         for definition in normalize_definitions(raw_dump):

@@ -6,7 +6,8 @@ from typing import Any, Dict, List
 
 from .project import RenpyProject
 from .save_isolation import renpy_tool_environment
-from .sdk import get_or_install_sdk
+from .launch_env import LaunchError
+from .sdk import get_or_install_sdk, require_supported_runtime
 from .util.subprocess import run_command
 
 
@@ -172,6 +173,13 @@ def run_lint(project_root: str | Path, *, version: str = "stable", timeout: int 
         project = RenpyProject(Path(project_root).expanduser().resolve())
     except Exception as exc:
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    # As for a launch: a game or SDK older than 8.0 is refused before any
+    # download, and Ren'Py never runs on it.
+    try:
+        require_supported_runtime(version, project_root=project.abs_root)
+    except LaunchError as exc:
+        return exc.to_dict()
 
     try:
         sdk = get_or_install_sdk(version, project_root=project.abs_root)
