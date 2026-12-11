@@ -526,6 +526,12 @@ versioning.
 
 ### Fixed
 
+- A game that exits before the bridge comes up is `DISPLAY_START_FAILED` or
+  `AUDIO_INITIALIZATION_FAILED` only when its output states that failure
+  (SDL, Xlib or Ren'Py's own messages); a crash whose traceback runs through
+  `renpy/display/`, a "Selected audio device" line, or Ren'Py's "Unknown
+  renderer" no longer turns the game's own error into one. A report ending in
+  a bare `Exception: ...` line followed by more text names that line.
 - On Ren'Py 8.0-8.2 a recorded say line is read from the statement's own
   text, as written: `extend` (and a store name bound to `extend`, such as
   `define more = extend`) gives the previous line, the interjection and its

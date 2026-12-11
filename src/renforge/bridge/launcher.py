@@ -974,6 +974,49 @@ def _scripts_compiled_since(project_root: Path, since_ns: int, session_id: str) 
     return False
 
 
+# What SDL, Xlib and Ren'Py print when a game exits because no window or no
+# audio device could be opened. Matched as phrases: a traceback through
+# renpy/display/ or renpy/audio/ names those words in its frames whatever the
+# game's own error was. ("Unknown renderer" is not one: Ren'Py logs it and
+# goes on to the next renderer.)
+_DISPLAY_EXIT_MARKERS: Final = (
+    "no available video device",
+    "couldn't open display",
+    "could not open display",
+    "could not initialize display",
+    "open display",  # Xlib and SDL: cannot / can't / unable to open display
+    "could not set video mode",  # Ren'Py, once every renderer has failed
+    "x11 not available",
+    "wayland not available",
+    "connect to the wayland display",
+    "connect to wayland display",
+)
+# Failure phrases only: a game also prints "Selected audio device: ..." when
+# audio works, then may exit for an unrelated reason.
+_AUDIO_EXIT_PATTERNS: Final = (
+    re.compile(r"(?:no available|couldn't open|could not open|unable to open) audio device"),
+    re.compile(r"audio device failed to open"),
+    re.compile(r"audio target \S+ not available"),
+    re.compile(r"(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio"),
+)
+
+
+def _exit_failure_code(output: str) -> tuple[str, str]:
+    """The code and suggested fix for a game that exited before the bridge came up, from its stdout and stderr.
+
+    Only a display or audio failure the output states keeps its own code; any
+    other exit, including a crash whose traceback runs through Ren'Py's display
+    or audio modules, is ``RENPY_PROCESS_EXITED``.
+    """
+    text = output.lower()
+    if any(marker in text for marker in _DISPLAY_EXIT_MARKERS):
+        return "DISPLAY_START_FAILED", "Install xvfb or provide a working DISPLAY."
+    if any(pattern.search(text) for pattern in _AUDIO_EXIT_PATTERNS):
+        return "AUDIO_INITIALIZATION_FAILED", "Relaunch with audio='dummy'."
+    return "RENPY_PROCESS_EXITED", ("Read details.log_tail (a game can quit on its own checks and say why only "
+                                    "there), then traceback.txt / errors.txt in the project root.")
+
+
 def _game_error_line(summary: str) -> str:
     """The line that says what went wrong in a Ren'Py error report.
 
@@ -986,7 +1029,10 @@ def _game_error_line(summary: str) -> str:
         # errors.txt: the first error follows the two-line apology.
         rest = [line for line in lines[1:] if "errors listed below" not in line]
         return rest[0] if rest else lines[0]
-    exceptions = [line for line in lines if re.match(r"^[A-Za-z_][\w.]*(Error|Exception|Exit)\b", line)]
+    # A named exception (ValueError, renpy.game.FullRestartException) or a bare
+    # Exception/Error, whose message may continue on the lines after it.
+    exceptions = [line for line in lines
+                  if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
         return exceptions[-1]
     return lines[-1] if lines else ""
@@ -1418,16 +1464,7 @@ def _launch_after_project_lock(
                     _raise_bridge_startup_error(startup_code[0])
                 out = stdout_reader.tail().decode("utf-8", "replace")
                 err = stderr_reader.tail().decode("utf-8", "replace")
-                combined = (out + "\n" + err).lower()
-                code = "RENPY_PROCESS_EXITED"
-                suggested = ("Read details.log_tail (a game can quit on its own checks and say why only "
-                             "there), then traceback.txt / errors.txt in the project root.")
-                if "audio" in combined and ("fail" in combined or "error" in combined):
-                    code = "AUDIO_INITIALIZATION_FAILED"
-                    suggested = "Relaunch with audio='dummy'."
-                if "display" in combined or "x11" in combined or "wayland" in combined:
-                    code = "DISPLAY_START_FAILED"
-                    suggested = "Install xvfb or provide a working DISPLAY."
+                code, suggested = _exit_failure_code(out + "\n" + err)
                 raise LaunchError(
                     code,
                     f"Game exited (rc={process.returncode}) before the bridge came up.",

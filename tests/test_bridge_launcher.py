@@ -1320,6 +1320,44 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         'Exception: A translation for "Language" already exists.\n'
     )
     assert _game_error_line(traceback) == 'Exception: A translation for "Language" already exists.'
+    multiline = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 3, in script\n'
+        "Exception: startup failed\nadditional context\n"
+    )
+    assert _game_error_line(multiline) == "Exception: startup failed"
+    assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
+    assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
+
+
+# A game crash printed to stdout: its frames run through Ren'Py's display and
+# audio modules (and an install path naming x11 and wayland), but the error is
+# the game's own.
+_CRASH_THROUGH_ENGINE_MODULES = (
+    "Selected audio device: default\n"  # audio works; the exit is the NameError
+    "Full traceback:\n"
+    '  File "/opt/x11-wayland/renpy/display/core.py", line 2140, in run\n'
+    "    self.display.update()\n"
+    '  File "renpy/audio/audio.py", line 1126, in periodic\n'
+    "    audio_error = fail_on_audio()\n"
+    "NameError: name 'frame_rate' is not defined\n"
+)
+
+
+@pytest.mark.parametrize(("output", "code"), [
+    ("pygame_sdl2.error.error: No available video device\n", "DISPLAY_START_FAILED"),
+    ("Error: x11 not available\n", "DISPLAY_START_FAILED"),
+    ("Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED"),
+    ("pygame_sdl2.error: No available audio device\n", "AUDIO_INITIALIZATION_FAILED"),
+    ("Audio target 'pulseaudio' not available\n", "AUDIO_INITIALIZATION_FAILED"),
+    ("Unknown renderer: gles2\nException: startup failed\n", "RENPY_PROCESS_EXITED"),
+    (_CRASH_THROUGH_ENGINE_MODULES, "RENPY_PROCESS_EXITED"),
+])
+def test_an_exit_keeps_a_display_or_audio_code_only_on_its_own_failure_message(output: str, code: str) -> None:
+    """File paths, "Selected audio device" and "Unknown renderer" are not a display or audio failure."""
+    from renforge.bridge.launcher import _exit_failure_code
+
+    assert _exit_failure_code(output)[0] == code
 
 
 def test_an_old_game_error_report_does_not_fail_a_launch(monkeypatch, tmp_path: Path) -> None:
