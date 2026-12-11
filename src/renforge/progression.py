@@ -132,7 +132,8 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     ``nudge(interaction)`` is called once when one dismissible pause has
     lasted ``STUCK_PAUSE_SECONDS``, timed from its first frame. It must post a guarded dismiss that accepts a
     pending pause (``dismiss_if(..., allow_pause=True)``); the plain guard
-    refuses every unstable frame.
+    refuses every unstable frame. A ``stale`` or ``unstable`` refusal posted
+    nothing, so the nudge is tried again on a later read.
     """
     operation_id = uuid.uuid4().hex
     attempted = False
@@ -176,8 +177,12 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
                         # A {w=1.0}{nw} line stayed a "pause"
                         # for the whole budget, yet one click moved it on.
                         if nudge is not None and not nudged and now - pause_since > STUCK_PAUSE_SECONDS:
-                            nudged = True
-                            nudge(snapshot["interaction"])
+                            sent = nudge(snapshot["interaction"])
+                            # A definite stale or unstable refusal posted
+                            # nothing: a later read may try again. Any other
+                            # outcome, a lost reply included, may have clicked.
+                            nudged = not (isinstance(sent, Mapping) and sent.get("ok") is False
+                                          and sent.get("error") in ("stale", "unstable"))
                     else:
                         pause_interaction, pause_since = None, None
                     time.sleep(POLL_SECONDS)
@@ -215,8 +220,13 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
             try:
                 stopped = client.progression("stop", operation_id, reason=result["stop"], deadline=total_deadline)
                 if stopped.get("ok"):
-                    result["steps"] = stopped.get("progression", {}).get("steps", result["steps"])
+                    record = stopped.get("progression") or {}
+                    result["steps"] = record.get("steps", result["steps"])
                     result["cleanup"] = "complete"
+                    if record.get("error") and result.get("ok"):
+                        # A bridge fault ended the operation after the last
+                        # poll: report it, not the host's own stop reason.
+                        result.update(ok=False, stop=record.get("stop") or "error", error=record["error"])
                 elif stopped.get("error") == "stale_operation":
                     result["cleanup"] = "not_owned"
                 else:

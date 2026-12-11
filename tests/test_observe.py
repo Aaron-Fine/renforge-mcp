@@ -1304,6 +1304,77 @@ def test_the_stuck_pause_timer_starts_when_the_pause_appears(monkeypatch):
     assert 3.0 + 1.5 <= when < 3.0 + 1.5 + 0.1, when
 
 
+def _progression_clock(monkeypatch):
+    """Give progression (only) a fake clock: each sleep moves it, so a slow runner changes nothing."""
+    from renforge import progression
+
+    clock = {"now": 1000.0}
+
+    def sleep(seconds):
+        clock["now"] += max(seconds, 0.001)
+
+    monkeypatch.setattr(progression, "time", SimpleNamespace(monotonic=lambda: clock["now"], sleep=sleep,
+                                                             time=lambda: 9000.0 + clock["now"]))
+    return clock
+
+
+@pytest.mark.parametrize("first,expected", [
+    ({"ok": False, "error": "stale", "interaction": 7}, 2),
+    ({"ok": False, "error": "unstable", "interaction": 7}, 2),
+    # A lost reply may have clicked: never a second dismiss.
+    ({"ok": False, "status": "transport_error", "error": "connection reset"}, 1),
+    ({"ok": True, "interaction": 7}, 1),
+])
+def test_a_stuck_pause_nudge_is_retried_only_after_a_definite_refusal(monkeypatch, first, expected):
+    from renforge import progression
+
+    clock = _progression_clock(monkeypatch)
+    monkeypatch.setattr(progression, "STUCK_PAUSE_SECONDS", 1.0)
+    stuck = _raw(interaction=7, stable=False, unstable_reason="pause", say_dismiss="dismiss",
+                 session_id="s1", observation_id="o1")
+    replies = iter([first, {"ok": True, "interaction": 7}])
+    nudges = []
+
+    def nudge(interaction):
+        nudges.append(interaction)
+        return next(replies)
+
+    class Client:
+        def progression(self, *args, **kwargs):
+            raise AssertionError("progression must not start from an unstable frame")
+
+    start = clock["now"]
+    progression.run_native_skip(Client(), lambda _shot: stuck, max_steps=5, deadline=start + 3.0,
+                                total_deadline=start + 4.0, nudge=nudge)
+    assert nudges == [7] * expected
+
+
+@pytest.mark.parametrize("record,expected", [
+    ({"id": "op", "active": False, "stop": "error", "steps": 3, "error": "RuntimeError: walk failed"},
+     {"ok": False, "stop": "error", "steps": 3, "error": "RuntimeError: walk failed"}),
+    # The host's own budget stop stays a timeout when the bridge reports no fault.
+    ({"id": "op", "active": False, "stop": "timeout", "steps": 3}, {"ok": True, "stop": "timeout", "steps": 3}),
+])
+def test_cleanup_reports_a_bridge_fault_the_last_poll_missed(monkeypatch, record, expected):
+    """The last status poll saw the operation running; the bridge faulted before the stop arrived."""
+    from renforge import progression
+
+    clock = _progression_clock(monkeypatch)
+    stable = _raw(interaction=7, session_id="s1", observation_id="o1", say_dismiss="dismiss")
+
+    class Client:
+        def progression(self, action, operation_id, **_kwargs):
+            if action == "stop":
+                return {"ok": True, "progression": dict(record, id=operation_id)}
+            return {"ok": True, "progression": {"id": operation_id, "active": True, "stop": None, "steps": 1}}
+
+    start = clock["now"]
+    result = progression.run_native_skip(Client(), lambda _shot: stable, max_steps=5, deadline=start + 1.0,
+                                         total_deadline=start + 2.0)
+    assert {key: result.get(key) for key in expected} == expected
+    assert result["cleanup"] == "complete"
+
+
 @pytest.mark.parametrize('exit_code,expected', [(None, 'transport_error'), (0, 'exited'), (1, 'crash')])
 def test_process_failure_preserves_last_observation_without_confirming_an_end(monkeypatch, exit_code, expected):
     from renforge.tools import live
