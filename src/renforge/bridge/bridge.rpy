@@ -6866,15 +6866,28 @@ init python:
         return names
 
 
-    def _renforge_explain_screen_named(name):
-        """``(name, variant, screen)`` for the screen called ``name``, the
-        variant-less definition first; None when there is none."""
+    def _renforge_explain_screen_named(name, live=False):
+        """``(name, variant, screen)`` for the screen called ``name``; None when there is none.
+
+        The variant-less definition comes first. With ``live`` (a control
+        shown now), the variant Ren'Py shows comes first instead: the first
+        of ``config.variants`` that defines the screen, as
+        ``renpy.display.screen.get_screen_variant`` picks it."""
+        named = [(screen_name, variant, screen) for screen_name, variant, screen in _renforge_explain_screens()
+                 if screen_name == name]
+        if live:
+            try:
+                variants = builtins.list(getattr(renpy.config, "variants", None) or ())
+            except Exception:
+                variants = []
+            for wanted in variants:
+                for match in named:
+                    if match[1] == wanted:
+                        return match
         match = None
-        for screen_name, variant, screen in _renforge_explain_screens():
-            if screen_name != name:
-                continue
-            if match is None or (variant is None and match[1] is not None):
-                match = (screen_name, variant, screen)
+        for candidate in named:
+            if match is None or (candidate[1] is None and match[1] is not None):
+                match = candidate
         return match
 
 
@@ -6990,7 +7003,8 @@ init python:
             ctx["more"] = True
             return [], builtins.set()
         ctx["searches"] += 1
-        match = _renforge_explain_screen_named(name)
+        # A live control: the screens it is in are the variants shown.
+        match = _renforge_explain_screen_named(name, live=True)
         ast = getattr(match[2], "ast", None) if match is not None else None
         found = []
         cuts = builtins.set()
