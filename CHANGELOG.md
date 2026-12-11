@@ -71,7 +71,11 @@ versioning.
   click is not held back on an unsettled screen, except by
   `renforge_select_choice` when the caller passes `interaction`, `session_id`
   or `observation_id`. A control with neither an action to run nor a point to
-  click is refused with `UI element has no pointer target`, and `renforge_hover_element` refuses one with no bounds either.
+  click is refused with `UI element has no pointer target`, and
+  `renforge_hover_element` refuses one with no bounds either.
+  `renforge_click_element` names the control's `action` when it runs one, and
+  a quick save, quick load or rollback run this way emits its business event
+  as a pointer click does, so `wait_for_effect` resolves.
 - `renforge_click_element` clicks a control's proven `click_point` when it
   has one.
 - `renforge_select_choice` reports refusals as `ok: false` with an `error`

@@ -530,16 +530,19 @@ unsettled screen they refuse with `unstable` and the current `observation`.
 A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
 `observation_id`. A matched menu button runs its whole action list, as a click
-on it would.
+on it would. `renforge_click_element` names the control's `action` in its
+reply, and a quick save, quick load or rollback run this way emits its
+business event, as a pointer click does.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe
 to see the new interaction.
 Other controls are clicked through the pointer (`via="pointer"` for
 `select_choice`), at their proven `click_point` when they have one. A control
-with neither an action to run nor a point to click is refused with `UI element has no pointer target` (`no pointer target` from
-`select_choice`), and `renforge_hover_element` refuses a control with neither a
-focus rectangle nor bounds the same way.
+with neither an action to run nor a point to click is refused with
+`UI element has no pointer target` (`no pointer target` from `select_choice`),
+and `renforge_hover_element` refuses a control with neither a focus rectangle
+nor bounds the same way.
 
 Geometry comes from the completed frame, with transforms and clipping applied.
 `bounds=null` and `bounds_reason` explain unavailable geometry; `occurrences`
