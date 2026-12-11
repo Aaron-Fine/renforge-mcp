@@ -389,9 +389,9 @@ def _count_screen_lookups(running_bridge, monkeypatch):
     named = running_bridge.globs["_renforge_explain_screen_named"]
     calls = []
 
-    def spy(name):
+    def spy(name, *args, **kwargs):
         calls.append(name)
-        return named(name)
+        return named(name, *args, **kwargs)
 
     monkeypatch.setitem(running_bridge.globs, "_renforge_explain_screen_named", spy)
     return calls
@@ -849,3 +849,26 @@ def test_explain_search_finds_a_screen_loop_header(running_bridge):
     assert [m["line"] for m in running_bridge.client.explain(search="item")["matches"]] == [2]
     assert [m["line"] for m in running_bridge.client.explain(search="rf_slot")["matches"]] == [4]
     assert running_bridge.client.explain(search="rf_stock")["matches"][0]["text"] == "key, item in rf_stock.items()"
+
+
+def test_explain_control_traces_the_host_variant_the_game_shows(running_bridge):
+    """Ren'Py shows the first variant in config.variants: the trace follows that one, not the default."""
+    f = "game/screens.rpy"
+    shared = _script_node("SLDisplayable", "game/common.rpy", 2, name="textbutton", positional=["'Shared'"],
+                          keyword=[], children=[], location=("game/common.rpy", 2))
+    common = _screen(("game/common.rpy", 1), ast=_node("SLScreen", children=[shared]))
+    default_hub = _screen((f, 1), ast=_node("SLScreen", children=[]))
+    touch_hub = _screen((f, 10), ast=_node("SLScreen", children=[_if("unlocked", _use("rf_common", 12), line=11)]))
+    widget = types.SimpleNamespace(_main=types.SimpleNamespace(_location=("game/common.rpy", 2)))
+    _control_fixture(running_bridge, widget=widget, screens={
+        ("rf_common", None): common, ("rf_hub", None): default_hub, ("rf_hub", "touch"): touch_hub})
+    running_bridge.renpy.config.variants = ["touch", None]
+    running_bridge.renpy.store.unlocked = True
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["if unlocked", "use rf_common"]
+    assert reply["values"] == {"unlocked": True}
+    # A static screen lookup still lists the variant-less definition.
+    assert running_bridge.client.explain(screen="rf_hub")["variant"] is None
+
