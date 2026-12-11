@@ -7800,8 +7800,9 @@ init python:
     def _renforge_callback_fault(bridge, where, exc):
         """Report a bridge fault in an engine callback as one ``bridge.error`` event.
 
-        The text is cut to 300 characters. The same fault repeated on later
-        interactions is not reported again until a different one occurs.
+        The text is cut to 300 characters. The same fault repeated on the
+        following interactions is reported once; after an interaction that
+        starts cleanly it is reported again.
         """
         try:
             text = "%s: %s" % (type(exc).__name__, exc)
@@ -7924,14 +7925,21 @@ init python:
             # Once per ui.interact, before the redraw loop. restart_interaction
             # stays inside that call and must not change the generation.
             bridge.observe_generation = int(getattr(bridge, "observe_generation", 0)) + 1
-            try:
-                _renforge_ensure_after_load_hook()
-                _renforge_stamp_screens()
-                _renforge_commit_ending()
-            except Exception as exc:
-                if _renforge_is_script_control_flow(exc):
-                    raise
-                _renforge_callback_fault(bridge, "start_interact", exc)
+            # Each step on its own: a screen-stamping fault must not keep a
+            # root return from being confirmed as an ending.
+            faulted = False
+            for step in (_renforge_ensure_after_load_hook, _renforge_stamp_screens, _renforge_commit_ending):
+                try:
+                    step()
+                except Exception as exc:
+                    if _renforge_is_script_control_flow(exc):
+                        raise
+                    faulted = True
+                    _renforge_callback_fault(bridge, "start_interact", exc)
+            if not faulted:
+                # A clean interaction ends a run of repeats; the fault is
+                # reported again if it comes back.
+                bridge.last_callback_fault = None
             # A handler whose action opened a nested interaction (ShowMenu
             # outside the game menu, call_in_new_context) would not return
             # until that interaction ends. Reply now; observe shows its state.

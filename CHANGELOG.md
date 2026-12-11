@@ -37,7 +37,9 @@ versioning.
   "script_return"`) once a root script return reaches the main menu, and a
   `bridge.error` event (`where`, `error` cut to 300 characters) when the
   bridge faults in its per-interaction callback; the fault no longer reaches
-  the game, and a fault repeated on the following interactions is reported once.
+  the game, and a fault repeated on the following interactions is reported once
+  (again if it returns after a clean interaction). A fault while stamping
+  screens no longer hides an ending.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session or of another

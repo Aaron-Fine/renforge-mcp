@@ -6334,6 +6334,8 @@ def test_a_bridge_fault_in_the_interaction_callback_never_reaches_the_game(runni
         raise RuntimeError("stamp failed " + "x" * 1000)
 
     monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", broken)
+    committed = []
+    monkeypatch.setitem(running_bridge.globs, "_renforge_commit_ending", lambda: committed.append(1))
     request = types.SimpleNamespace(event=threading.Event(), command="click_element", result=None, error=None)
     monkeypatch.setattr(bridge, "nested_reply_request", request)
     callback = running_bridge.renpy.config.start_interact_callbacks[0]
@@ -6350,6 +6352,15 @@ def test_a_bridge_fault_in_the_interaction_callback_never_reaches_the_game(runni
     assert len(faults) == 1, faults
     assert faults[0]["where"] == "start_interact"
     assert faults[0]["error"].startswith("RuntimeError: stamp failed") and len(faults[0]["error"]) <= 300
+    # Screen stamping failing does not keep an ending from being confirmed.
+    assert committed == [1, 1]
+    # After a clean interaction the same fault is a new run, reported again.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", lambda: None)
+    callback()
+    monkeypatch.setitem(running_bridge.globs, "_renforge_stamp_screens", broken)
+    callback()
+    again = [event for event in running_bridge.client.poll_events()["events"] if event["type"] == "bridge.error"]
+    assert len(again) == 2, again
 
 
 def test_script_control_flow_in_the_interaction_callback_passes_through(running_bridge, monkeypatch):
