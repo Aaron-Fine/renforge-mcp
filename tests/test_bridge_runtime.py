@@ -8147,6 +8147,9 @@ def test_bounded_native_skip_enforces_budget_without_host_poll(running_bridge, m
 
 def test_bounded_native_skip_lease_restores_state_when_its_deadline_passes(running_bridge, monkeypatch):
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    # This test ticks progression by hand; the main-thread pump could end the
+    # lease first and leave the restore half done when the tick returns.
+    running_bridge.stop_pump()
     bridge.progression["deadline"] = 0
     running_bridge.globs["_renforge_progress_tick"]()
     assert bridge.progression["stop"] == "timeout"
