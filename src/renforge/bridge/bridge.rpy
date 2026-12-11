@@ -7288,10 +7288,11 @@ init python:
             hold = None
         event_names = _renforge_post_key(keycode, hold, folded if folded in _RENFORGE_ACT_KEY_LETTERS else "")
         if bridge is not None:
+            # By the key's pygame attribute: aliases ("esc", "escape") are one key.
             if hold is True:
-                bridge.held_keys.add(folded)
+                bridge.held_keys.add(attr_name)
             else:
-                bridge.held_keys.discard(folded)
+                bridge.held_keys.discard(attr_name)
         return {
             "ok": True,
             "operation": "key",
@@ -7320,7 +7321,11 @@ init python:
         contract = _renforge_runtime.interaction
         raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         payload = _renforge_accept_unchanged_control(payload, raw, pairs)
-        payload, refusal = _renforge_expand_act_input(payload, pairs)
+        # Validate what the caller sent (an ``input`` with an unknown axis,
+        # say) before expansion drops it, then what expansion produced.
+        refusal = contract.validate_act_payload(payload)
+        if refusal is None:
+            payload, refusal = _renforge_expand_act_input(payload, pairs)
         if refusal is None:
             refusal = contract.validate_act_payload(payload)
         if refusal:
@@ -7328,8 +7333,9 @@ init python:
         interaction = raw["interaction"]
         bridge = _renforge_runtime.bridge
         key = payload.get("key")
+        # Held keys are tracked by physical key, so "esc" releases "escape".
         releasing = (payload.get("hold") is False and isinstance(key, builtins.str)
-                     and key.strip().casefold() in getattr(bridge, "held_keys", set()))
+                     and _RENFORGE_ACT_KEY_ATTRS.get(key.strip().casefold()) in getattr(bridge, "held_keys", set()))
         # A key we hold must be releasable after it changes the interaction.
         # Session ownership still applies; unrelated key-up requests are guarded.
         if releasing:

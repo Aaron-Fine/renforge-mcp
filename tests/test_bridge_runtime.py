@@ -7689,6 +7689,10 @@ def test_act_sets_adjustments_and_drops_a_named_drag(running_bridge):
     assert volume.value == 3
     assert running_bridge.client.act(interaction=6, control_id="puzzle/page", input_value={"x": 7})["ok"]
     assert horizontal.value == 7 and vertical.value == 4
+    # An axis a viewport does not have is refused before any axis moves.
+    unknown_axis = running_bridge.client.act(interaction=6, control_id="puzzle/page", input_value={"x": 9, "z": 9})
+    assert unknown_axis.get("ok") is False and unknown_axis.get("error") == "unsupported_input", unknown_axis
+    assert horizontal.value == 7 and vertical.value == 4
     dropped_again = running_bridge.client.act(interaction=6, control_id="puzzle/ribbon", input_value="puzzle/slot")
     assert dropped_again["ok"] and dropped_again["drop"] == "puzzle/slot"
     wrong = running_bridge.client.act(interaction=6, control_id="puzzle/volume", input_value="loud")
@@ -7783,6 +7787,24 @@ def test_owned_key_can_be_released_after_interaction_and_stability_change(runnin
     released = running_bridge.client.act(interaction=3, key="left", hold=False,
                                          session_id=running_bridge.session_id)
     assert released["ok"] and released["events"] == ["keyup"]
+    assert bridge.held_keys == set()
+
+
+def test_a_held_key_is_released_by_any_of_its_names(running_bridge):
+    """``esc`` and ``escape`` are one physical key: holding one, releasing the other is the owned release."""
+    import sys
+
+    pygame = sys.modules["pygame_sdl2"]
+    pygame.K_ESCAPE = 27
+    bridge = _arm_stable_interaction(running_bridge, generation=3)
+    held = running_bridge.client.act(interaction=3, key="esc", hold=True,
+                                     session_id=running_bridge.session_id)
+    assert held["ok"]
+    bridge.observe_generation = 4
+    running_bridge.renpy.game.context = lambda: types.SimpleNamespace(interacting=False)
+    released = running_bridge.client.act(interaction=3, key="escape", hold=False,
+                                         session_id=running_bridge.session_id)
+    assert released["ok"] and released["events"] == ["keyup"], released
     assert bridge.held_keys == set()
 
 
