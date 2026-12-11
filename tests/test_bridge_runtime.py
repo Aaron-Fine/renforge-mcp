@@ -8390,6 +8390,8 @@ def test_isolated_session_turns_transitions_off_once(running_bridge, monkeypatch
 
 def test_native_skip_checks_a_line_once_unless_its_screens_rebuild(running_bridge, monkeypatch):
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    # This test ticks progression by hand; the main-thread pump would tick it too.
+    running_bridge.stop_pump()
     calls = []
     real = running_bridge.globs["_renforge_observe_raw"]
     monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw",
