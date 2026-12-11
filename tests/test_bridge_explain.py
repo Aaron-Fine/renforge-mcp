@@ -535,3 +535,35 @@ def test_explain_snippet_shows_a_match_only_case_folding_finds(running_bridge):
 
     plain = snippet("a" * 100 + "Needle" + "b" * 100, "needle")
     assert plain == "a" * 60 + "Needle" + "b" * 60
+
+
+def _chain(nodes):
+    """Link *nodes* through ``next``, as Ren'Py links the statements of a file."""
+    for node, after in zip(nodes, nodes[1:] + [None]):
+        node.next = after
+    return nodes
+
+
+@pytest.mark.parametrize(("count", "truncated"), [(2000, False), (2001, True)])
+def test_a_fall_through_cut_by_the_statement_cap_says_so(running_bridge, count, truncated):
+    f = "game/long.rpy"
+    says = _chain([_script_node("Say", f, line + 2, who=None, what="line") for line in range(count)])
+    _set_script(running_bridge, {"rf_long": _script_node("Label", f, 1, name="rf_long", block=[], next=says[0])})
+
+    reply = running_bridge.client.explain(label="rf_long", limit=2000)
+
+    assert len(reply["statements"]) == 2000
+    assert reply["truncated"] is truncated
+
+
+def test_a_fall_through_cut_by_the_label_hop_cap_says_so(running_bridge):
+    f = "game/chain.rpy"
+    tail = _script_node("Label", f, 100, name="rf_tail", block=[_script_node("Say", f, 101, who=None, what="end")])
+    labels = _chain([_script_node("Label", f, hop + 1, name="rf_hop_%02d" % hop, block=[]) for hop in range(60)]
+                    + [tail])
+    _set_script(running_bridge, {"rf_hop_00": labels[0]})
+
+    reply = running_bridge.client.explain(label="rf_hop_00")
+
+    assert reply["statements"] == [] and len(reply["falls_into"]) == 50
+    assert reply["truncated"] is True
