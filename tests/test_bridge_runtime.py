@@ -6152,6 +6152,15 @@ def test_an_escaped_brace_in_a_line_survives_the_snapshot(running_bridge):
     assert raw["plain_text"] is True
     assert classify(raw)["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
 
+    # The rendered who/what widgets win over the scope; their text is stripped once too.
+    say = ScreenDisplayable({"who": "x", "what": "y"})
+    say.widgets = {"who": types.SimpleNamespace(text=["{b}GUIDE{/b}"]),
+                   "what": types.SimpleNamespace(text=["Press {{b}} now"])}
+    _showing(renpy, say)
+    raw = running_bridge.client.observe(screenshot=False)
+    assert raw["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+    assert classify(raw)["dialogue"] == {"who": "GUIDE", "what": "Press {b} now"}
+
 
 def test_action_runs_with_the_focus_screen_pushed(running_bridge):
     """Hide() reads the current screen. Running the action must push it first."""

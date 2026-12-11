@@ -4826,6 +4826,9 @@ init python:
         scoped_who_set = False
         scoped_what = None
         scoped_rank = None
+        # Text read from a rendered widget has its tags stripped already; a
+        # second pass would remove a literal "{b}" an escaped "{{b}}" became.
+        who_plain = what_plain = False
         for node in screen_nodes or []:
             if getattr(node, "hiding", False):
                 continue
@@ -4842,6 +4845,7 @@ init python:
             scoped_who_set = "who" in scope
             scoped_who = scope.get("who") if scoped_who_set else None
             scoped_what = _renforge_flatten_what(scope.get("what"))
+            who_plain = what_plain = False
             widgets = getattr(node, "widgets", None)
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
             if who_widget is not None:
@@ -4849,11 +4853,13 @@ init python:
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
+                    who_plain = True
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
                 rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
+                    what_plain = True
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
         showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
@@ -4877,6 +4883,7 @@ init python:
             # A say screen that passes who=None is the narrator. Do not reuse
             # the previous speaker. A screen with only `what` still can.
             who = _renforge_display_name(scoped_who) if scoped_who_set else speaker_from_store()
+            who_plain = who_plain and scoped_who_set
             what = scoped_what
         else:
             # No say screen carries the line. The stored line is still this
@@ -4896,10 +4903,11 @@ init python:
                 if isinstance(stored, builtins.str) and stored:
                     what = stored
             who = speaker_from_store()
+            who_plain = what_plain = False
         if isinstance(what, builtins.str):
-            what = _renforge_strip_say_tags(what) or None
+            what = (what if what_plain else _renforge_strip_say_tags(what)) or None
         if isinstance(who, builtins.str):
-            who = _renforge_strip_say_tags(who).strip() or None
+            who = (who if who_plain else _renforge_strip_say_tags(who)).strip() or None
         if who is None and what is None:
             return None
         return {"who": who, "what": what}
