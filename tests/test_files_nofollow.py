@@ -628,6 +628,49 @@ def test_windows_read_chains_open_the_anchor_without_list_access(
         assert access & files_module._WIN_FILE_TRAVERSE and access & files_module._WIN_FILE_READ_ATTRIBUTES
 
 
+_WIN_READ = (
+    files_module._WIN_FILE_TRAVERSE
+    | files_module._WIN_FILE_READ_ATTRIBUTES
+    | files_module._WIN_SYNCHRONIZE
+)
+_WIN_DEFAULT = _WIN_READ | files_module._WIN_FILE_LIST_DIRECTORY
+_WIN_ADD = files_module._WIN_FILE_ADD_FILE | files_module._WIN_FILE_ADD_SUBDIRECTORY
+
+
+@pytest.mark.parametrize(("access", "writable", "expected"), [
+    (None, False, _WIN_DEFAULT),
+    (_WIN_READ, False, _WIN_READ),
+    (_WIN_READ, True, _WIN_READ | _WIN_ADD),
+    (None, True, _WIN_DEFAULT | _WIN_ADD),
+])
+def test_windows_directory_open_passes_the_chosen_access_to_createfile(
+    monkeypatch: pytest.MonkeyPatch, access: int | None, writable: bool, expected: int
+) -> None:
+    requested: list[int] = []
+
+    class _CreateFileW:
+        def __call__(self, _path, desired_access, *_rest):
+            requested.append(desired_access)
+            return 7
+
+    class _Kernel32:
+        CreateFileW = _CreateFileW()
+
+    class _Info:
+        dwFileAttributes = files_module._WIN_FILE_ATTRIBUTE_DIRECTORY
+
+    monkeypatch.setattr(files_module, "_win_advapi_kernel", lambda: (_Kernel32(), None))
+    monkeypatch.setattr(files_module, "_win_reject_reparse_handle", lambda *_a, **_k: _Info)
+
+    handle = files_module._open_directory_nofollow_windows(
+        Path("/Program Files"), writable=writable, access=access
+    )
+
+    assert handle == 7
+    assert requested == [expected]
+    assert requested[0] & files_module._WIN_SYNCHRONIZE
+
+
 def test_windows_nt_failures_keep_the_errors_callers_tell_apart() -> None:
     missing = files_module._win_nt_status_error(-0x3FFFFFCC, "NtCreateFile failed", "a.save")
     assert isinstance(missing, FileNotFoundError)
