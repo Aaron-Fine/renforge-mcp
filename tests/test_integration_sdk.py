@@ -1854,14 +1854,23 @@ define config.version = "0.0.1"
 
 _RPYC_SCRIPT = """default rf_gate = True
 default rf_log = {"day": [1, 2], "notes": set()}
+default rf_stock = {"Lamp": 1}
+default item = 0
 
 label main_menu:
     return
+
+screen rf_panel():
+    textbutton "Panel" action NullAction()
 
 screen rf_hub():
     modal True
     if rf_gate:
         textbutton "Door" action Jump("rf_room")
+        use rf_panel
+    for key, item in rf_stock.items():
+        if item:
+            textbutton key action NullAction()
     textbutton "Look" action NullAction()
 
 label start:
@@ -1940,4 +1949,14 @@ def test_live_explain_reads_rpyc_only_game(sdk, tmp_path: Path) -> None:
         assert traced["ok"] is True, traced
         assert traced["statement"]["keywords"]["action"] == 'Jump("rf_room")', traced
         assert traced["conditions"] == ["if rf_gate"], traced
+
+        controls = {c.get("text"): c for c in snapshot.get("controls") or []}
+        # A button in a used screen keeps the host's condition and the use.
+        panel = session.client.explain(id=controls["Panel"]["id"])
+        assert panel["defined_in_screen"] == "rf_panel", panel
+        assert panel["conditions"] == ["if rf_gate", "use rf_panel"], panel
+        # A tuple loop target is read back from the engine's unpacking statement.
+        lamp = session.client.explain(id=controls["Lamp"]["id"])
+        assert lamp["conditions"] == ["for key, item in rf_stock.items()", "if item"], lamp
+        assert "item" not in (lamp.get("values") or {}), lamp
 
