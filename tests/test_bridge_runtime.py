@@ -1772,6 +1772,40 @@ def test_list_menu_choices_returns_only_items_from_their_active_screen(running_b
     ]
 
 
+def test_a_menu_listing_names_its_frame_and_select_choice_refuses_its_index_after_a_change(running_bridge):
+    """A HUD control that goes away shifts the listed indexes: the listing's frame guard refuses the old index."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    menu_items = [
+        types.SimpleNamespace(caption="Alpha choice", action=object()),
+        types.SimpleNamespace(caption="Beta choice", action=object()),
+    ]
+    menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
+    running_bridge.renpy.get_screen = {"story_menu": menu}.get
+    for focus, item in zip(focus_list[1:3], menu_items):
+        focus.screen_name = "story_menu"
+        focus.screen = menu
+        focus.widget.clicked = item.action
+    hud = _FakeFocus("Map", 300, 0, 60, 20)
+    focus_list.insert(1, hud)
+    controls = list(focus_list)
+    _arm_stable_interaction(running_bridge, generation=5)
+    focus_list[:] = controls
+
+    listed = running_bridge.client.list_menu_choices_info()
+    assert [(item["index"], item["text"]) for item in listed["choices"]] == [(1, "Alpha choice"), (2, "Beta choice")]
+    assert isinstance(listed["observation_id"], str) and listed["observation_id"]
+
+    focus_list.remove(hud)
+    stale = running_bridge.client.select_choice(index=2, observation_id=listed["observation_id"])
+    assert stale["ok"] is False and stale["error"] == "stale"
+
+    fresh = running_bridge.client.list_menu_choices_info()
+    beta = fresh["choices"][1]
+    reply = running_bridge.client.select_choice(text=beta["text"], index=beta["index"],
+                                                observation_id=fresh["observation_id"])
+    assert reply.get("ok") is True and reply["text"] == "Beta choice", reply
+
+
 def test_select_choice_by_text_clicks_focus_center(running_bridge):
     reply = running_bridge.client.select_choice(text="Beta")
     assert reply["ok"] is True

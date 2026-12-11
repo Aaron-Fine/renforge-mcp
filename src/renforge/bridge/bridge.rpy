@@ -2165,15 +2165,22 @@ init python:
 
 
     def _renforge_h_list_menu_choices(payload):
+        """The active menu's entries, indexed as select_choice counts controls with text.
+
+        ``observation_id`` names the frame they were read from: select_choice
+        given it with an index refuses that index once the frame changed (a
+        control that went away shifts every later index).
+        """
+        raw, pairs = _renforge_observe_raw(False, with_pairs=True, include_readout=False)
         result = []
         index = 0
-        for _focus, element in _renforge_focusable_elements():
+        for _focus, element in pairs:
             if not element.get("text"):
                 continue
             if element.get("menu_index") is not None:
                 result.append({"index": index, "text": element["text"], "screen": element.get("screen")})
             index += 1
-        return {"choices": result}
+        return {"choices": result, "observation_id": raw.get("observation_id")}
 
     def _renforge_h_list_ui_elements(payload):
         payload = payload or {}

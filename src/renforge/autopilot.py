@@ -37,16 +37,43 @@ def _story_labels(project_path: str | Path) -> set[str]:
     return {label["name"] for label in index.get("labels", []) if not label["name"].startswith("_")}
 
 
-def _menu_choices(client) -> list[dict]:
-    """Return the active story-menu controls in bridge display order."""
+# A selection the bridge refuses as stale or unstable is listed again and
+# retried this many times in all before the run gives up on the menu.
+_SELECT_ATTEMPTS = 3
+
+
+def _menu_listing(client) -> tuple[list[dict], str | None]:
+    """The active story-menu controls, in bridge display order, and the
+    ``observation_id`` of the frame they were listed from."""
     # TODO: Add an opt-in game-specific adapter hook for custom call_screen
     # interactions that do not expose Ren'Py menu items. Do not infer narrative
     # intent from control count or screen names.
-    return [
+    info = client.list_menu_choices_info()
+    choices = [
         choice
-        for choice in client.list_menu_choices()
+        for choice in info.get("choices") or ()
         if isinstance(choice, dict) and choice.get("text")
     ]
+    observation_id = info.get("observation_id")
+    return choices, observation_id if isinstance(observation_id, str) and observation_id else None
+
+
+def _select_listed(client, choice: dict, observation_id: str | None) -> Any:
+    """Select *choice* from a menu listing.
+
+    The listed index keeps two entries with one caption apart, and the
+    caption goes with it. The listing's ``observation_id`` makes the bridge
+    refuse the selection as stale when the frame changed since (a HUD control
+    that went away shifts every later index), rather than select whatever
+    now holds that index.
+    """
+    request: dict[str, Any] = {"text": choice["text"]}
+    index = choice.get("index")
+    if isinstance(index, int) and not isinstance(index, bool):
+        request["index"] = index
+    if observation_id is not None:
+        request["observation_id"] = observation_id
+    return client.select_choice(**request)
 
 
 def autopilot(
@@ -151,12 +178,14 @@ def autopilot(
                 if len(run_labels) != len(set(run_labels)):
                     break
 
-                choices = _menu_choices(session.client)
+                choices, observation_id = _menu_listing(session.client)
                 if choices:
                     # Let the menu's show transition finish so the choice buttons
                     # are at stable positions before we click one.
                     time.sleep(settle)
-                    choices = _menu_choices(session.client) or choices
+                    settled, settled_id = _menu_listing(session.client)
+                    if settled:
+                        choices, observation_id = settled, settled_id
                     if seq_pos < len(seq):
                         idx = seq[seq_pos]
                     else:
@@ -167,15 +196,21 @@ def autopilot(
                         seq.append(0)
                     seq_pos += 1
                     idx = min(idx, len(choices) - 1)
-                    # Select by the index the list gave the entry, so two entries
-                    # with one caption stay distinct; text only when there is
-                    # no index. A refused choice (covered, disabled) leaves the
-                    # menu up, so the run cannot go further down this branch.
-                    listed_index = choices[idx].get("index")
-                    if isinstance(listed_index, int) and not isinstance(listed_index, bool):
-                        reply = session.client.select_choice(index=listed_index)
-                    else:
-                        reply = session.client.select_choice(text=choices[idx]["text"])
+                    # A refused choice (covered, disabled) leaves the menu up,
+                    # so the run cannot go further down this branch. A stale
+                    # or unstable frame is listed again; a menu that is no
+                    # longer the one listed is not this replay's branch point.
+                    reply = _select_listed(session.client, choices[idx], observation_id)
+                    attempts = 1
+                    while (isinstance(reply, dict) and reply.get("error") in ("stale", "unstable")
+                           and attempts < _SELECT_ATTEMPTS):
+                        time.sleep(settle)
+                        fresh, observation_id = _menu_listing(session.client)
+                        if [item["text"] for item in fresh] != [item["text"] for item in choices]:
+                            break
+                        choices = fresh
+                        reply = _select_listed(session.client, choices[idx], observation_id)
+                        attempts += 1
                     if isinstance(reply, dict) and reply.get("ok") is False:
                         choice_errors.append({"choice": choices[idx]["text"], "error": reply.get("error")})
                         break

@@ -517,6 +517,14 @@ class BridgeClient:
         """Return visible controls backed by the active Ren'Py menu's ``items``."""
         return self._checked("list_menu_choices")["choices"]
 
+    def list_menu_choices_info(self) -> dict[str, Any]:
+        """Return the menu ``choices`` with the ``observation_id`` of the frame they were listed from.
+
+        Passed to :meth:`select_choice` with a listed ``index``, that id makes
+        the bridge refuse the index once the frame changed.
+        """
+        return self._checked("list_menu_choices")
+
     def select_choice(self, text: str | None = None, index: int | None = None,
                       *, interaction: int | None = None, session_id: str | None = None,
                       observation_id: str | None = None) -> dict:
