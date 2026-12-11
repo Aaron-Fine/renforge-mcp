@@ -2773,6 +2773,15 @@ def test_click_element_by_id_and_click_at_guards(running_bridge):
     assert "expected_screenshot" in mismatch["error"]
 
 
+def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running_bridge):
+    """Only a delivered-image descriptor (``original_width``) is validated as a frame."""
+    frame_hash = running_bridge.client.screenshot_hash()
+    guarded = running_bridge.client.click_at(
+        123, 77, expected_screenshot={"sha256": frame_hash, "width": 10, "height": 10})
+    assert guarded["ok"] is True, guarded
+    assert running_bridge.renpy._clicks[-1] == (1, 123, 77)
+
+
 def test_click_at_translates_screenshot_pixels_to_logical_coordinates(running_bridge):
     image_module = pytest.importorskip("PIL.Image", reason="Pillow not installed")
     import io
