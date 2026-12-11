@@ -6669,7 +6669,10 @@ init python:
 
 
     def _renforge_explain_label(name, limit):
-        """A label's statements, flattened depth first; an empty label follows Ren'Py's fall-through."""
+        """A label's statements, flattened depth first; an empty label follows Ren'Py's fall-through.
+
+        The fall-through stops after 50 labels or 2000 statements; when it
+        stops with statements still after it, ``truncated`` is true."""
         node = _renforge_explain_namemap().get(name)
         if node is None or node.__class__.__name__ != "Label":
             return {"ok": False, "error": "unknown label"}
@@ -6678,20 +6681,28 @@ init python:
         block = getattr(node, "block", None)
         fell_into = []
         hops = 0
-        while not block and hops < 50:
+        # True when a cap below stops the walk with statements still after it.
+        cut = False
+        while not block:
             # Ren'Py runs on past a label with no block: into the statements
             # after it, or into the next label's own block.
-            hops += 1
             follow = getattr(node, "next", None)
             if follow is None:
                 break
+            if hops >= 50:
+                cut = True
+                break
+            hops += 1
             if follow.__class__.__name__ == "Label":
                 node = follow
                 fell_into.append(getattr(follow, "name", None))
                 block = getattr(follow, "block", None)
                 continue
             block = []
-            while follow is not None and follow.__class__.__name__ != "Label" and len(block) < 2000:
+            while follow is not None and follow.__class__.__name__ != "Label":
+                if len(block) >= 2000:
+                    cut = True
+                    break
                 block.append(follow)
                 follow = getattr(follow, "next", None)
         _renforge_explain_label_walk(block, 0, state)
@@ -6701,7 +6712,7 @@ init python:
             "file": where.get("file"),
             "line": where.get("line"),
             "statements": state["entries"],
-            "truncated": state["truncated"],
+            "truncated": state["truncated"] or cut,
             **({"falls_into": fell_into} if fell_into else {}),
             **_renforge_explain_noted(state),
         }
