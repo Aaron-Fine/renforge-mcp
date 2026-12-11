@@ -53,7 +53,7 @@ versioning.
   and `search` explain one item, with the enclosing `if`/`for`/`use`
   conditions and, for menus, `if` and `while`, what each branch does.
   Results carry `values`, the current values of the variables their
-  conditions read; `variables=[...]` reads up to 100 store variables or
+  conditions read (left out when none could be read); `variables=[...]` reads up to 100 store variables or
   dotted fields as data (passed alone, and never through a module or a
   `_`-private field). Values are read without running game code (no
   function, method, property or `__getattr__` of the game's own classes),
