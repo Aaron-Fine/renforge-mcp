@@ -138,7 +138,8 @@ def test_progression_reports_a_screenshot_that_does_not_decode(monkeypatch) -> N
 
     result = live.advance_until("/tmp/renforge-corrupt-shot", max_steps=5, timeout=2, screenshot=True)
 
-    assert result["observation_status"] == "transport_error"
+    # The bridge answered: it and the game are still running.
+    assert result["observation_status"] == "bridge_error"
     assert "invalid screenshot" in result["observation_error"]
     assert {"type": "label", "label": "start"} in result["crossed"]
 
@@ -468,6 +469,33 @@ def test_a_bridge_lost_while_settling_fails_the_progression(monkeypatch) -> None
         "ok": False, "stop": "unsupported", "steps": 0, "observation": None, "error": "progression_busy"})
     earlier = live.play("/tmp/renforge-settle-lost", "o1", timeout=2.0, screenshot=False)
     assert earlier["progress"]["stop"] == "unsupported" and earlier["progress"]["error"] == "progression_busy"
+
+
+def test_a_bridge_error_reply_while_settling_is_not_a_lost_bridge(monkeypatch) -> None:
+    """An observe that raised inside the live bridge answers with an error: the game still runs."""
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="answering")
+
+        def observe(self, screenshot=False, deadline=None):
+            return {"ok": False, "error": "TypeError: odd displayable"}
+
+        def poll_events(self, since=0, deadline=None):
+            return {"events": [], "cursor": since}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "run_native_skip", lambda *_a, **_k: {
+        "ok": True, "stop": "choose", "steps": 2, "observation": {"interaction": 4}})
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
+
+    result = live.play("/tmp/renforge-settle-error-reply", "o1", timeout=2.0, screenshot=False)
+
+    assert result["observation_status"] == "bridge_error"
+    assert "odd displayable" in result["progress"]["observation_error"]
+    assert result["progress"]["stop"] != "transport_error"
+    assert result["ok"] is True and result["progress"]["ok"] is True, result
 
 
 def test_the_transcript_cursor_never_moves_back_for_one_bridge(monkeypatch) -> None:
