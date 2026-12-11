@@ -1432,7 +1432,19 @@ def _teardown_failed_launch(
     if _terminate(process, headless):
         root_removed = _remove_session_root(temporary_savedir)
         artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
-        if root_removed and artifacts_removed:
+        if artifacts_removed:
+            if not root_removed:
+                # The game is gone and the project is clean; only RenForge's
+                # own session folder is left (a file held open for a moment).
+                # Retry it apart: holding the project lock for it would make
+                # the automatic relaunch fail with BRIDGE_PROJECT_LOCKED.
+                threading.Thread(
+                    target=_finish_failed_launch_cleanup,
+                    args=(project_root, temporary_savedir, session_id),
+                    kwargs={"root_removed": False, "artifacts_removed": True},
+                    name="renforge-session-folder-reaper",
+                    daemon=True,
+                ).start()
             return
 
     project_lock.is_deferred = True

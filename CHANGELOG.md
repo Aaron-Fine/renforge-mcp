@@ -20,9 +20,10 @@ versioning.
   the bridge files in `game/`, so a bridge file it cannot remove no longer
   keeps that folder. Once the game has exited it retries whichever of the two
   is left for up to 60 seconds, instead of retrying the bridge files forever,
-  then releases the project lock. While it retries, the lock stays held, so a
-  launch of the same project in that window, even one held up only by a
-  stuck session folder, is refused as locked. Whatever it still cannot remove
+  then releases the project lock. While it retries a bridge file, the lock
+  stays held, so a launch of the same project in that window is refused as
+  locked; a session folder left on its own is retried without the lock.
+  Whatever it still cannot remove
   is logged as a warning on the `renforge.bridge.launcher` logger (stderr,
   the MCP client's server log); the next launch reports a bridge file that is
   still there.

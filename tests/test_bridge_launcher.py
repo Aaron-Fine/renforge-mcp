@@ -2382,6 +2382,10 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
 ) -> None:
     # The game is gone and the bridge files came off, but one file in the
     # session folder was held open at the first removal. Nothing retried it.
+    # The folder is RenForge's own: retrying it must not keep the project
+    # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
+    import time
+
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2407,10 +2411,17 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
         def release(self) -> None:
             released.set()
 
-    launcher._teardown_failed_launch(process, False, tmp_path, session_root, _Lock())
+    lock = _Lock()
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
 
-    assert released.wait(5.0)
+    # Not deferred: the caller releases the lock at once.
+    assert lock.is_deferred is False and not released.is_set()
+    assert lock not in launcher._DEFERRED_LOCKS
+    give_up = time.monotonic() + 5.0
+    while session_root.exists() and time.monotonic() < give_up:
+        time.sleep(0.02)
     assert not session_root.exists()
+    assert not released.is_set()
 
 
 class _FakeClock:
