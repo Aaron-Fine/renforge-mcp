@@ -2599,6 +2599,45 @@ init python:
             }
         return candidates[0][0], candidates[0][1], None
 
+    def _renforge_click_business_event(action_name):
+        """Emit the business event a click_element on a recognizable interface action implies.
+
+        Native quick-menu actions (quick save and load, rollback, skip, auto)
+        run as a result of the click, by pointer or by running the action;
+        the correlated event lets wait_for_effect resolve without inspecting
+        files.
+        """
+        if not action_name:
+            return
+        lowered = str(action_name).casefold()
+        if "quicksave" in lowered or lowered == "quick_save":
+            slot = _renforge_newest_quick_slot()
+            _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
+        elif "quickload" in lowered or lowered == "quick_load":
+            slot = _renforge_newest_quick_slot()
+            bridge = _renforge_runtime.bridge
+            _renforge_emit_business(
+                "quick_load.completed",
+                slot=slot,
+                restored_label=bridge.current_label if bridge is not None else None,
+                source="click_element",
+            )
+        elif "rollback" in lowered or lowered == "back":
+            history = _renforge_history_index()
+            _renforge_emit_business(
+                "rollback.completed",
+                from_history_index=history,
+                to_history_index=(history - 1) if history is not None else None,
+                source="click_element",
+            )
+        elif "skip" in lowered:
+            bridge = _renforge_runtime.bridge
+            if bridge is not None:
+                bridge._skip_reason_hint = "user_click"
+            _renforge_emit_business("skip.changed", requested=True, source="click_element")
+        elif "auto" in lowered or "afm" in lowered:
+            _renforge_emit_business("auto.changed", requested=True, source="click_element")
+
     def _renforge_h_click_element(payload):
         """Click one listed control by id or text.
 
@@ -2638,10 +2677,12 @@ init python:
                 return {"ok": False, "error": "unstable",
                         "observation": _renforge_observe_raw(False, include_readout=False)}
             result = {"ok": True, "id": element["id"], "text": element.get("text"),
-                      "screen": element.get("screen"), "bounds": element.get("bounds"), "via": "action"}
+                      "screen": element.get("screen"), "action": element.get("action"),
+                      "bounds": element.get("bounds"), "via": "action"}
             try:
                 if not _renforge_invoke_focus_action(focus):
                     return {"ok": False, "error": "unsupported"}
+                _renforge_click_business_event(element.get("action"))
             except BaseException as exc:
                 # Ren'Py 8.5's rollback, load and restart signals are BaseException.
                 if not _renforge_is_script_control_flow(exc):
@@ -2663,38 +2704,7 @@ init python:
         hit = _renforge_hit_stack(x, y, elements)
         topmost = hit.get("topmost")
         action_name = element.get("action")
-        # Native quick-menu actions often run as a result of the click; emit a
-        # correlated business event when the action name is recognizable so
-        # wait_for_effect can resolve without inspecting files.
-        if action_name:
-            lowered = str(action_name).casefold()
-            if "quicksave" in lowered or lowered == "quick_save":
-                slot = _renforge_newest_quick_slot()
-                _renforge_emit_business("quick_save.completed", slot=slot, source="click_element")
-            elif "quickload" in lowered or lowered == "quick_load":
-                slot = _renforge_newest_quick_slot()
-                bridge = _renforge_runtime.bridge
-                _renforge_emit_business(
-                    "quick_load.completed",
-                    slot=slot,
-                    restored_label=bridge.current_label if bridge is not None else None,
-                    source="click_element",
-                )
-            elif "rollback" in lowered or lowered == "back":
-                history = _renforge_history_index()
-                _renforge_emit_business(
-                    "rollback.completed",
-                    from_history_index=history,
-                    to_history_index=(history - 1) if history is not None else None,
-                    source="click_element",
-                )
-            elif "skip" in lowered:
-                bridge = _renforge_runtime.bridge
-                if bridge is not None:
-                    bridge._skip_reason_hint = "user_click"
-                _renforge_emit_business("skip.changed", requested=True, source="click_element")
-            elif "auto" in lowered or "afm" in lowered:
-                _renforge_emit_business("auto.changed", requested=True, source="click_element")
+        _renforge_click_business_event(action_name)
         result = {
             "ok": True,
             "id": element.get("id"),
