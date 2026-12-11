@@ -492,7 +492,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "`entries` its base type holds; the variable's own game object comes back as its simple public instance "
             "fields, and objects inside it as `<type>`; a dict key other than a plain string, number, bool or None "
             "shows as `<type>`. Each value lists at most 40 entries per "
-            "container, 3 levels deep, 200 characters per string, and 400 values in all; a long top-level "
+            "container, 3 levels deep, 200 characters per string or dict key, and 400 values in all (an int wider "
+            "than 1024 bits shows as `<int: N bits>`); a long top-level "
             "container adds `size`, and `truncated` with `cut` names what was cut short (read a key by path: "
             "`flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
         ),
@@ -563,7 +564,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             'renforge_select_choice to refuse a stale choice. screenshot=true attaches a PNG, scaled down when large '
             '(frame_hash is its SHA-256; frame describes the capture, and renforge_click_at accepts it as '
             'expected_frame_id). Fields that are empty or at their default are left out; renforge_list_ui_elements '
-            'gives every control\'s full record. Text tags are removed from dialogue and readout. input_candidates '
+            'gives every control\'s full record; renforge_explain(id=...) adds the code behind a control. Text tags are removed from dialogue and readout. input_candidates '
             'are custom displayables that handle input themselves; their action is unknown. Without a running game '
             'the reply is ok=false with code NO_RUNNING_GAME, or GAME_STARTING while it starts.'
         ),

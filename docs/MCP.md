@@ -630,7 +630,8 @@ Defaults and repeats are left out (`null`, `false`, empty lists, a click
 point at the centre of its bounds), and Ren'Py text tags are removed from
 dialogue and readout. `renforge_list_ui_elements` gives every control's full
 record; its `control_id` is the id `renforge_observe` reports, and
-`renforge_click_element` accepts either.
+`renforge_click_element` accepts either. `renforge_explain(id=...)` adds the
+code behind a control: the statement that built it and its conditions.
 
 `chrome` holds the game's interface: the conventional `quick_menu`, injected
 `_renforge_` screens, and buttons whose only actions are Ren'Py interface
@@ -746,7 +747,8 @@ Values are read without running any of the game's code:
 
 Each value is bounded: at most 40 entries per container and 40 fields per
 object, 3 levels deep (a deeper container shows as `<list: N entries>`),
-200 characters per string, and 400 values in all (the rest show as `<...>`).
+200 characters per string or dict key, and 400 values in all (the rest show
+as `<...>`); an int wider than 1024 bits shows as `<int: N bits>`.
 A container that contains itself shows `<cycle>` where it repeats. A long
 top-level container adds its `size`, and `truncated: true` with `cut` (the
 paths cut short) says what was left out; read any key by path. A dotted path
@@ -789,7 +791,7 @@ never steps into a module or a private (`_`) field after its first name, so
 
 | Tool | Purpose |
 | --- | --- |
-| `renforge_observe` | Read one interaction: identities, stability, dialogue, label, `seen`, lifecycle and ending evidence, controls, chrome, readout, key bindings, uncertain input candidates, completeness flags, `game_error`, and an optional bounded PNG with its frame descriptor. Compact; see [Observe](#observe). |
+| `renforge_observe` | Read one interaction: identities, stability, dialogue, label, `seen`, lifecycle and ending evidence, controls, chrome, readout, key bindings, uncertain input candidates, completeness flags, `game_error`, and an optional bounded PNG with its frame descriptor. Compact; see [Observe](#observe). `renforge_explain(id=...)` has the full record and source. |
 | `renforge_list_choices` | Current engine menu entries across layers, entries clipped out of view included. Use the returned indices; they retain legacy textual-control ordering. Sensitivity is checked when selecting. |
 | `renforge_select_choice` | Select a choice by text, preferably, or index. Text that matches more than one choice is refused; pass the index. A menu entry runs its action, another control is clicked; a disabled or covered choice is refused. Optional `interaction`, `session_id`, and `observation_id` from `renforge_observe` refuse a stale (`stale`) or unsettled (`unstable`) choice. |
 | `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds; `renforge_click_element` and `renforge_select_choice` run its action, and hover refuses it with `UI element has no pointer target`. Coordinates are logical Ren'Py space. |
