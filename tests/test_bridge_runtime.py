@@ -3005,6 +3005,25 @@ def test_control_quick_save_runs_action(running_bridge):
     assert business[-1]["correlation_id"] == "qs-1"
 
 
+def test_a_semantic_quick_save_click_reports_its_business_event(running_bridge, monkeypatch):
+    """A quick-save control run as an action emits quick_save.completed, as a pointer click does."""
+    ran = []
+    record = {"id": "quick_menu/QuickSave", "control_id": "quick_menu/QuickSave", "text": "Q.Save",
+              "role": "button", "enabled": True, "semantic": True, "operations": ["click"],
+              "bounds": None, "click_point": None, "screen": "quick_menu", "action": "QuickSave"}
+    focus = types.SimpleNamespace(widget=None, screen=None, menu_action=lambda: ran.append("saved"))
+    globs = running_bridge.globs
+    monkeypatch.setitem(globs, "_renforge_focusable_elements", lambda *a, **k: [(focus, record)])
+    monkeypatch.setitem(globs, "_renforge_observe_stability", lambda: (True, None))
+    running_bridge.renpy.display.behavior.run = lambda action: action()
+
+    reply = running_bridge.client.request("click_element", {"id": "quick_menu/QuickSave", "interaction_id": "qs-2"})
+    assert reply["ok"] is True and reply["via"] == "action" and reply["action"] == "QuickSave", reply
+    assert ran == ["saved"]
+    business = [e for e in running_bridge.client.poll_events()["events"] if e.get("type") == "quick_save.completed"]
+    assert business and business[-1]["correlation_id"] == "qs-2"
+
+
 def test_control_quick_load_runs_action(running_bridge):
     reply = running_bridge.client.control("quick_load", interaction_id="ql-1")
     assert reply["ok"] is True
