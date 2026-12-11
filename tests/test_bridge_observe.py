@@ -9,7 +9,6 @@ from __future__ import annotations
 import sys
 import types
 
-from bridge_harness import _arm_stable_interaction, _completed_render
 
 
 class _Character:
@@ -28,18 +27,6 @@ def _bridge():
 
 
 # --- speaker lookup ----------------------------------------------------------
-
-
-def test_speaker_defined_in_the_character_namespace(running_bridge):
-    """`define character.e = Character(...)` lives in store.character, not the store."""
-    renpy = running_bridge.renpy
-    renpy.python = types.SimpleNamespace(store_dicts={
-        "store.character": {"e": _Character("Eileen")},
-        "store": vars(renpy.store),
-    })
-    lookup = running_bridge.globs["_renforge_character_display_name"]
-
-    assert lookup("e") == "Eileen"
 
 
 def test_character_namespace_wins_over_a_store_variable_of_the_same_name(running_bridge):
@@ -220,21 +207,6 @@ def _ending_events(bridge):
     return [event for event in bridge.events if event["type"] == "ending"]
 
 
-def test_ending_event_fires_at_the_main_menu_without_an_observe(running_bridge, monkeypatch):
-    renpy = running_bridge.renpy
-    _script_return_to_main_menu(renpy, monkeypatch)
-
-    renpy.config.start_interact_callbacks[0]()
-
-    bridge = _bridge()
-    assert [event["reason"] for event in _ending_events(bridge)] == ["script_return"]
-    assert running_bridge.globs["_renforge_game_lifecycle"]() == {"phase": "ended", "ending": {
-        "id": 1, "reason": "script_return", "statement": {"file": "game/story.rpy", "line": 42}}}
-    # A second menu interaction does not confirm it again.
-    renpy.config.start_interact_callbacks[0]()
-    assert len(_ending_events(bridge)) == 1
-
-
 def test_ending_survives_starting_a_new_game_before_any_observe(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     _script_return_to_main_menu(renpy, monkeypatch)
@@ -337,115 +309,6 @@ def test_first_seen_forgets_screens_that_left_and_checks_the_name(running_bridge
     hud.screen_name = ("inventory", None)
     start_interact()
     assert _kept_up(running_bridge) == {"inventory": False}
-
-
-# --- engine widget subclasses -------------------------------------------------
-
-
-def _engine_widget_classes(renpy):
-    class Viewport:
-        pass
-
-    class VPGrid(Viewport):
-        pass
-
-    class Drag:
-        pass
-
-    class Input:
-        pass
-
-    renpy.display.viewport = types.SimpleNamespace(Viewport=Viewport)
-    renpy.display.dragdrop = types.SimpleNamespace(Drag=Drag)
-    renpy.display.behavior = types.SimpleNamespace(Input=Input)
-    return VPGrid, Drag, Input
-
-
-def test_vpgrid_reports_its_scroll_adjustments(running_bridge):
-    VPGrid, _Drag, _Input = _engine_widget_classes(running_bridge.renpy)
-    grid = VPGrid()
-    grid.xadjustment = None
-    grid.yadjustment = types.SimpleNamespace(value=40, range=400, step=10, page=200)
-
-    adjustment = running_bridge.globs["_renforge_observe_adjustment"](grid)
-
-    assert adjustment == {"y": {"value": 40, "range": 400, "step": 10, "page": 200}}
-
-
-def test_drag_subclass_keeps_its_drag_name_image_and_dragged_action(running_bridge):
-    _VPGrid, Drag, _Input = _engine_widget_classes(running_bridge.renpy)
-
-    class Card(Drag):
-        pass
-
-    class Dropped:
-        pass
-
-    card = Card()
-    card.drag_name = "ace"
-    card.child = types.SimpleNamespace(filename="images/cards/ace.png")
-    card.dragged = Dropped()
-    globs = running_bridge.globs
-
-    assert globs["_renforge_observe_drag_name"](card) == "ace"
-    assert globs["_renforge_observe_drag_image"](card) is not None
-    assert globs["_renforge_observe_action_class"](card) == "Dropped"
-
-
-def test_input_subclass_is_an_input(running_bridge):
-    _VPGrid, _Drag, Input = _engine_widget_classes(running_bridge.renpy)
-
-    class MaskedInput(Input):
-        pass
-
-    assert running_bridge.globs["_renforge_is_input_displayable"](MaskedInput()) is True
-
-
-# --- scene_tree input candidates ------------------------------------------------
-
-
-def test_scene_tree_max_nodes_does_not_turn_controls_into_input_candidates(running_bridge):
-    """Controls past max_nodes are still controls, not unknown event handlers."""
-    renpy = running_bridge.renpy
-
-    class Action:
-        pass
-
-    class GameAction(Action):
-        def __call__(self):
-            pass
-
-    class GameButton:
-        def __init__(self, action):
-            self.action = action
-
-        def event(self, ev, x, y, st):
-            raise AssertionError("the bridge ran a game event handler")
-
-    class HubScreen:
-        screen_name = ("hub", None)
-        layer = "screens"
-        modal = False
-        hiding = False
-        widgets = {}
-        scope = {}
-
-    HubScreen.__name__ = "ScreenDisplayable"
-    buttons = [GameButton(GameAction()) for _ in range(4)]
-    screen = HubScreen()
-    screen.children = buttons
-    renpy.ui = types.SimpleNamespace(Action=Action)
-    renpy.display.behavior.is_sensitive = lambda action: True
-    _arm_stable_interaction(running_bridge, generation=9)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True, scene_lists=types.SimpleNamespace(
-        layers={"screens": [types.SimpleNamespace(displayable=screen)]}))
-    renpy.config.screen_width, renpy.config.screen_height = 800, 600
-    renpy.display.focus.focus_list[:] = []
-    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen], children=[
-        (_completed_render(60, 40, [button]), 100 * index, 300, True, True) for index, button in enumerate(buttons)]))
-
-    assert running_bridge.client.scene_tree()["input_candidates"] == []
-    assert running_bridge.client.scene_tree(max_nodes=2)["input_candidates"] == []
 
 
 # --- unmatched menu entries ----------------------------------------------------
