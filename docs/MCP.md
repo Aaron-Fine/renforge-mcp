@@ -529,10 +529,12 @@ moving the pointer (`via="action"`), once the screen is settled; on an
 unsettled screen they refuse with `unstable` and the current `observation`.
 A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
-`observation_id`. A matched menu button runs its whole action list, as a click on it would.
+`observation_id`. A matched menu button runs its whole action list, as a click
+on it would.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
-"command", "note"}`; observe to see the new interaction.
+"command", "note"}` (plus `interaction_id` when the caller sent one); observe
+to see the new interaction.
 Other controls are clicked through the pointer (`via="pointer"` for
 `select_choice`), at their proven `click_point` when they have one. A control
 with neither an action to run nor a point to click is refused with `UI element has no pointer target` (`no pointer target` from

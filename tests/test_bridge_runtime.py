@@ -6644,11 +6644,16 @@ def test_nested_interaction_replies_before_the_handler_returns(running_bridge):
     globs["_RENFORGE_HANDLERS"]["rf_nested"] = handler
     try:
         reply = running_bridge.client.request("rf_nested", {})
+        release.set()
+        explicit = running_bridge.client.request("rf_nested", {"interaction_id": "menu-1"})
     finally:
         release.set()
         del globs["_RENFORGE_HANDLERS"]["rf_nested"]
     assert reply["ok"] is True
     assert reply["nested_interaction"] is True
+    # Only an id the caller sent is echoed.
+    assert "interaction_id" not in reply
+    assert explicit["nested_interaction"] is True and explicit["interaction_id"] == "menu-1"
 
 
 def test_a_request_drained_inside_a_nested_interaction_restores_the_outer_context(running_bridge):

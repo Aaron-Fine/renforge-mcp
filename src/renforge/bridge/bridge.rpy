@@ -7947,8 +7947,14 @@ init python:
                 req = getattr(bridge, "nested_reply_request", None)
                 if req is not None and not req.event.is_set():
                     bridge.nested_reply_request = None
-                    req.result = {"ok": True, "nested_interaction": True, "command": req.command,
-                                  "note": "the action opened a nested interaction; observe to see it"}
+                    early = {"ok": True, "nested_interaction": True, "command": req.command,
+                             "note": "the action opened a nested interaction; observe to see it"}
+                    # Echo an id the caller sent, as the normal reply does;
+                    # never one the bridge made up.
+                    explicit = _renforge_correlation_from_payload(getattr(req, "payload", None))
+                    if explicit is not None:
+                        early["interaction_id"] = explicit
+                    req.result = early
                     req.event.set()
             except Exception as exc:
                 _renforge_callback_fault(bridge, "start_interact", exc)
