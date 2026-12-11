@@ -196,7 +196,9 @@ def build_wrappers(context):
                 "query": query or None,
                 "search": search or None,
                 "limit": limit,
-                "variables": variables or None,
+                # An explicit [] reaches the bridge, which refuses it;
+                # only an omitted list means "not given".
+                "variables": variables,
             },
         )
 

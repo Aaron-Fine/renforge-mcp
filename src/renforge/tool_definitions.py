@@ -526,7 +526,6 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "source": {"type": "string"},
             "query": {"type": "string"},
             "search": {"type": "string"},
-            "variables": {"type": "array", "items": {"type": "string"}},
             "limit": _limits(1, 2000),
         },
     ),

@@ -210,6 +210,23 @@ def test_bridge_client_explain_sends_only_the_given_selectors():
     assert captured[0]["payload"] == {"label": "start", "limit": 5, "variables": ["day"]}
 
 
+def test_bridge_client_explain_sends_an_empty_variables_list_for_the_bridge_to_refuse():
+    token = "explain-token"
+    captured = []
+
+    def handler(line, conn):
+        captured.append(json.loads(line))
+        conn.sendall(b'{"ok": true}\n')
+
+    thread, port, sock = _start_test_server(handler)
+    client = BridgeClient(BridgeConfig(port=port, token=token))
+
+    client.explain(variables=[])
+
+    thread.join(timeout=1.0)
+    assert captured[0]["payload"] == {"variables": []}
+
+
 def test_bridge_client_load_slot_helper():
     token = "load-token"
     captured = {}
