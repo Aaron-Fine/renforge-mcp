@@ -546,6 +546,18 @@ versioning.
   its next progression repeat lines already reported.
 - `renforge_get_errors` includes `bridge.error` events (a bridge fault in an
   engine callback), which it skipped while moving its cursor past them.
+- `renforge_explain(id=...)` resolves observe's control id before a
+  published UI-element id, so a widget published under the same string
+  (`hub/door`) no longer takes another control's lookup. It traces a shown
+  control through the screen variant Ren'Py shows (the first of
+  `config.variants` that defines it), not the variant-less one; a static
+  `screen=` lookup still lists the variant-less definition. A name local to
+  a used screen (a parameter, say) is left out of `values` only for that
+  screen's conditions: the host's own read of the store variable is
+  reported.
+- A progression start whose `timeout` ran out while the bridge read the
+  start frame is refused `expired` before preferences or the timer change,
+  with or without `expires_at`.
 - `renforge_select_choice`, `renforge_click_element`,
   `renforge_hover_element` and `renforge_act` refuse a control with
   neither an action to run nor a point to click (`no pointer target`,

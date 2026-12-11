@@ -168,7 +168,7 @@ def test_explain_control_location_not_in_any_screen(running_bridge):
 
 def test_explain_control_surfaces_resolver_errors(running_bridge):
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (None, None, {"ok": False, "error": "no UI element matching None/'door'"})
+        lambda payload, action, **_kwargs: (None, None, {"ok": False, "error": "no UI element matching None/'door'"})
     )
 
     reply = running_bridge.client.explain(id="door")
@@ -234,9 +234,9 @@ def _count_screen_lookups(running_bridge, monkeypatch):
     named = running_bridge.globs["_renforge_explain_screen_named"]
     calls = []
 
-    def spy(name):
+    def spy(name, *args, **kwargs):
         calls.append(name)
-        return named(name)
+        return named(name, *args, **kwargs)
 
     monkeypatch.setitem(running_bridge.globs, "_renforge_explain_screen_named", spy)
     return calls
@@ -434,7 +434,7 @@ def test_explain_control_finds_a_statement_in_a_use_block(running_bridge):
 def test_explain_control_with_no_widget_and_no_source_has_no_statement(running_bridge):
     _control_fixture(running_bridge, widget=None, screens={})
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (types.SimpleNamespace(widget=None), {"id": "door", "source": None}, None)
+        lambda payload, action, **_kwargs: (types.SimpleNamespace(widget=None), {"id": "door", "source": None}, None)
     )
 
     reply = running_bridge.client.explain(id="door")
@@ -693,7 +693,7 @@ def _control_fixture(running_bridge, *, widget, screens=None):
     element = {"id": "door", "text": "Door", "screen": "rf_hub", "source": "game/screens.rpy:9"}
     focus = types.SimpleNamespace(widget=widget)
     running_bridge.globs["_renforge_resolve_ui_element"] = (
-        lambda payload, action: (focus, element, None)
+        lambda payload, action, *_args, **_kwargs: (focus, element, None)
     )
     _set_screens(running_bridge, screens or {})
 
@@ -869,3 +869,45 @@ def test_explain_control_with_no_widget_uses_its_recorded_source(running_bridge)
 
     assert reply["statement"]["line"] == 9
     assert reply["conditions"] == ["if rf_stage >= 3", "for i in range(10)"]
+
+
+def test_explain_control_traces_the_host_variant_the_game_shows(running_bridge):
+    """Ren'Py shows the first variant in config.variants: the trace follows that one, not the default."""
+    f = "game/screens.rpy"
+    shared = _script_node("SLDisplayable", "game/common.rpy", 2, name="textbutton", positional=["'Shared'"],
+                          keyword=[], children=[], location=("game/common.rpy", 2))
+    common = _screen(("game/common.rpy", 1), ast=_node("SLScreen", children=[shared]))
+    default_hub = _screen((f, 1), ast=_node("SLScreen", children=[]))
+    touch_hub = _screen((f, 10), ast=_node("SLScreen", children=[_if("unlocked", _use("rf_common", 12), line=11)]))
+    widget = types.SimpleNamespace(_main=types.SimpleNamespace(_location=("game/common.rpy", 2)))
+    _control_fixture(running_bridge, widget=widget, screens={
+        ("rf_common", None): common, ("rf_hub", None): default_hub, ("rf_hub", "touch"): touch_hub})
+    running_bridge.renpy.config.variants = ["touch", None]
+    running_bridge.renpy.store.unlocked = True
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["if unlocked", "use rf_common"]
+    assert reply["values"] == {"unlocked": True}
+    # A static screen lookup still lists the variant-less definition.
+    assert running_bridge.client.explain(screen="rf_hub")["variant"] is None
+
+
+def test_a_child_parameter_does_not_hide_the_hosts_store_read(running_bridge):
+    """``if unlocked`` in the host reads the store even when the used screen has a parameter ``unlocked``."""
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Row'"], keyword=[],
+                          children=[], location=(f, 22))
+    child = _screen((f, 21), parameters=types.SimpleNamespace(parameters={"unlocked": object()}),
+                    ast=_node("SLScreen", children=[_if("unlocked and ready", button, line=23)]))
+    hub = _screen((f, 1), ast=_node("SLScreen", children=[_if("unlocked", _use("rf_child", 3))]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): hub, ("rf_child", None): child})
+    store = running_bridge.renpy.store
+    store.unlocked, store.ready = True, 7
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["if unlocked", "use rf_child", "if unlocked and ready"]
+    # The host's read of the store is reported; the child's parameter is not read from it.
+    assert reply["values"] == {"unlocked": True, "ready": 7}

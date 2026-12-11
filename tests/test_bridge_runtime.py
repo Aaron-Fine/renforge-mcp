@@ -3252,6 +3252,24 @@ def test_a_canonical_control_id_wins_over_a_widget_named_the_same(running_bridge
     assert error is None and element is door, error
 
 
+def test_explain_resolves_an_observed_control_id_before_a_published_id(running_bridge, monkeypatch):
+    """explain takes observe's control id: a widget published as ``hub/door`` does not take ``hub/door``."""
+    resolve = running_bridge.globs["_renforge_resolve_ui_element"]
+    door = {"id": "door", "widget_id": "door", "control_id": "hub/door", "screen": "hub"}
+    named = {"id": "hub/door", "widget_id": "hub/door", "control_id": "hub/hub/door", "screen": "hub"}
+    elements = [(types.SimpleNamespace(widget=None), door), (types.SimpleNamespace(widget=None), named)]
+    order = running_bridge.globs["_RENFORGE_EXPLAIN_ID_ORDER"]
+    _focus, element, error = resolve({"id": "hub/door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # A published id or widget name no control id matches still resolves.
+    _focus, element, error = resolve({"id": "door"}, "explain", elements, keys=order)
+    assert error is None and element is door
+    # The explain handler uses that order.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_focusable_elements", lambda *a, **k: list(elements))
+    reply = running_bridge.client.explain(id="hub/door")
+    assert reply["control"]["id"] == "hub/door" and reply["control"]["widget_id"] == "door", reply
+
+
 def test_hit_test_reports_topmost_focusable(running_bridge):
     elements = running_bridge.client.list_ui_elements()
     target = elements[0]
@@ -8257,6 +8275,9 @@ def test_act_key_is_physical_and_refused_when_the_interaction_changed(running_br
 
 def test_bounded_native_skip_lease_restores_state_when_its_deadline_passes(running_bridge, monkeypatch):
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    # This test ticks progression by hand; the main-thread pump could end the
+    # lease first and leave the restore half done when the tick returns.
+    running_bridge.stop_pump()
     bridge.progression["deadline"] = 0
     running_bridge.globs["_renforge_progress_tick"]()
     assert bridge.progression["stop"] == "timeout"
@@ -8755,6 +8776,35 @@ def test_the_lease_deadline_counts_from_before_the_start_observation(running_bri
     else:
         assert result["ok"], result
         assert bridge.progression["deadline"] == start + 5
+
+
+@pytest.mark.parametrize("observe_cost,expected", [(0.03, "lease"), (0.06, "expired")])
+def test_a_start_whose_timeout_ran_out_during_its_observation_is_expired(running_bridge, monkeypatch,
+                                                                        observe_cost, expected):
+    """Without ``expires_at`` too, a start whose own timeout ended while the frame was read changes nothing."""
+    bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
+    running_bridge.client.progression("stop", "owner")
+    # The handler is called directly below; the pump must not tick it meanwhile.
+    running_bridge.stop_pump()
+    clock = _BridgeClock()
+    monkeypatch.setitem(running_bridge.globs, "_rfb__renforge_time", clock)
+
+    def slow_observe(*_args, **_kwargs):
+        clock.now += observe_cost
+        return dict(raw)
+
+    monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", slow_observe)
+    start = clock.now
+    result = running_bridge.globs["_renforge_h_progression"]({
+        "action": "start", "id": "late", "interaction": raw["interaction"], "max_steps": 2, "timeout": 0.05})
+    if expected == "expired":
+        assert result == {"ok": False, "error": "expired"}
+        assert not renpy.store._preferences.skip_unseen
+        assert renpy.config.skipping is None
+        assert bridge.progression is None or bridge.progression["id"] != "late"
+    else:
+        assert result["ok"], result
+        assert bridge.progression["deadline"] == start + 0.05
 
 
 def test_native_skip_checks_a_line_once_unless_its_screens_rebuild(running_bridge, monkeypatch):
