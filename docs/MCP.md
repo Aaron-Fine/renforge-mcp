@@ -720,11 +720,12 @@ and `truncated` says when it cut the reply short.
 
 To check that what is on screen fits the playthrough, results for a label,
 screen, control, or source carry `values`: the current values of the plain
-variables their conditions read (a screen's loop variables, parameters and
-`default` names belong to the screen, not the store, and are left out), with
-`values_truncated` naming any value cut short, or left out once the reply's
-values reach 16 MiB encoded (read those alone). A name whose read fails is
-left out of `values`. `variables=["day", "player.day"]` reads named store
+variables their conditions read. A screen's loop variables, parameters and
+`default` names belong to the screen, not the store, and are left out; when
+no variable could be read there is no `values` key. `values_truncated`
+names any value cut short, or left out once the reply's values reach 16 MiB
+encoded (read those alone). A name whose read fails is left out of
+`values`. `variables=["day", "player.day"]` reads named store
 variables or dotted fields directly. Pass `variables` alone: combined with
 `label`, `screen`, `id`, `source`, `search` or `query` it is refused. It
 reads at most 100 names, and stops once its values reach 16 MiB encoded;
@@ -757,7 +758,9 @@ object, 3 levels deep (a deeper container shows as `<list: N entries>`),
 as `<...>`); an int wider than 1024 bits shows as `<int: N bits>`.
 A container that contains itself shows `<cycle>` where it repeats. A long
 top-level container adds its `size`, and `truncated: true` with `cut` (the
-paths cut short) says what was left out; read any key by path. A dotted path
+paths cut short) says what was left out. A string key that is a plain
+name can be read by path (`flags.scene_a`); other keys, such as
+`"scene-a"` or `3`, cannot, since a path is dotted names. A dotted path
 never steps into a module or a private (`_`) field after its first name, so
 `renpy.os.environ` is refused; dict keys may start with `_`.
 
@@ -822,7 +825,7 @@ never steps into a module or a private (`_`) field after its first name, so
 | --- | --- |
 | `renforge_eval` | Evaluate a Python expression in `store`. Use for diagnosis and development only. Open-world: requires `authorize=true` when `RENFORGE_POLICY=enforce`. |
 | `renforge_inspect_screen` | Inspect whether a screen is active and, when shown, return its layer, JSON-safe scope, and passed arguments. |
-| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
+| `renforge_explain` | Explain where game content is defined and what it does, read from the running game's loaded syntax trees without evaluating anything. Works for `.rpa`/`.rpyc`-only games. No selector returns an index of labels and screens with `file:line` (filtered by a `query` name substring) and file counts; `label` lists a label's statements; `screen` lists a screen's displayable tree; `id` (a control from `renforge_observe`) or `source` (a `file:line` from a control or input candidate) returns the statement there, its keyword arguments, and the enclosing `if`/`for`/`use` conditions; `search` finds text in every loaded statement. Results for a label, screen, id, or source carry `values` (the plain variables their conditions read, when any could be read), and `variables` reads named store variables or dotted fields as data. Bounded by `limit`; see [Explain](#explain). |
 | `renforge_get_var` | Read a store variable. |
 | `renforge_set_var` | Write a store variable. |
 | `renforge_poll_events` | Read label, dialogue, exception, and business events (`quick_save.completed`, `skip.stopped`, …) from a cursor. Events may carry `correlation_id` and `timestamp`. |

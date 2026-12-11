@@ -483,8 +483,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "returns the statement there, its keyword arguments, and the if/for/use conditions enclosing it. "
             "`search` finds text in every loaded statement (dialogue, Python source, conditions, menu choices, "
             "jump targets) and returns file:line with the enclosing label, e.g. to find what gates a message. "
-            "Results for a label, screen, id, or source also carry `values`: the current values of the plain "
-            "variables their conditions read (`values_truncated` names those cut short). `variables` reads named "
+            "Results for a label, screen, id, or source also carry `values` when any could be read: the current "
+            "values of the plain variables their conditions read (`values_truncated` names those cut short). "
+            "`variables` reads named "
             "store variables or dotted fields (`player.day`, `persistent.seen_intro`) as data, so what is on screen "
             "can be checked against the state of the playthrough. Values are read without running game code: "
             "attributes come from the instance and class namespaces, so no function, method, property or "
@@ -494,8 +495,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "shows as `<type>`. Each value lists at most 40 entries per "
             "container, 3 levels deep, 200 characters per string or dict key, and 400 values in all (an int wider "
             "than 1024 bits shows as `<int: N bits>`); a long top-level "
-            "container adds `size`, and `truncated` with `cut` names what was cut short (read a key by path: "
-            "`flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
+            "container adds `size`, and `truncated` with `cut` names what was cut short (a string key that is a "
+            "plain name can be read by path: `flags.scene_a`). A name that cannot be read is an error entry of its own. Output is bounded by `limit`."
         ),
         annotations=_ann(
             readOnlyHint=True,
