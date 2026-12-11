@@ -4981,10 +4981,18 @@ init python:
         if not actions:
             return False
         # FileTakeScreenshot captures the save thumbnail just before a game
-        # opens its menu, even a custom one such as Show("pause_menu").
+        # opens its menu, even a custom one such as Show("pause_menu"). With
+        # it, the screen-opening actions are that menu; whatever else the
+        # list runs (a Jump, say) is judged as usual.
         if any(type(action).__name__ == "FileTakeScreenshot" and _renforge_engine_class(type(action))
                for action in actions):
-            return True
+            actions = [action for action in actions
+                       if not (type(action).__name__ in ("FileTakeScreenshot", "Show", "ShowMenu", "ToggleScreen")
+                               and _renforge_engine_class(type(action)))]
+            if not [action for action in actions
+                    if not (type(action).__name__ in _RENFORGE_NEUTRAL_ACTIONS
+                            and _renforge_engine_class(type(action)))]:
+                return True
         # SensitiveIf/SelectedIf only set a button's state, and a click sound
         # (Play("sound", ...)) only plays; neither makes a menu button a story
         # decision.

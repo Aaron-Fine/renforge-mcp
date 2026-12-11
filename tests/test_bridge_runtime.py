@@ -6609,33 +6609,17 @@ def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):
     assert [control['text'] for control in snapshot['controls']] == ['Team A']
 
 
-def test_an_action_list_that_takes_a_save_screenshot_is_menu_chrome(running_bridge):
+def test_engine_chrome_action_table(running_bridge):
+    """Which engine action lists are interface chrome rather than a story decision."""
     globs = running_bridge.globs
-
-    class Action:
-        pass
-
-    namespace = {"Action": Action}
-    exec(compile("class FileTakeScreenshot(Action):\n    def __call__(self):\n        return None\n",
-                 "renpy/common/00action_file.rpy", "exec"), namespace)
-
-    class Show(Action):
-        def __call__(self):
-            return None
-
     chrome = globs["_renforge_engine_chrome_action"]
-    assert chrome([namespace["FileTakeScreenshot"](), Show()]) is True
-    assert chrome([Show()]) is False
-
-
-def test_a_click_sound_does_not_make_a_menu_button_a_decision(running_bridge):
-    """Menu buttons that each run Play("sound", ...) before their real action."""
-    chrome = running_bridge.globs["_renforge_engine_chrome_action"]
     namespace = {}
     source = "".join("class %s(object):\n    screen = 'load'\n    def __call__(self):\n        return None\n" % name
-                     for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
+                     for name in ("Play", "ShowMenu", "OpenURL", "Jump", "FileTakeScreenshot"))
     exec(compile(source, "renpy/common/00action_audio.rpy", "exec"), namespace)
-    play, show_menu, open_url, jump = (namespace[name]() for name in ("Play", "ShowMenu", "OpenURL", "Jump"))
+    play, show_menu, open_url, jump, shot = (namespace[name]() for name in (
+        "Play", "ShowMenu", "OpenURL", "Jump", "FileTakeScreenshot"))
+    # Menu buttons that each run Play("sound", ...) before their real action.
     assert chrome([play, show_menu]) is True
     assert chrome([play, open_url]) is True
     assert chrome([play, jump]) is False
@@ -6644,11 +6628,19 @@ def test_a_click_sound_does_not_make_a_menu_button_a_decision(running_bridge):
     source = "".join("class %s(object):\n    screen = 'x'\n    def __call__(self):\n        return None\n" % name
                      for name in ("Skip", "Show"))
     exec(compile(source, "renpy/common/00action_other.rpy", "exec"), namespace)
-    assert chrome([namespace["Show"](), namespace["Skip"]()]) is True
-    assert chrome([namespace["Show"]()]) is False  # showing a screen alone is gameplay
+    show = namespace["Show"]()
+    assert chrome([show, namespace["Skip"]()]) is True
+    assert chrome([show]) is False  # showing a screen alone is gameplay
     # Ren'Py runs nested action lists: action [Play(...)], OpenURL(...)
-    action_list = running_bridge.globs["_renforge_action_list"]
+    action_list = globs["_renforge_action_list"]
     assert chrome(action_list(([play], open_url))) is True
+    # The save thumbnail is taken before a menu opens, even a game's own
+    # (Show("pause_menu")); beside a story action it is not chrome.
+    assert chrome([shot]) is True
+    assert chrome([shot, show]) is True
+    assert chrome([shot, show_menu]) is True
+    assert chrome([shot, jump]) is False
+    assert chrome([shot, show, jump]) is False
 
 
 def test_observe_reports_whether_the_statement_was_seen(running_bridge):
