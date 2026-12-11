@@ -2125,6 +2125,99 @@ def test_import_stops_reading_a_slot_iterable_past_the_limit(tmp_path: Path) -> 
     assert len(consumed) == save_isolation.SELECTOR_MAX_SLOTS + 1
 
 
+def _module_os_without(monkeypatch, module, **overrides) -> None:
+    """Swap *module*'s own ``os`` for a copy with *overrides*; the real os stays as it is."""
+    import types
+
+    names = {name: value for name, value in vars(os).items() if name not in overrides}
+    names.update({name: value for name, value in overrides.items() if value is not None})
+    monkeypatch.setattr(module, "os", types.SimpleNamespace(**names))
+
+
+def test_a_session_root_must_exist_as_a_real_folder(tmp_path: Path, monkeypatch) -> None:
+    # On every OS: a missing root, a file, or a link/junction in the root's
+    # place is not a session root, so storage there counts as the player's.
+    import stat
+    import tempfile
+    from types import SimpleNamespace
+
+    import renforge.save_isolation as save_isolation
+
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    root = tmp_path / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+    (tmp_path / "renforge-session-file").write_text("", encoding="utf-8")
+    assert save_isolation._session_root_is_ours(tmp_path / "renforge-session-file") is False
+
+    # A Windows junction reads as a folder with the reparse-point attribute.
+    class _Junction:
+        def lstat(self):
+            return SimpleNamespace(
+                st_mode=stat.S_IFDIR | 0o700,
+                st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT,
+                st_uid=root.lstat().st_uid,
+            )
+
+    assert save_isolation._session_root_is_ours(_Junction()) is False  # type: ignore[arg-type]
+
+    # Without getuid (Windows) the owner is not compared, but the rest still is.
+    _module_os_without(monkeypatch, save_isolation, getuid=None)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.path_in_session_root(tmp_path / "renforge-session-missing" / "saves") is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_linked_session_root_is_not_a_session_root(tmp_path: Path) -> None:
+    from renforge.save_isolation import _session_root_is_ours
+
+    real = tmp_path / "real"
+    real.mkdir()
+    linked = tmp_path / "renforge-session-linked"
+    linked.symlink_to(real, target_is_directory=True)
+    assert _session_root_is_ours(linked) is False
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_a_path_that_reaches_a_session_root_through_a_link_is_not_in_it(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # Whoever owns the link can point it elsewhere after the check, so only
+    # a path that names the root itself counts.
+    import tempfile
+
+    import renforge.save_isolation as save_isolation
+
+    temp = tmp_path / "temp"
+    monkeypatch.setattr(tempfile, "tempdir", str(temp))
+    root = temp / "renforge-session-x"
+    (root / "saves").mkdir(parents=True)
+    assert save_isolation.path_in_session_root(root / "saves") is True
+    assert save_isolation.location_is_renforge_owned(root / "saves") is True
+
+    (temp / "alias").symlink_to(root, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "alias" / "saves") is False
+    # The fork's owned-location check asks with the path as given, too.
+    assert save_isolation.location_is_renforge_owned(temp / "alias" / "saves") is False
+    (temp / "up").symlink_to(temp, target_is_directory=True)
+    assert save_isolation.path_in_session_root(temp / "up" / root.name / "saves") is False
+    (root / "inner").symlink_to(root / "saves", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "inner") is False
+
+    # `..` after a link collapses to a path inside the root, but still passes
+    # through the link.
+    (root / "child").mkdir()
+    (root / "hop").symlink_to(root / "child", target_is_directory=True)
+    assert save_isolation.path_in_session_root(root / "hop" / ".." / "saves") is False
+
+    # The temp dir itself may be named through a link, as on macOS.
+    (tmp_path / "named").symlink_to(temp, target_is_directory=True)
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "named"))
+    assert save_isolation.path_in_session_root(tmp_path / "named" / root.name / "saves") is True
+    assert save_isolation.path_in_session_root(root / "saves") is True
+
+
 @pytest.mark.skipif(not hasattr(os, "getuid"), reason="POSIX ownership")
 def test_a_session_root_another_user_made_is_not_renforge_owned(tmp_path: Path, monkeypatch) -> None:
     # The shared temp dir lets anyone make a renforge-session-* folder;

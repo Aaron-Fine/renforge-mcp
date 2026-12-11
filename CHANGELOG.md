@@ -526,6 +526,10 @@ versioning.
 
 ### Fixed
 
+- A save location or HOME a game reports counts as a session root only when
+  its path names the root itself: one that reaches it through a link, or is
+  spelled with `..`, is the player's. A session root must be a real folder
+  (not a link or Windows junction) on every OS.
 - `renforge_mod` writes work when the project path goes through a symlink
   (a linked games library, macOS `/var`, `/home` -> `/var/home`); only links
   under `game/` are refused. `write` no longer takes over a file it did not
