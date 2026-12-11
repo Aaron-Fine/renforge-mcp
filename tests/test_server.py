@@ -2113,7 +2113,11 @@ def test_screenshot_tools_without_a_running_game_return_the_code(tmp_path) -> No
             shot = await client.call_tool("renforge_screenshot", {"project_path": str(tmp_path)})
             diff = await client.call_tool(
                 "renforge_diff_screenshots", {"project_path": str(tmp_path), "before_path": "before.png"})
-            return shot, diff
+            capture = await client.call_tool(
+                "renforge_capture_screenshot", {"project_path": str(tmp_path), "name": "shot"})
+            found = await client.call_tool(
+                "renforge_find_image_on_screen", {"project_path": str(tmp_path), "template_path": "before.png"})
+            return shot, diff, capture, found
 
     for result in asyncio.run(_call()):
         payload = json.loads(next(b.text for b in result.content if b.type == "text"))

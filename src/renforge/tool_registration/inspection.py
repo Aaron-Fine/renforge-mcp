@@ -297,7 +297,10 @@ def build_wrappers(context):
                 raise ValueError("width and height must be non-negative")
             if (crosshair_x < 0) != (crosshair_y < 0):
                 raise ValueError("crosshair_x and crosshair_y must be provided together")
-            png = live.screenshot_png(project_path, width=width, height=height)
+            try:
+                png = live.screenshot_png(project_path, width=width, height=height)
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             if crop_width or crop_height or crop_x or crop_y or scale != 1.0:
                 from ..image_ops import transform_png
                 png = transform_png(png, crop_x=crop_x, crop_y=crop_y,
@@ -374,7 +377,10 @@ def build_wrappers(context):
                 raise ValueError("region_width and region_height must be provided together")
             if (region_x or region_y) and not (region_width and region_height):
                 raise ValueError("region coordinates require region_width and region_height")
-            screenshot = live.screenshot_png(project_path)
+            try:
+                screenshot = live.screenshot_png(project_path)
+            except BridgeNotRunningError as exc:
+                return {"ok": False, "code": exc.code, "error": str(exc)}
             template = Path(template_path).expanduser()
             if not template.is_absolute():
                 template = Path(project_path).expanduser() / template
