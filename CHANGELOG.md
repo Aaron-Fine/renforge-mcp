@@ -526,6 +526,11 @@ versioning.
 
 ### Fixed
 
+- A failed launch's cleanup retries its session folder as well as the
+  bridge files within the reaper's 60-second bound and logs what it could
+  not remove; an interrupted exclusive write keeps the original error when
+  the partial file cannot be removed; the dashboard names an incomplete
+  stop (`live_stop_incomplete`).
 - `renforge_translation_stats`, `renforge_generate_translations` and
   `renforge_export_dialogue` refuse an invalid language before any SDK
   lookup or download; no-follow reads open non-blocking, so a file swapped

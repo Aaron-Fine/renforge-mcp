@@ -108,21 +108,6 @@ def test_write_json_atomic_nofollow_still_writes_inside_real_directory(tmp_path:
     assert path.read_text(encoding="utf-8") == '{"ok":true}'
 
 
-def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
-    # A truncated bridge file fails its digest check and blocks later launches.
-    from renforge.util import files
-
-    target = tmp_path / "zzrenforge_bridge_x.rpy"
-
-    def interrupted(_fd: int) -> None:
-        raise KeyboardInterrupt
-
-    monkeypatch.setattr(files.os, "fsync", interrupted)
-    with pytest.raises(KeyboardInterrupt):
-        files.write_exclusive_bytes(target, b"payload")
-    assert not target.exists()
-
-
 def _source_fd(path: Path) -> tuple[int, os.stat_result]:
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0))
     return fd, os.fstat(fd)
@@ -645,6 +630,49 @@ def test_windows_read_chains_open_the_anchor_without_list_access(
         assert access & files_module._WIN_FILE_TRAVERSE and access & files_module._WIN_FILE_READ_ATTRIBUTES
 
 
+_WIN_READ = (
+    files_module._WIN_FILE_TRAVERSE
+    | files_module._WIN_FILE_READ_ATTRIBUTES
+    | files_module._WIN_SYNCHRONIZE
+)
+_WIN_DEFAULT = _WIN_READ | files_module._WIN_FILE_LIST_DIRECTORY
+_WIN_ADD = files_module._WIN_FILE_ADD_FILE | files_module._WIN_FILE_ADD_SUBDIRECTORY
+
+
+@pytest.mark.parametrize(("access", "writable", "expected"), [
+    (None, False, _WIN_DEFAULT),
+    (_WIN_READ, False, _WIN_READ),
+    (_WIN_READ, True, _WIN_READ | _WIN_ADD),
+    (None, True, _WIN_DEFAULT | _WIN_ADD),
+])
+def test_windows_directory_open_passes_the_chosen_access_to_createfile(
+    monkeypatch: pytest.MonkeyPatch, access: int | None, writable: bool, expected: int
+) -> None:
+    requested: list[int] = []
+
+    class _CreateFileW:
+        def __call__(self, _path, desired_access, *_rest):
+            requested.append(desired_access)
+            return 7
+
+    class _Kernel32:
+        CreateFileW = _CreateFileW()
+
+    class _Info:
+        dwFileAttributes = files_module._WIN_FILE_ATTRIBUTE_DIRECTORY
+
+    monkeypatch.setattr(files_module, "_win_advapi_kernel", lambda: (_Kernel32(), None))
+    monkeypatch.setattr(files_module, "_win_reject_reparse_handle", lambda *_a, **_k: _Info)
+
+    handle = files_module._open_directory_nofollow_windows(
+        Path("/Program Files"), writable=writable, access=access
+    )
+
+    assert handle == 7
+    assert requested == [expected]
+    assert requested[0] & files_module._WIN_SYNCHRONIZE
+
+
 def test_windows_nt_failures_keep_the_errors_callers_tell_apart() -> None:
     missing = files_module._win_nt_status_error(-0x3FFFFFCC, "NtCreateFile failed", "a.save")
     assert isinstance(missing, FileNotFoundError)
@@ -835,3 +863,45 @@ def test_a_file_swapped_for_a_fifo_before_the_open_is_refused_without_waiting(
 
     with pytest.raises(OSError):
         files_module._open_regular_nofollow(target)
+
+
+class _OsWithFsync:
+    """``os`` as ``files_module`` sees it, with fsync replaced.
+
+    Patched on the module only, so no other code (or thread) sees it.
+    """
+
+    def __init__(self, fsync) -> None:
+        self.fsync = fsync
+
+    def __getattr__(self, name: str):
+        return getattr(os, name)
+
+
+def _interrupted_fsync(_fd: int) -> None:
+    raise KeyboardInterrupt
+
+
+def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, monkeypatch) -> None:
+    # A truncated bridge file fails its digest check and blocks later launches.
+    target = tmp_path / "zzrenforge_bridge_x.rpy"
+
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(target, b"payload")
+    assert not target.exists()
+
+
+def test_an_exclusive_write_keeps_the_interrupt_when_the_partial_file_is_held(
+    tmp_path: Path, monkeypatch
+) -> None:
+    # On Windows a scanner can hold the new file open: the failed removal used
+    # to replace the KeyboardInterrupt with a PermissionError.
+    class _HeldPath(type(Path())):
+        def unlink(self, missing_ok: bool = False) -> None:
+            raise PermissionError("file is held open")
+
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
+    monkeypatch.setattr(files_module, "Path", _HeldPath)
+    with pytest.raises(KeyboardInterrupt):
+        files_module.write_exclusive_bytes(tmp_path / "zzrenforge_bridge_x.rpy", b"payload")

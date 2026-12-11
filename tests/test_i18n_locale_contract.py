@@ -407,6 +407,8 @@ def test_every_dashboard_error_code_has_a_message() -> None:
     server = (REPO_ROOT / "src" / "renforge" / "ui" / "server.py").read_text(encoding="utf-8")
     # Every quoted code on a `code=` line, including both arms of a conditional.
     codes = {code for line in re.findall(r'\bcode=(.*)', server) for code in re.findall(r'"([a-z_]+)"', line)}
+    # A route that answers 200 can still name an error code for the dashboard.
+    codes.update(re.findall(r'"error_code": "([a-z_]+)"', server))
     # A templated code takes its field names from the nearest loop above it.
     loops = list(re.finditer(r'for field, \w+ in \((.*)\):', server))
     for template in re.finditer(r'code=f"([a-z_]*)\{field\}([a-z_]*)"', server):

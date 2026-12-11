@@ -490,10 +490,12 @@ def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None
             handle.flush()
             os.fsync(handle.fileno())
     except BaseException:
-        # A partial bridge file would fail its digest check and block later launches.
+        # A partial bridge file would fail its digest check and block later
+        # launches, so an interrupt removes it too. A removal that fails must
+        # not replace the error (or the KeyboardInterrupt) that got here.
         try:
             target.unlink()
-        except FileNotFoundError:
+        except OSError:
             pass
         raise
 
@@ -2030,7 +2032,9 @@ def _open_directory_nofollow_windows(
     """Open a directory by path without following a reparse point.
 
     *access* replaces the default list, traverse and read-attributes rights
-    (a read-only chain asks for list access only where it lists).
+    (a read-only chain asks for list access only where it lists). It must
+    include ``SYNCHRONIZE``; *writable* adds the add-file and add-folder
+    rights to it.
     """
     import ctypes
     from ctypes import wintypes
