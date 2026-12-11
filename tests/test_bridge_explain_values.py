@@ -548,3 +548,43 @@ def test_a_huge_int_is_a_marker_not_a_failed_reply(running_bridge):
     assert got["big"]["value"] == "<int: %d bits>" % (10 ** 5000).bit_length()
     assert got["big"]["truncated"] is True
     assert got["small"] == {"value": 12}
+
+
+def test_an_enum_name_is_read_without_comparing_a_game_key_that_shares_its_hash(running_bridge):
+    import enum
+
+    calls = []
+
+    class Alias:
+        def __hash__(self):
+            return hash("_name_")
+
+        def __eq__(self, other):
+            calls.append("eq")
+            return False
+
+    class Mood(enum.Enum):
+        CALM = 1
+
+    fields = {Alias(): 0}
+    fields.update(Mood.CALM.__dict__)  # building the dict compares the two keys once
+    Mood.CALM.__dict__ = fields
+    calls.clear()
+    running_bridge.renpy.store.mood = Mood.CALM
+
+    got = running_bridge.client.explain(variables=["mood"])["variables"]
+
+    assert got["mood"] == {"value": "Mood.CALM"}
+    assert calls == []
+
+
+def test_dict_keys_cut_to_the_same_text_stay_within_the_cap_and_name_their_cut_path(running_bridge):
+    long_list = list(range(50))
+    running_bridge.renpy.store.notes = {"k" * 300 + "a": long_list, "k" * 300 + "b": long_list}
+
+    got = running_bridge.client.explain(variables=["notes"])["variables"]["notes"]
+
+    keys = list(got["value"])
+    assert len(keys) == 2 and keys[1].endswith(" (2)")
+    assert all(len(key) <= 200 for key in keys), [len(key) for key in keys]
+    assert got["cut"] == ["notes.%s" % key for key in keys]
