@@ -573,60 +573,70 @@ def test_save_slot_listing_ignores_a_linked_sidecar(fork_project: Path, tmp_path
     assert [item["extra_info"] for item in listed["slots"]] == [""]
 
 
-def _link_folder(link: Path, target: Path) -> None:
-    try:
-        os.symlink(target, link, target_is_directory=True)
-    except OSError:
-        pytest.skip("symlinks are not available")
+# --- each folder is walked once ---------------------------------------------
 
 
-@pytest.mark.parametrize("reverse", [False, True])
-def test_a_link_to_a_folder_holding_another_links_target_is_still_walked(tmp_path, monkeypatch, reverse) -> None:
-    """tl/french/a leads to shared/sub and tl/french/b to shared: whichever is walked first, shared/other.rpy is read.
+def test_walk_project_walks_each_real_folder_once(tmp_path: Path) -> None:
+    """Links to folders inside game/ add no work: each real folder is walked once, under its own path.
 
-    Walking a's target once marked shared as covered, so b was pruned as a
-    loop although shared had never been walked.
+    A link to a nested folder is listed with its parent, before the parent
+    is walked, so without the rule both the link and the plain path walked
+    it; a chain of links to ever deeper folders walked the deepest one once
+    per link.
     """
-    import renforge.util.files as files
-    from renforge.translation import list_translation_strings
+    game = _game(tmp_path / "project")
+    chain = game.joinpath(*(f"d{i}" for i in range(8)))
+    chain.mkdir(parents=True)
+    for index in range(50):
+        (chain / f"s{index}.rpy").write_text("label x:\n", encoding="utf-8")
+    folder = game
+    for depth in range(8):
+        folder = folder / f"d{depth}"
+        _link_folder(game / f"l{depth}", folder)
+    for sibling in range(4):
+        (game / f"a{sibling}" / "b").mkdir(parents=True)
+        (game / f"a{sibling}" / "b" / "s.rpy").write_text("label y:\n", encoding="utf-8")
+        _link_folder(game / f"link{sibling}", game / f"a{sibling}" / "b")
 
-    root = tmp_path / "proj"
-    shared = root / "game" / "shared"
+    walked = [(Path(folder), names) for folder, _dirs, names in files.walk_project(game, game)]
+    folders = [path.relative_to(game).as_posix() for path, _names in walked]
+    assert len(folders) == len(set(folders)) == 1 + 8 + 4 * 2, folders
+    assert not any(part.startswith("l") for path in folders for part in path.split("/")), folders
+    assert sum(len(names) for _path, names in walked) == 1 + 50 + 4
+
+
+@pytest.mark.parametrize("reverse", [False, True], ids=["sub-first", "shared-first"])
+def test_a_link_to_a_folder_holding_another_links_target_is_still_walked(
+    tmp_path: Path, monkeypatch, reverse: bool
+) -> None:
+    """tl/french/a leads to shared/sub and tl/french/b to shared: in either order, all of shared is read once."""
+    root = tmp_path / "project"
+    game = _game(root)
+    shared = game / "shared"
     (shared / "sub").mkdir(parents=True)
-    (shared / "other.rpy").write_text(
-        'translate french other_line:\n    # e "Hello"\n    e "Bonjour"\n', encoding="utf-8")
-    (shared / "sub" / "inner.rpy").write_text(
-        'translate french inner_line:\n    # e "Bye"\n    e "Salut"\n', encoding="utf-8")
-    french = root / "game" / "tl" / "french"
+    (shared / "other.rpy").write_text('translate french other_line:\n    e "Bonjour"\n', encoding="utf-8")
+    (shared / "sub" / "inner.rpy").write_text('translate french inner_line:\n    e "Salut"\n', encoding="utf-8")
+    french = game / "tl" / "french"
     french.mkdir(parents=True)
     _link_folder(french / "a", shared / "sub")
     _link_folder(french / "b", shared)
-
     real_walk = os.walk
 
     def ordered_walk(top, *args, **kwargs):
         for current, dirs, names in real_walk(top, *args, **kwargs):
-            dirs.sort(reverse=reverse)  # in place: os.walk descends in this order
+            dirs.sort(reverse=reverse)  # in place: the links are seen in this order
             yield current, dirs, names
 
     monkeypatch.setattr(files.os, "walk", ordered_walk)
-
-    ids = [entry["id"] for entry in list_translation_strings(root, "french")]
-
-    # sub may be listed once more through the other link, never left out.
-    assert set(ids) == {"inner_line", "other_line"}
-    assert ids.count("other_line") == 1 and ids.count("inner_line") <= 2
+    ids = sorted(entry["id"] for entry in list_translation_strings(root, "french"))
+    assert ids == ["inner_line", "other_line"]
 
 
-def test_a_link_back_to_a_folder_holding_the_walk_is_still_a_loop(tmp_path) -> None:
-    from renforge.util.files import walk_project
-
-    game = tmp_path / "proj" / "game"
-    (game / "tl" / "french").mkdir(parents=True)
-    (game / "tl" / "french" / "x.rpy").write_text("label x:\n    return\n", encoding="utf-8")
-    _link_folder(game / "tl" / "french" / "up", game / "tl")
-    _link_folder(game / "tl" / "french" / "top", game)
-
-    walked = [Path(folder) for folder, _dirs, _names in walk_project(game / "tl" / "french", game.resolve())]
-
-    assert walked == [game / "tl" / "french"]
+def test_a_link_back_to_a_folder_holding_the_walk_is_still_a_loop(tmp_path: Path) -> None:
+    game = _game(tmp_path / "project")
+    french = game / "tl" / "french"
+    french.mkdir(parents=True)
+    _link_folder(french / "up", game / "tl")
+    _link_folder(french / "top", game)
+    walked = [Path(folder) for folder, _dirs, _names in files.walk_project(french, game.resolve())]
+    assert walked == [french]

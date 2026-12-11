@@ -568,10 +568,12 @@ versioning.
   and on Windows the project bridge lock again refuses any reparse point,
   a cloud-file placeholder included.
 - Project scans (translation strings, scan, references, assets, story map)
-  no longer skip a link inside `game/` whose target holds a folder another
-  link already led to (`tl/french/a` to `shared/sub`, then `tl/french/b` to
-  `shared`): only folders actually walked count as walked. Links that loop
-  are still not entered.
+  walk each real folder once: the folders reached without a link first,
+  then each linked folder not walked yet, under the link's path. So a link
+  inside `game/` whose target holds a folder another link already led to
+  (`tl/french/a` to `shared/sub`, then `tl/french/b` to `shared`) is no
+  longer skipped, a folder reachable both ways keeps its own path, links
+  cannot multiply a scan's work, and loops still end.
 - `renforge_translation_stats`, `renforge_generate_translations`,
   `renforge_export_dialogue`, `renforge_web_build`, `renforge_distribute`
   and the dashboard's lint answer a malformed `version` selector with an

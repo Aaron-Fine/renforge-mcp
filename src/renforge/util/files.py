@@ -1168,59 +1168,79 @@ def walk_project(top: str | Path, tree: str | Path | None = None) -> Iterator[tu
     without search permission), is pruned. Pruning is done here because
     ``os.walk`` and pathlib may enter a Windows junction, depending on the
     Python version. A folder that is not a link lies inside its parent, so
-    it is entered without a resolve; only links cost one. A link to a
-    folder already walked is not entered, nor one to a folder that holds
-    the folder being walked, so a link loop ends; a link to an ancestor of a
-    walked folder is entered, since that ancestor may hold folders no one
-    walked. A file can so be listed once more through a link, never through
-    a loop. ``top`` itself is walked as given: a caller checks
-    where it leads first, with :func:`resolves_inside`. Files are listed as
-    found: a caller reads one with :func:`read_project_text`.
+    it is entered without a resolve; only links cost one. Each real folder
+    is walked once: the folders reached without a link first, in
+    :func:`os.walk` order, then each linked folder not walked yet, under the
+    link's path. So a folder reachable both ways keeps its plain path, a
+    link loop ends, and links add no work to a scan. A link to ``top`` or
+    one of its ancestors is not entered: it would walk ``top`` again from
+    above. ``top`` itself is walked as given: a caller checks where it
+    leads first, with :func:`resolves_inside`. Files are listed as found: a
+    caller reads one with :func:`read_project_text`.
     """
     try:
         top_real = Path(top).resolve()
         tree_real = top_real if tree is None else Path(tree).resolve()
     except (OSError, RuntimeError):
         return
-    real_of = {os.fspath(top): top_real}
-    # Every folder entered (or about to be), by where it really is. Only
-    # these count as walked: an ancestor of one may still hold folders no
-    # one walked, so a link to it is entered.
-    visited: set[Path] = {top_real}
+    walked: set[Path] = {top_real}
+    above_top: set[Path] = set()
+    _cover(top_real, tree_real, above_top)
+    # Linked folders, walked after the plain tree: (path, real folder).
+    links: list[tuple[str, Path]] = []
+    yield from _walk_folders(os.fspath(top), top_real, tree_real, walked, links)
+    for path, real in links:  # grows while it is walked
+        if real in walked or real in above_top:
+            continue
+        walked.add(real)
+        yield from _walk_folders(path, real, tree_real, walked, links)
+
+
+def _walk_folders(
+    top: str, top_real: Path, tree: Path, walked: set[Path], links: list[tuple[str, Path]]
+) -> Iterator[tuple[str, list[str], list[str]]]:
+    """:func:`os.walk` of *top* entering only folders not yet walked; a linked folder is queued on *links*."""
+    real_of = {top: top_real}
     for current, dirs, filenames in os.walk(top, followlinks=True):
         current_real = real_of.pop(current, None)
         kept = []
         for name in dirs:
             child = os.path.join(current, name)
-            real = _folder_real(Path(child), current_real, tree_real, visited)
-            if real is not None:
-                visited.add(real)
+            found = _folder_real(Path(child), current_real, tree)
+            if found is None:
+                continue
+            real, linked = found
+            if linked:
+                links.append((child, real))
+            elif real not in walked:
+                walked.add(real)
                 real_of[child] = real
                 kept.append(name)
         dirs[:] = kept
         yield current, dirs, filenames
 
 
-def _folder_real(path: Path, parent_real: Path | None, tree: Path, visited: set[Path]) -> Path | None:
-    """Where the folder *path* really is, or None when the walk must not enter it."""
+def _cover(folder: Path, tree: Path, covered: set[Path]) -> None:
+    """Add *folder* and its ancestors up to *tree* to *covered*, stopping at one already there."""
+    while folder not in covered:
+        covered.add(folder)
+        if folder == tree or folder.parent == folder or not folder.is_relative_to(tree):
+            return
+        folder = folder.parent
+
+
+def _folder_real(path: Path, parent_real: Path | None, tree: Path) -> tuple[Path, bool] | None:
+    """Where the folder *path* really is and whether it is a link, or None when the walk must not enter it."""
     try:
         linked = is_link(path)
         if not linked and parent_real is not None:
-            # Inside its parent: entered even when a link reached it first,
-            # so a script is always listed under its own path too.
-            return parent_real / path.name
+            return parent_real / path.name, False
         real = path.resolve(strict=True)
     except (OSError, RuntimeError):
         return None  # fail closed: its link state or target cannot be read
     if not resolves_inside(path, tree):
         return None
-    # A link to a folder already walked would list it again.
-    if linked and real in visited:
-        return None
-    # A link to a folder that holds the one being walked is a loop.
-    if linked and parent_real is not None and parent_real.is_relative_to(real):
-        return None
-    return real
+    return real, linked
 
 
 def _reject_link_components(path: Path, *, code: str, include_leaf: bool) -> Path:
