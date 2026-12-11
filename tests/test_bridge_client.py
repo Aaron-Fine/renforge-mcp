@@ -739,5 +739,6 @@ def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypa
     reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor, **hash_guard)
     assert reply["ok"] is False and "cannot be combined" in reply["error"]
     assert sent == []
-    # A hash alone still works.
+    # A hash alone still works, and the request carries it.
     assert client.click_at(10, 10, **hash_guard) == {"ok": True}
+    assert len(sent) == 1 and sent[0]["expected_screenshot"] == "ab" * 32
