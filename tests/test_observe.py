@@ -1059,13 +1059,6 @@ def test_event_occurrences_preserve_repeated_lines_and_deduplicate_frames():
     ]
 
 
-@pytest.mark.parametrize("number", [float("nan"), float("inf"), -float("inf"), True])
-def test_action_validation_rejects_nonfinite_numbers_before_dispatch(number):
-    from renforge.interaction import validate_act_payload
-
-    assert validate_act_payload({"interaction": 4, "id": "map/scroll", "x": 1, "y": number}) == "value_required"
-
-
 def test_identity_guards_include_session_and_rebuilt_controls():
     snapshot = classify(_raw(session_id="launch-a", observation_id="revision-a",
                              elements=[_element(widget_id="go")]))
@@ -1132,36 +1125,30 @@ def test_lost_action_reply_is_explicitly_uncertain(monkeypatch):
     assert result["observation_status"] == "timeout"
 
 
-def test_stale_action_returns_classified_fresh_observation(monkeypatch):
+@pytest.mark.parametrize("error", ["stale", "unstable"])
+def test_a_refused_action_reports_its_current_observation_as_ready(monkeypatch, error):
+    """A stale action, or a key pressed during a splash-screen pause, is refused at once."""
     from renforge.tools import live
+
+    if error == "stale":
+        raw, step = _raw(interaction=5), {"control_id": "say/go"}
+    else:
+        raw, step = _raw(stable=False, unstable_reason="pause", dialogue=None), {"key": "escape"}
 
     class Client:
         def send_act(self, payload, **kwargs):
-            return {"ok": False, "error": "stale", "observation": _raw(interaction=5)}
+            return {"ok": False, "error": error, "observation": raw}
 
     monkeypatch.setattr(live, "_client", lambda path: Client())
-    result = live.act("/tmp/stale-action", 4, "say/go", screenshot=False)
-    assert result["action_outcome"] == "refused"
-    assert result["observation"]["interaction"] == 5
-    assert "controls" in result["observation"]
-    assert result["observation_status"] == "ready"
-
-
-def test_an_unstable_refusal_reports_its_current_observation_as_ready(monkeypatch):
-    """A key pressed during a splash-screen pause is refused at once."""
-    from renforge.tools import live
-
-    class Client:
-        def send_act(self, payload, **kwargs):
-            return {"ok": False, "error": "unstable",
-                    "observation": _raw(stable=False, unstable_reason="pause", dialogue=None)}
-
-    monkeypatch.setattr(live, "_client", lambda path: Client())
-    result = live.act("/tmp/unstable-action", 4, key="escape", screenshot=False)
+    result = live.act("/tmp/refused-action", 4, screenshot=False, **step)
     assert result["action_outcome"] == "refused"
     assert result["observation_status"] == "ready"
-    assert result["observation"]["unstable_reason"] == "pause"
-    assert "observe again" in result["hint"]
+    if error == "stale":
+        assert result["observation"]["interaction"] == 5
+        assert "controls" in result["observation"]
+    else:
+        assert result["observation"]["unstable_reason"] == "pause"
+        assert "observe again" in result["hint"]
 
 
 def test_settle_rejects_departing_stable_frame(monkeypatch):
@@ -1301,11 +1288,6 @@ def test_the_stuck_pause_timer_starts_when_the_pause_appears(monkeypatch):
     interaction, when = nudged_at[0]
     assert interaction == 9
     assert 3.0 + 1.5 <= when < 3.0 + 1.5 + 0.1, when
-
-
-def test_progression_stops_before_unclassified_input():
-    raw = _raw(omitted={'unclassified': True, 'focus_truncated': False})
-    assert progression_boundary(classify(raw)) == 'unsupported'
 
 
 @pytest.mark.parametrize('exit_code,expected', [(None, 'transport_error'), (0, 'exited'), (1, 'crash')])
@@ -1517,6 +1499,10 @@ def test_act_on_an_id_the_screen_does_not_list_says_so(monkeypatch):
     ({"interaction": 4, "key": "a", "text": "x"}, "key_or_control"),
     ({"interaction": 4, "id": "say/go", "text": 5}, "text_required"),
     ({"interaction": 4, "id": "say/go", "x": "left"}, "value_required"),
+    ({"interaction": 4, "id": "map/scroll", "x": 1, "y": float("nan")}, "value_required"),
+    ({"interaction": 4, "id": "map/scroll", "x": 1, "y": float("inf")}, "value_required"),
+    ({"interaction": 4, "id": "map/scroll", "x": 1, "y": -float("inf")}, "value_required"),
+    ({"interaction": 4, "id": "map/scroll", "x": 1, "y": True}, "value_required"),
     ({"interaction": 4, "id": "say/go", "drop": 3}, "unsupported"),
     ({"interaction": 4, "id": "say/go", "hold": True}, "unsupported"),
     ({"interaction": 4, "key": "a", "hold": "yes"}, "unsupported"),

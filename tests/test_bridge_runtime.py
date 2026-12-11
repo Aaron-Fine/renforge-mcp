@@ -6326,7 +6326,9 @@ def test_say_callback_records_a_repeated_line_each_time(running_bridge):
     says = [event for event in running_bridge.client.poll_events()["events"] if event["type"] == "say"]
     assert [event["what"] for event in says] == ["Yes.", "Yes."]
     assert says[0]["say_id"] != says[1]["say_id"]
-    # The buffer is bounded; a poll from before its oldest event says so.
+
+
+def test_the_event_buffer_is_bounded_and_a_poll_from_before_it_says_so(running_bridge):
     bridge = __import__("sys").modules["_renforge_runtime"].bridge
     for _ in range(1001):
         bridge.push_event("label", {"label": "loop"})
@@ -7734,7 +7736,7 @@ def test_act_key_is_physical_and_refused_when_the_interaction_changed(running_br
     assert released["events"] == ["keyup"]
     assert running_bridge.renpy._pygame_events[0].type == pygame.KEYUP
 
-    unknown = running_bridge.client.act(interaction=3, key="tab")
+    unknown = running_bridge.client.act(interaction=3, key="banana")
     assert unknown.get("ok") is False, unknown
     assert "accepted keys: a-z, up, down, left, right, escape, return, space" in unknown["error"]
     assert running_bridge.renpy._queued_events == []
@@ -7951,7 +7953,7 @@ def test_bounded_native_skip_enforces_budget_without_host_poll(running_bridge, m
     assert not renpy.store._preferences.skip_unseen
 
 
-def test_bounded_native_skip_lease_restores_state_after_disconnect(running_bridge, monkeypatch):
+def test_bounded_native_skip_lease_restores_state_when_its_deadline_passes(running_bridge, monkeypatch):
     bridge, renpy, raw = _native_skip_setup(running_bridge, monkeypatch)
     bridge.progression["deadline"] = 0
     running_bridge.globs["_renforge_progress_tick"]()
@@ -8347,12 +8349,12 @@ def test_an_action_from_a_recent_observation_stands_while_its_control_is_unchang
     assert accept({"id": "hall/door", "observation_id": "unknown"}, raw, pairs)["observation_id"] == "unknown"
 
 
-def _pausing_line(running_bridge, monkeypatch, *, reason="pause", say_dismiss="dismiss"):
-    """Serve a say line whose frame is unstable only because ``reason`` is pending."""
+def _pausing_line(running_bridge, monkeypatch):
+    """Serve a say line whose frame is unstable only because a pause is pending."""
     bridge = __import__("sys").modules["_renforge_runtime"].bridge
     raw = {"ok": True, "interaction": bridge.observe_generation, "stable": False,
-           "unstable_reason": reason, "session_id": bridge.session_id, "observation_id": "frame",
-           "screens": [], "elements": [], "say_dismiss": say_dismiss,
+           "unstable_reason": "pause", "session_id": bridge.session_id, "observation_id": "frame",
+           "screens": [], "elements": [], "say_dismiss": "dismiss",
            "dialogue": {"who": None, "what": "Wait for it."}}
     monkeypatch.setitem(running_bridge.globs, "_renforge_observe_raw", lambda *a, **k: dict(raw))
     running_bridge.renpy._queued_events[:] = []
@@ -8368,17 +8370,97 @@ def test_dismiss_if_clicks_a_pending_pause_only_when_asked(running_bridge, monke
     assert refused == {"ok": False, "error": "unstable", "interaction": raw["interaction"]}
     assert running_bridge.renpy._queued_events == []
 
+    # Only a literal ``true`` opts in, as with ``past_optional_controls``.
+    truthy = client.request("dismiss_if", {"interaction": raw["interaction"], "allow_pause": "yes"})
+    assert truthy.get("ok") is False and truthy.get("error") == "unstable", truthy
+    assert running_bridge.renpy._queued_events == []
+
     posted = client.dismiss_if(interaction=raw["interaction"], allow_pause=True)
     assert posted.get("ok") is True, posted
     assert running_bridge.renpy._queued_events == ["dismiss"]
 
 
-def test_dismiss_if_pause_opt_in_must_be_true_itself(running_bridge, monkeypatch):
-    """Only a literal ``true`` opts in, as with ``past_optional_controls``."""
-    raw = _pausing_line(running_bridge, monkeypatch)
-    reply = running_bridge.client.request("dismiss_if", {"interaction": raw["interaction"], "allow_pause": "yes"})
-    assert reply.get("ok") is False and reply.get("error") == "unstable", reply
-    assert running_bridge.renpy._queued_events == []
+def _skip_events(running_bridge):
+    return [(event["type"], event.get("reason")) for event in running_bridge.client.poll_events()["events"]
+            if event["type"].startswith("skip.")]
+
+
+def test_a_progression_does_not_report_its_own_skipping_as_skip_events(running_bridge, monkeypatch):
+    bridge, renpy, _raw = _native_skip_setup(running_bridge, monkeypatch)
+    assert renpy.config.skipping == "slow"
+    time.sleep(0.1)  # the bridge's drains run with the progression's skip on
+
+    stopped = running_bridge.client.progression("stop", "owner", reason="cancelled")
+    time.sleep(0.1)
+
+    assert stopped["progression"]["stop"] == "cancelled" and renpy.config.skipping is None
+    assert _skip_events(running_bridge) == []
+    # Skipping the player turns on afterwards is reported again.
+    renpy.config.skipping = "fast"
+    time.sleep(0.1)
+    assert _skip_events(running_bridge) == [("skip.started", None)]
+
+
+class _JumpOut(Exception):
+    pass
+
+
+def _act_board(running_bridge):
+    """A bar and a drag on one screen; each one's callback jumps out."""
+    renpy = running_bridge.renpy
+
+    class Adjustment:
+        value, range, step, page = 2, 10, 1, 10
+
+        def change(self, value):
+            raise _JumpOut()
+
+    class Bar:
+        def __init__(self):
+            self.adjustment = Adjustment()
+            self.mcp_id = "volume"
+
+    class Drag:
+        drag_name, draggable, droppable = "token", True, True
+        clicked, dropped = None, None
+        x, y, w, h = 0, 0, 40, 40
+        child = types.SimpleNamespace(filename="images/token.png")
+
+        def dragged(self, joined, drop):
+            raise _JumpOut()
+
+    class ScreenDisplayable:
+        screen_name, layer, modal, hiding = ("board", None), "screens", False, False
+
+    token = Drag()
+    screen = ScreenDisplayable()
+    screen.widgets, screen.children, screen.child = {}, [token], token
+    _arm_stable_interaction(running_bridge, generation=8)
+    renpy.game.context = lambda: types.SimpleNamespace(interacting=True, scene_lists=types.SimpleNamespace(
+        layers={"screens": [types.SimpleNamespace(displayable=screen)]}))
+    renpy.game.JumpOutException = _JumpOut
+    focus = _FakeFocus("", 200, 200, 80, 16, widget=Bar())
+    focus.screen_name = "board"
+    renpy.display.focus.focus_list[:] = [focus]
+    renpy.display.behavior.run = lambda action, *args: action(*args)
+
+
+@pytest.mark.parametrize("request_, expected", [
+    ({"id": "board/volume", "value": 4}, {"operation": "value", "id": "board/volume", "screen": "board"}),
+    ({"id": "board/token", "drop": ""}, {"operation": "drop", "id": "board/token", "screen": "board"}),
+])
+def test_act_value_and_drop_keep_their_reply_when_the_action_jumps(running_bridge, request_, expected):
+    _act_board(running_bridge)
+    with pytest.raises(_JumpOut) as raised:
+        running_bridge.globs["_renforge_h_act"](dict(request_, interaction=8))
+
+    result = getattr(raised.value, "renforge_result", None)
+    assert result is not None and result["ok"] is True and result["via"] == "action"
+    assert {key: result[key] for key in expected} == expected
+    assert result["interaction"] == 8
+
+
+# --- the configured control directory ----------------------------------------
 
 
 def test_act_refuses_a_control_with_no_action_and_no_point(running_bridge, monkeypatch):

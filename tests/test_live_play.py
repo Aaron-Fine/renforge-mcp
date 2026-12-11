@@ -279,7 +279,7 @@ def test_continue_reports_the_lines_the_game_passed_after_the_agent_observed(mon
 
 
 def test_the_line_after_a_clicked_past_line_is_reported_when_progression_passes_it(monkeypatch) -> None:
-    game = _play_with(monkeypatch, _MovingGame("A", buttons=True), then="C")
+    _play_with(monkeypatch, _MovingGame("A", buttons=True), then="C")
     seen = live.observe("/tmp/renforge-play-cursor", screenshot=False)
     assert seen["forward"] == "choose"
 
@@ -322,3 +322,21 @@ def test_a_progression_fault_leaves_the_actions_ok_on_both_paths(monkeypatch) ->
     assert acted["action_outcome"] == "succeeded"
     assert acted["ok"] is True, acted
     assert acted["progress"]["ok"] is False and acted["progress"]["error"].startswith("RuntimeError")
+
+
+def test_a_poll_that_lost_events_marks_the_transcript_truncated(monkeypatch) -> None:
+    """Events after the cursor already left the bridge's bounded buffer: crossed says it is incomplete."""
+
+    class _LossyGame(_MovingGame):
+        def poll_events(self, since=0, deadline=None):
+            reply = super().poll_events(since, deadline)
+            reply["truncated"] = True
+            return reply
+
+    game = _play_with(monkeypatch, _LossyGame("A"), then="C")
+    seen = live.observe("/tmp/renforge-play-cursor", screenshot=False)
+
+    result = live.play("/tmp/renforge-play-cursor", seen["observation_id"], timeout=5.0, screenshot=False)
+
+    assert game.current == "C"
+    assert result["progress"]["crossed_truncated"] is True
