@@ -974,6 +974,29 @@ def test_a_menu_button_runs_its_whole_action_list(running_bridge):
     assert renpy._clicks == []
 
 
+def test_a_clipped_menu_button_the_game_made_insensitive_is_listed_disabled(running_bridge, monkeypatch):
+    """``sensitive False`` on the button disables it, and the actions beside the item's with it."""
+    globs = running_bridge.globs
+    monkeypatch.setattr(running_bridge.renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
+    item_action = object()
+    owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
+
+    def entry(sensitive):
+        button = types.SimpleNamespace(action=[object(), item_action], sensitive=sensitive,
+                                       is_sensitive=lambda: sensitive)
+        pairs = []
+        globs["_renforge_add_unmatched_menu_entries"](
+            pairs, [(owner, 0, "Alpha choice", item_action)],
+            {"nodes": [(button, "screens", "story_menu", owner, ())]})
+        [(_focus, record)] = pairs
+        return record
+
+    disabled = entry(False)
+    assert disabled["enabled"] is False and disabled["clickable"] is False
+    enabled = entry(True)
+    assert enabled["enabled"] is True and enabled["clickable"] is True
+
+
 def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
     """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
     renpy = running_bridge.renpy
