@@ -573,6 +573,23 @@ def test_hud_buttons_kept_up_from_earlier_lines_do_not_hold_a_clickable_line():
     assert classify(_raw(elements=hud, screens=screens, dialogue=None))["forward"] == "choose"
 
 
+def test_a_kept_up_screen_is_one_name_on_one_layer():
+    """An old HUD ``panel`` kept up on overlay does not hide a new ``panel`` on screens."""
+    old_hud = _element(screen="panel", action="Show('Map')", text="Map", layer="overlay", ordinal=0)
+    story = _element(screen="panel", action="Jump('cellar')", text="Go down", layer="screens", ordinal=1)
+    screens = [{"name": "say", "layer": "screens", "modal": False},
+               {"name": "panel", "layer": "overlay", "modal": False, "kept_up": True},
+               {"name": "panel", "layer": "screens", "modal": False}]
+    snapshot = classify(_raw(elements=[old_hud, story], screens=screens))
+    assert snapshot["forward"] == "choose"
+    # The disclaimer rule: interface buttons on the kept-up panel stay chrome.
+    chrome = _element(screen="panel", action="MainMenu", layer="overlay", chrome=True)
+    own = _element(screen="panel", action="Quit", layer="screens", chrome=True, ordinal=1)
+    menu = classify(_raw(elements=[chrome, own], screens=screens[1:], dialogue=None, say_dismiss=None))
+    assert [c["action"] for c in menu["controls"]] == ["Quit"]
+    assert [c["action"] for c in menu["chrome"]] == ["MainMenu"]
+
+
 def test_a_first_pause_with_only_hud_buttons_is_clicked_past():
     # `show text "Title Card"` then `pause`, under a kept-up HUD button.
     hud = [_element(screen="profile_button", action="ShowMenu('profile_card_menu')")]
