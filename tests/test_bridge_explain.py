@@ -477,19 +477,92 @@ def test_a_screen_used_on_two_branches_reports_both_paths(running_bridge):
     assert "paths_truncated" not in reply
 
 
-def test_paths_past_the_cap_are_flagged(running_bridge):
+def _shared_button_screens(hub_children):
+    """rf_hub with *hub_children*, and rf_common holding the traced button at screens.rpy:22."""
     f = "game/screens.rpy"
     button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Shared'"], keyword=[],
                           children=[], location=(f, 22))
-    common = _screen((f, 21), ast=_node("SLScreen", children=[button]))
-    hub = _screen((f, 1), ast=_node("SLScreen", children=[_use("rf_common", line) for line in range(2, 14)]))
-    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
-                     screens={("rf_hub", None): hub, ("rf_common", None): common})
+    return {("rf_hub", None): _screen((f, 1), ast=_node("SLScreen", children=hub_children)),
+            ("rf_common", None): _screen((f, 21), ast=_node("SLScreen", children=[button]))}
+
+
+def _if(condition, *children, line=2):
+    """A screen `if condition:` holding *children*."""
+    return _script_node("SLIf", "game/screens.rpy", line,
+                        entries=[(condition, _node("SLBlock", children=list(children)))])
+
+
+def test_past_the_path_cap_no_condition_is_claimed(running_bridge):
+    """The first 8 paths share `if a`; a 9th, past the cap, does not take it."""
+    first = _if("a", *[_if("k == %d" % number, _use("rf_common", 3 + number)) for number in range(8)])
+    screens = _shared_button_screens([first, _if("not a", _use("rf_common", 12), line=11)])
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=("game/screens.rpy", 22)),
+                     screens=screens)
 
     reply = running_bridge.client.explain(id="door")
 
     assert len(reply["paths"]) == 8 and reply["paths_truncated"] is True
+    assert reply["conditions"] == []
+
+
+def test_identical_use_paths_are_one_path(running_bridge):
+    screens = _shared_button_screens([_use("rf_common", 2), _use("rf_common", 3)])
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=("game/screens.rpy", 22)),
+                     screens=screens)
+
+    reply = running_bridge.client.explain(id="door")
+
     assert reply["conditions"] == ["use rf_common"]
+    assert "paths" not in reply
+
+
+def test_a_conditional_mutual_use_finds_every_path(running_bridge):
+    """rf_a and rf_b use each other only under conditions, which Ren'Py renders.
+    A screen searched while a cycle into an open screen was cut must not be
+    memoised, or the path through rf_b is lost and the false `if via_a` claimed."""
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'X'"], keyword=[],
+                          children=[], location=(f, 22))
+    screens = {
+        ("rf_hub", None): _screen((f, 1), ast=_node("SLScreen", children=[
+            _if("via_a", _use("rf_a", 3)), _if("via_b", _use("rf_b", 5), line=4)])),
+        ("rf_a", None): _screen((f, 20), ast=_node("SLScreen", children=[
+            _if("deep_a", _use("rf_b", 21), line=21), button])),
+        ("rf_b", None): _screen((f, 30), ast=_node("SLScreen", children=[
+            _if("back", _use("rf_a", 32), line=31)])),
+    }
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)), screens=screens)
+    store = running_bridge.renpy.store
+    store.via_a, store.via_b, store.deep_a, store.back = False, True, False, True
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == []
+    assert reply["paths"] == [["if via_a", "use rf_a"], ["if via_b", "use rf_b", "if back", "use rf_a"]]
+    assert reply["values"] == {"via_a": False, "via_b": True, "back": True}
+
+
+def test_a_dense_use_cycle_stops_at_the_search_budget(running_bridge, monkeypatch):
+    """Twelve screens that each use every other under a condition: the paths
+    are factorial in number, so the search stops at its budget and says so."""
+    f = "game/mesh.rpy"
+    names = ["rf_hub"] + ["rf_mesh_%02d" % number for number in range(1, 12)]
+    button = _script_node("SLDisplayable", f, 999, name="textbutton", positional=["'X'"], keyword=[],
+                          children=[], location=(f, 999))
+    screens = {}
+    for index, name in enumerate(names):
+        children = [_if("go_%d" % other, _use(target, other + 2, f), line=other + 2)
+                    for other, target in enumerate(names) if target != name]
+        if name == names[-1]:
+            children.append(button)
+        screens[(name, None)] = _screen((f, index * 50 + 1), ast=_node("SLScreen", children=children))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 999)), screens=screens)
+    lookups = _count_screen_lookups(running_bridge, monkeypatch)
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["paths_truncated"] is True and reply["conditions"] == []
+    assert len(lookups) <= running_bridge.globs["_RENFORGE_EXPLAIN_SEARCHES"] + 1
 
 
 def test_explain_control_finds_a_statement_in_a_use_block(running_bridge):
