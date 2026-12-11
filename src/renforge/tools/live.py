@@ -1644,7 +1644,12 @@ def play(
                         "observation_status": "timeout"}
         else:
             progress = advance_until(project_path, max_steps=200, timeout=remaining, screenshot=screenshot)
-        result = {"ok": progress.get("ok", True), "action_outcome": "none",
+        # Top-level ok is the action, progress.ok the progression. Continuing
+        # takes no action, so a fault in RenForge's own progression check
+        # (stop "error" with progress.error) leaves ok true; other progression
+        # failures (a lost bridge, a crash) still fail the step.
+        faulted = progress.get("stop") == "error" and bool(progress.get("error"))
+        result = {"ok": True if faulted else progress.get("ok", True), "action_outcome": "none",
                   **({"continued_from_newer_state": True} if stale else {}),
                   **({"clicked_past_line": bool(clicked_past.get("ok"))} if clicked_past else {}),
                   "observation": progress.pop("observation", None),

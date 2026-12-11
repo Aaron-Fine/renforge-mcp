@@ -77,8 +77,9 @@ versioning.
   when it stops, including when the game quits, reloads, or raises an
   exception. The end of `renforge_act`'s own skipping is not reported as a
   `skip.stopped` event. A fault in the bridge's own progression check ends
-  the progression with stop `error` and the fault text, restored the same
-  way, instead of reaching the game's error screen.
+  the progression with stop `error`, `progress.ok: false` and the fault text
+  in `progress.error` (cut to 300 characters), restored the same way, instead
+  of reaching the game's error screen; the top-level `ok` is the action's.
 - `renforge_observe`'s `forward` hints point at `renforge_act`: no `id` for
   `dismiss` and `wait`, a control `id` or key for `choose`.
 - `renforge_poll_events` replies carry `oldest_cursor` and `truncated`, which

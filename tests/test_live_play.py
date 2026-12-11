@@ -288,3 +288,37 @@ def test_the_line_after_a_clicked_past_line_is_reported_when_progression_passes_
     assert result["clicked_past_line"] is True
     lines = [entry["what"] for entry in result["progress"]["crossed"] if entry["type"] == "say"]
     assert lines == ["A bell rings twice.", "The gate opens."], result["progress"]
+
+
+# --- ok is the action; progress.ok is the progression ------------------------
+
+
+_FAULTED = {"ok": False, "stop": "error", "steps": 1, "error": "RuntimeError: inventory walk failed",
+            "observation": None, "observation_status": "timeout", "crossed": [], "crossed_truncated": False}
+
+
+def test_a_progression_fault_leaves_the_actions_ok_on_both_paths(monkeypatch) -> None:
+    """A fault in RenForge's progression check is progress.ok false; the top-level ok is the action."""
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="tok")
+
+        def send_act(self, payload, deadline=None):
+            return {"ok": True, "id": payload["id"]}
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
+    monkeypatch.setattr(live, "advance_until", lambda *_a, **_k: dict(_FAULTED))
+    monkeypatch.setattr(live, "_advance_with_client", lambda *_a, **_k: dict(_FAULTED))
+
+    continued = live.play("/tmp/renforge-play-fault", "o1", timeout=5.0, screenshot=False)
+    assert continued["action_outcome"] == "none"
+    assert continued["ok"] is True, continued
+    assert continued["progress"]["ok"] is False and continued["progress"]["error"].startswith("RuntimeError")
+
+    acted = live.play("/tmp/renforge-play-fault", "o1", "say/go", timeout=5.0, screenshot=False)
+    assert acted["action_outcome"] == "succeeded"
+    assert acted["ok"] is True, acted
+    assert acted["progress"]["ok"] is False and acted["progress"]["error"].startswith("RuntimeError")

@@ -774,8 +774,9 @@ bounded event buffer or a failed retrieval. `stop` is:
 - `error` when the game raised an exception: the observation carries
   `game_error`, and Ren'Py's Rollback, Ignore, and Quit buttons are its
   controls; a fault in RenForge's own progression check also stops with
-  `error`, with `ok: false` and the fault text in `progress.error`, and the
-  game keeps running;
+  `error`, with `progress.ok: false` and the fault text in `progress.error`
+  (the top-level `ok` describes the action, and is true when continuing), and
+  the game keeps running;
 - `timeout` or `max_steps` when the budget ran out, `exited` or `crash` when the
   game process this server launched ended, and `cancelled` when the operation
   was stopped.

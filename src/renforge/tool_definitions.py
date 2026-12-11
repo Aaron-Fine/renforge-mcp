@@ -544,7 +544,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "crossed dialogue with seen=true on repeated lines, ending), plus a hint when nothing could continue "
             "(a line held under a modal screen, or a game waiting on one of its controls). stop=end is a confirmed script return; "
             "main_menu is a menu without ending evidence; error means the game raised an exception "
-            "(observation.game_error), or, with ok=false and progress.error, that RenForge's own progression check failed. Never repeat a successful or uncertain action only "
+            "(observation.game_error), or, with progress.ok=false and progress.error, that RenForge's own progression check failed (the top-level ok is the action). Never repeat a successful or uncertain action only "
             "because the follow-up observation failed. Without a running game the reply is ok=false with code "
             "NO_RUNNING_GAME, or GAME_STARTING while it starts."
         ),
