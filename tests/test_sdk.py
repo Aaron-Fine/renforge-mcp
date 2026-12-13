@@ -1,8 +1,9 @@
 import inspect
 import io
 import os
-import sys
+import shutil
 import tarfile
+import threading
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -274,45 +275,6 @@ def test_an_explicit_version_keeps_the_major_version_rule(
     assert sdk.get_or_install_sdk("8.1.2").root == newer_minor
 
 
-def test_a_game_that_records_its_minor_never_gets_another_minor_from_the_cache(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    project = tmp_path / "project"
-    (project / "game").mkdir(parents=True)
-    (project / "game" / "script_version.txt").write_text("(8, 1, 2)\n", encoding="utf-8")
-    cache_dir = tmp_path / "cache"
-    newer_minor = _write_fake_sdk(cache_dir / "8.5.3", "8.5.3.26051504")
-    archive_path = _write_fake_sdk_archive(tmp_path, "8.1.2")
-    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
-    monkeypatch.setenv(sdk.RENPY_SDK_ARCHIVE_URL_ENV, archive_path.as_uri())
-    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
-
-    discovered = sdk.get_or_install_sdk("stable", project_root=project)
-
-    assert discovered.root == cache_dir / "8.1.2"
-    assert newer_minor.exists()
-
-
-def test_renpy_sdk_home_wins_whatever_the_game_records(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    """RENPY_SDK_HOME is the user's explicit choice; the same-minor rule never overrides it."""
-    home_sdk = _write_fake_sdk(tmp_path / "my-sdk", "8.6.0.26100101")
-    monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(home_sdk))
-    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "empty-cache"))
-    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
-
-    # No project at all, the configured stable is an older minor.
-    assert sdk.get_or_install_sdk("stable").root == home_sdk
-    # A game that records 8.1.2 still gets the user's SDK.
-    project = tmp_path / "project"
-    (project / "game").mkdir(parents=True)
-    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
-    assert sdk.get_or_install_sdk("stable", project_root=project).root == home_sdk
-
-
 def test_a_project_without_a_version_record_keeps_the_major_version_rule(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -405,44 +367,33 @@ def test_a_version_file_that_is_a_folder_is_ignored(tmp_path: Path) -> None:
     assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="opening a FIFO read-write without blocking is Linux behaviour")
-def test_a_version_file_that_is_not_a_regular_file_is_never_read(tmp_path: Path) -> None:
-    """A FIFO that already holds a valid pin is still not a version record."""
-    (tmp_path / "game").mkdir()
-    fifo = tmp_path / "renforge.json"
-    os.mkfifo(fifo)
-    writer = os.open(fifo, os.O_RDWR | os.O_NONBLOCK)
-    try:
-        os.write(writer, b'{"renpy_version": "8.4.1"}')
-        (tmp_path / "game" / "script_version.txt").write_text("(8, 2, 0)\n", encoding="utf-8")
-        assert sdk.bundled_engine_version(tmp_path) == "8.2.0"
-    finally:
-        os.close(writer)
-
-
 def test_stable_follows_bundled_engine_within_its_minor(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    """A game that records its minor gets a cached newer patch of it, else a download, never another minor."""
     project = tmp_path / "project"
     (project / "renpy").mkdir(parents=True)
     (project / "renpy" / "vc_version.py").write_text("version = '8.1.2.23090503'\n")
     (project / "game").mkdir()
-    cache_sdk = _write_fake_sdk(tmp_path / "cache" / "8.1.3", "8.1.3.23091801")
-    _write_fake_sdk(tmp_path / "cache" / "8.5.3", "8.5.3.26051504")
-    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_sdk.parent))
+    cache_dir = tmp_path / "cache"
+    newer_patch = _write_fake_sdk(cache_dir / "8.1.3", "8.1.3.23091801")
+    newer_minor = _write_fake_sdk(cache_dir / "8.5.3", "8.5.3.26051504")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_dir))
     monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "8.5.3")
     monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
-    monkeypatch.setattr(
-        sdk,
-        "_download_archive",
-        lambda *_args, **_kwargs: pytest.fail("download must not be attempted"),
-    )
+    download = sdk._download_archive
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
 
-    discovered = sdk.get_or_install_sdk("stable", project_root=project)
-
-    assert discovered.root == cache_sdk
     assert sdk.bundled_engine_version(project) == "8.1.2"
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == newer_patch
+
+    # Without that patch cached, the recorded release is downloaded; the newer minor is never used.
+    shutil.rmtree(newer_patch)
+    monkeypatch.setattr(sdk, "_download_archive", download)
+    monkeypatch.setenv(sdk.RENPY_SDK_ARCHIVE_URL_ENV, _write_fake_sdk_archive(tmp_path, "8.1.2").as_uri())
+    assert sdk.get_or_install_sdk("stable", project_root=project).root == cache_dir / "8.1.2"
+    assert newer_minor.exists()
 
 
 def test_stable_without_bundled_engine_stays_on_configured_stable(
@@ -684,12 +635,29 @@ def test_demo_game_pins_its_engine_without_script_version() -> None:
     assert sdk.bundled_engine_version(demo) == "8.5.3"
 
 
+def _without_blocking(call, fifo: Path, seconds: float = 10.0):
+    """``call()``'s result, or a test failure (not a hung run) when it blocks on *fifo*."""
+    outcome: dict[str, object] = {}
+    worker = threading.Thread(target=lambda: outcome.update(value=call()), daemon=True)
+    worker.start()
+    worker.join(seconds)
+    if worker.is_alive():
+        # Give the blocked open a writer so the thread ends, then fail.
+        try:
+            os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        except OSError:
+            pass
+        pytest.fail(f"reading the version file {fifo.name} blocked")
+    return outcome["value"]
+
+
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs FIFOs")
 def test_a_fifo_or_oversized_version_file_is_ignored_without_blocking(tmp_path: Path) -> None:
     (tmp_path / "game").mkdir()
-    os.mkfifo(tmp_path / "renforge.json")  # opening it for reading would block
+    fifo = tmp_path / "renforge.json"
+    os.mkfifo(fifo)  # opening it for reading would block
     (tmp_path / "game" / "script_version.txt").write_text("(8, 1, 0)\n", encoding="utf-8")
-    assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
+    assert _without_blocking(lambda: sdk.bundled_engine_version(tmp_path), fifo) == "8.1.0"
 
     (tmp_path / "renpy").mkdir()
     huge = "version = '8.4.1'\n" + "#" * (sdk._VERSION_FILE_MAX_BYTES + 1)
@@ -793,12 +761,12 @@ def test_a_download_of_another_minor_is_not_published_under_the_recorded_version
     assert not (cache_dir / "8.1.2").exists()
 
 
-
-def test_renpy_sdk_home_wins_over_a_project_sdk_of_the_recorded_minor(
+def test_renpy_sdk_home_wins_whatever_the_game_records(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    """The documented precedence: the user's RENPY_SDK_HOME is used even when the project ships a matching SDK."""
+    """RENPY_SDK_HOME is the user's explicit choice: the same-minor rule never overrides it, and it is used
+    even when the project ships an SDK of the recorded minor."""
     project = tmp_path / "project"
     (project / "game").mkdir(parents=True)
     (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
@@ -808,6 +776,8 @@ def test_renpy_sdk_home_wins_over_a_project_sdk_of_the_recorded_minor(
     monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
 
     monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(home_sdk))
+    # With no project at all, and for a game that records another minor.
+    assert sdk.get_or_install_sdk("stable").root == home_sdk
     assert sdk.get_or_install_sdk("stable", project_root=project).root == home_sdk
     # Without a compatible override, the project's own SDK of the recorded minor is still found.
     monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(_write_fake_sdk(tmp_path / "old-sdk", "7.4.11.2266")))

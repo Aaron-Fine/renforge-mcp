@@ -30,7 +30,6 @@ _REAL_RMTREE = shutil.rmtree
 _LAUNCHER_NAME = "renpy.exe" if os.name == "nt" else "renpy.sh"
 
 
-
 def test_legacy_sdk_rejected_before_project_lock_or_artifacts(tmp_path, monkeypatch):
     from renforge.bridge import launcher
 
@@ -42,6 +41,7 @@ def test_legacy_sdk_rejected_before_project_lock_or_artifacts(tmp_path, monkeypa
         launch_with_bridge(sdk, RenpyProject(tmp_path))
     assert exc.value.code == "UNSUPPORTED_RENPY_VERSION"
     assert not (tmp_path / ".renforge" / "control").exists()
+
 
 class _FakeProcess:
     def __init__(self):

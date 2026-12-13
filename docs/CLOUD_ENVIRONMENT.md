@@ -206,7 +206,10 @@ This covers SDK lint/dump behavior, bridge lifecycle, screenshots, reload,
 screen and scene inspection, semantic input, choices, save/load, autopilot, and
 the representative Live Editor demo route. Demo tests receive a temporary copy
 of `examples/demo_game` and run on the engine it pins in `renforge.json`; the
-committed fixture remains read-only input. The minimal one-file fixture games
+committed fixture remains read-only input. `test_integration_sdk_live_demo_acceptance.py`
+uses only the demo, so it ignores `RENFORGE_SDK_VERSION` altogether; the CI job
+and cache key named after that variable match it only because the demo pins the
+same 8.5.3. Change both together. The minimal one-file fixture games
 are written to pytest's temporary folder.
 
 Missing SDK/display prerequisites are failures in the dedicated CI job. A

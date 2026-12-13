@@ -1,4 +1,8 @@
-"""Single-session live acceptance for the demo editor workflow."""
+"""Single-session live acceptance for the demo editor workflow.
+
+It runs on the engine the demo pins in ``renforge.json`` and ignores
+``RENFORGE_SDK_VERSION``; ``RENPY_SDK_HOME``, when set, still wins.
+"""
 
 from __future__ import annotations
 
