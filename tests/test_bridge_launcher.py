@@ -2449,6 +2449,69 @@ def test_a_launch_that_fails_before_spawning_removes_its_session_root(
     assert not list(temp_root.glob(save_isolation.SESSION_PREFIX + "*"))
 
 
+class _RecordingLock:
+    """The parts of ``ProjectBridgeLock`` the failed-launch teardown uses."""
+
+    owned_session_id = "session"
+
+    def __init__(self) -> None:
+        self.is_deferred = False
+        self.released = threading.Event()
+
+    def release(self) -> None:
+        self.released.set()
+
+
+class _FakeClock:
+    """A clock whose sleep only moves time forward, and runs a hook per sleep."""
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+        self.on_sleep = on_sleep
+
+    def monotonic(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+        if self.on_sleep is not None:
+            self.on_sleep(len(self.sleeps))
+
+
+class _Reapers:
+    """Runs a failed launch's cleanup threads on a fake clock and joins them.
+
+    Patches only the launcher's own helpers, so no other thread is affected.
+    """
+
+    def __init__(self, monkeypatch, launcher) -> None:
+        self.clock = _FakeClock()
+        self.threads: list[threading.Thread | None] = []
+        real_start = launcher._start_reaper
+        real_finish = launcher._finish_failed_launch_cleanup
+
+        def start(*args, **kwargs):
+            thread = real_start(*args, **kwargs)
+            self.threads.append(thread)
+            return thread
+
+        def finish(*args, **kwargs):
+            kwargs.setdefault("clock", self.clock.monotonic)
+            kwargs.setdefault("sleep", self.clock.sleep)
+            return real_finish(*args, **kwargs)
+
+        monkeypatch.setattr(launcher, "_start_reaper", start)
+        monkeypatch.setattr(launcher, "_finish_failed_launch_cleanup", finish)
+
+    def join(self) -> None:
+        for thread in self.threads:
+            assert thread is not None
+            thread.join(timeout=10.0)
+            assert not thread.is_alive()
+
+
 @pytest.mark.parametrize(
     ("removal_error", "reaped"),
     [
@@ -2476,22 +2539,14 @@ def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lo
         raise removal_error
 
     monkeypatch.setattr(launcher, "remove_bridge_artifacts", refuse)
-    # No real waiting: the reaper's retry window is already over.
-    monkeypatch.setattr(launcher, "_REAP_ARTIFACT_SECONDS", 0.0)
-    released = threading.Event()
+    reapers = _Reapers(monkeypatch, launcher)
+    lock = _RecordingLock()
 
-    class _Lock:
-        owned_session_id = "session"
-        is_deferred = False
-
-        def release(self) -> None:
-            released.set()
-
-    lock = _Lock()
     launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+    reapers.join()
 
-    if reaped:
-        assert released.wait(5.0)
+    assert lock.released.is_set() is reaped
+    assert lock not in launcher._DEFERRED_LOCKS
     assert not session_root.exists()
     # The session folder went first, before any attempt on the bridge files.
     assert root_present_at_removal and not any(root_present_at_removal)
@@ -2504,62 +2559,34 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
     # session folder was held open at the first removal. Nothing retried it.
     # The folder is RenForge's own: retrying it must not keep the project
     # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
-    import time
-
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
     (session_root / "home").mkdir(parents=True)
     process = _FakeProcess()
     process.returncode = 0
-    real_rmtree = launcher.shutil.rmtree
-    calls: list[int] = []
+    real_remove = launcher._remove_session_root
+    attempts: list[int] = []
 
-    def held_once(path, *args, **kwargs):
-        calls.append(1)
-        if len(calls) > 1:
-            real_rmtree(path, *args, **kwargs)
+    def held_once(path):
+        attempts.append(1)
+        return False if len(attempts) == 1 else real_remove(path)
 
-    monkeypatch.setattr(launcher.shutil, "rmtree", held_once)
+    monkeypatch.setattr(launcher, "_remove_session_root", held_once)
     monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
-    released = threading.Event()
+    reapers = _Reapers(monkeypatch, launcher)
+    lock = _RecordingLock()
 
-    class _Lock:
-        owned_session_id = "session"
-        is_deferred = False
-
-        def release(self) -> None:
-            released.set()
-
-    lock = _Lock()
     launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
-
     # Not deferred: the caller releases the lock at once.
-    assert lock.is_deferred is False and not released.is_set()
+    assert lock.is_deferred is False
     assert lock not in launcher._DEFERRED_LOCKS
-    give_up = time.monotonic() + 5.0
-    while session_root.exists() and time.monotonic() < give_up:
-        time.sleep(0.02)
+    reapers.join()
+
+    assert [t.name for t in reapers.threads] == ["renforge-session-folder-reaper"]
     assert not session_root.exists()
-    assert not released.is_set()
-
-
-class _FakeClock:
-    """A clock whose sleep only moves time forward, and runs a hook per sleep."""
-
-    def __init__(self, on_sleep=None) -> None:
-        self.now = 0.0
-        self.sleeps: list[float] = []
-        self.on_sleep = on_sleep
-
-    def monotonic(self) -> float:
-        return self.now
-
-    def sleep(self, seconds: float) -> None:
-        self.sleeps.append(seconds)
-        self.now += seconds
-        if self.on_sleep is not None:
-            self.on_sleep(len(self.sleeps))
+    assert len(attempts) == 2
+    assert not lock.released.is_set()
 
 
 def test_failed_launch_cleanup_retries_a_session_folder_held_for_a_moment(
@@ -2636,19 +2663,6 @@ def test_failed_launch_cleanup_reports_a_session_folder_it_cannot_remove(
     assert clock.now < launcher._REAP_ARTIFACT_SECONDS + launcher._REAP_MAX_DELAY + 1e-9
     assert max(clock.sleeps) == launcher._REAP_MAX_DELAY
     assert len(artifact_calls) == 2
-
-
-class _RecordingLock:
-    """The parts of ``ProjectBridgeLock`` the failed-launch teardown uses."""
-
-    owned_session_id = "session"
-
-    def __init__(self) -> None:
-        self.is_deferred = False
-        self.released = threading.Event()
-
-    def release(self) -> None:
-        self.released.set()
 
 
 class _ThreadingWithoutThreads:
