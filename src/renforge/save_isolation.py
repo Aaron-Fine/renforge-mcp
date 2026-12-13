@@ -40,7 +40,7 @@ from .util.files import (
     list_directory_nofollow,
     make_directory_at_nofollow,
     open_regular_at_nofollow,
-    receipt_path,
+    receipt_paths,
     replace_file_at_nofollow,
     scan_directory_nofollow,
     scan_target,
@@ -918,7 +918,8 @@ def import_selected_slots(
     touched: list[str] = []
 
     def _receipts(names: Iterable[str]) -> list[str]:
-        return [receipt_path(project_root, dest / name) for name in names]
+        """Name the files ``names`` in ``dest`` for the receipt, resolving the project root once."""
+        return receipt_paths(project_root, [dest / name for name in names])
 
     def _failed(code: str, error: str) -> dict[str, Any]:
         result: dict[str, Any] = {

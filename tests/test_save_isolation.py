@@ -1692,7 +1692,8 @@ def test_save_import_and_savedir_receipts_are_posix_paths(
     from renforge.tools import live
 
     if windows:
-        monkeypatch.setattr(save_isolation, "receipt_path", _windows_receipt)
+        monkeypatch.setattr(save_isolation, "receipt_paths",
+                            lambda root, paths: [_windows_receipt(root, path) for path in paths])
         monkeypatch.setattr(live, "receipt_path", _windows_receipt)
     project, host_saves = _host_project(tmp_path, host_save_root)
     (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
