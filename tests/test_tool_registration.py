@@ -723,7 +723,12 @@ def test_validate_reports_a_malformed_renforge_json_pin(monkeypatch, tmp_path) -
     assert result["code"] == "INVALID_RENPY_VERSION"
     assert "renpy_version" in result["error"]
     assert result["checks"] == ["lint"]
-    assert result["details"] == {"version": "stable", "project_path": str(project)}
+    assert result["details"] == {"version": "stable", "source": "renforge.json", "value": "8.5",
+                                 "project_path": str(project)}
+    # The same fields as every other path's refusal.
+    assert result["phase"] == "checking_runtime_compatibility"
+    assert result["suggested_fix"]
+    assert result["message"] == result["error"]
 
 
 def test_validate_refuses_a_project_on_an_engine_older_than_8(monkeypatch, tmp_path) -> None:

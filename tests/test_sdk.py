@@ -381,6 +381,21 @@ def test_a_malformed_renforge_json_pin_is_refused_not_ignored(tmp_path: Path) ->
             sdk.require_supported_runtime("stable", project_root=tmp_path)
         assert excinfo.value.code == "INVALID_RENPY_VERSION"
         assert excinfo.value.details["version"] == "stable"
+        assert excinfo.value.details["source"] == "renforge.json"
+        assert excinfo.value.details["value"] == (bad.strip('"') if bad.startswith('"') else "<float>")
+
+
+def test_an_invalid_selector_names_where_the_bad_value_came_from(monkeypatch, tmp_path: Path) -> None:
+    from renforge.launch_env import LaunchError
+
+    (tmp_path / "game").mkdir()
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("8.5", project_root=tmp_path)
+    assert excinfo.value.details == {"version": "8.5", "source": "version", "value": "8.5"}
+    monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "latest")
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("stable", project_root=tmp_path)
+    assert excinfo.value.details == {"version": "stable", "source": sdk.RENPY_SDK_STABLE_ENV, "value": "latest"}
 
 
 def test_a_version_file_that_is_a_folder_is_ignored(tmp_path: Path) -> None:
@@ -1079,3 +1094,30 @@ def test_a_dual_build_without_lib_is_read_from_its_compiled_engine(tmp_path: Pat
 
     # No evidence either way: never refuse what may be a genuine 8.0 game.
     assert sdk.bundled_engine_version(_dual_build_without_lib(tmp_path / "bare")) == "8.0.3"
+
+
+def test_a_local_disk_error_is_not_reported_as_a_failed_download(monkeypatch, tmp_path: Path) -> None:
+    import errno
+    from urllib.error import URLError
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    def disk_full(_url, _destination):
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    monkeypatch.setattr(sdk, "_download_archive", disk_full)
+    with pytest.raises(OSError) as excinfo:
+        sdk.get_or_install_sdk("stable", project_root=project)
+    assert excinfo.value.errno == errno.ENOSPC
+    assert not isinstance(excinfo.value, ValueError)
+
+    def unreachable(_url, _destination):
+        raise URLError("Name or service not known")
+
+    monkeypatch.setattr(sdk, "_download_archive", unreachable)
+    with pytest.raises(ValueError, match="Could not download Ren'Py 8.1.2"):
+        sdk.get_or_install_sdk("stable", project_root=project)

@@ -212,12 +212,11 @@ def validate_project(
         try:
             engine = require_supported_runtime(version or "stable", project_root=project.abs_root)
         except LaunchError as exc:
+            # The fields every other path's refusal carries, plus validate's own.
             return {
-                "ok": False,
+                **exc.to_dict(),
                 "checks": normalized_checks,
-                "error": exc.message,
-                "code": exc.code,
-                "details": {**(exc.details or {}), "project_path": str(project_path)},
+                "details": {**exc.details, "project_path": str(project_path)},
             }
         # Never discover a launcher inside the project being validated: a
         # project-local "SDK" would be project-controlled executable code.

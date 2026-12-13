@@ -323,6 +323,23 @@ PROJECT_FILE: Final = "renforge.json"
 MINIMUM_RUNTIME_MAJOR: Final = 8
 
 
+class InvalidPinError(ValueError):
+    """A ``renpy_version`` pin outside the version grammar; names the file and the value."""
+
+    def __init__(self, value: object):
+        self.source = PROJECT_FILE
+        self.value = _describe(value)
+        super().__init__(f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got {self.value!r}")
+
+
+def _describe(value: object) -> str:
+    """A short, safe rendering of a bad version value for an error: a string cut to 80
+    characters, anything else by its type alone (a nested value is never repr'd)."""
+    if isinstance(value, str):
+        return value if len(value) <= 80 else value[:77] + "..."
+    return f"<{type(value).__name__}>"
+
+
 def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
     """``renpy_version`` from the project's ``renforge.json``, if any.
 
@@ -341,9 +358,7 @@ def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
     version = payload["renpy_version"]
     triple = _version_tuple(version) if isinstance(version, str) and re.fullmatch(_TRIPLE, version) else None
     if triple is None:
-        raise ValueError(
-            f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got {version!r}"
-        )
+        raise InvalidPinError(version)
     return triple
 
 
@@ -407,18 +422,28 @@ def require_supported_runtime(version: str = "stable", *, project_root: Path) ->
     downloaded, written or launched. Returns the engine record it judged, for
     :func:`get_or_install_sdk`.
     """
-    try:
-        engine = EngineRecord(bundled_engine_version(project_root))
-        requested = _requested_version(version, project_root, engine)[0]
-        selected = _validate_version_identifier(_resolve_version(requested))
-    except (ValueError, TypeError) as exc:
-        raise LaunchError(
+    def invalid(exc: Exception, source: str, value: object) -> LaunchError:
+        return LaunchError(
             "INVALID_RENPY_VERSION",
             str(exc),
             phase="checking_runtime_compatibility",
             suggested_fix="Pass version='stable' or a version such as 8.3.7, and check renforge.json's renpy_version.",
-            details={"version": version if isinstance(version, str) else repr(version)},
-        ) from exc
+            details={"version": _describe(version), "source": source, "value": _describe(value)},
+        )
+
+    try:
+        engine = EngineRecord(bundled_engine_version(project_root))
+    except InvalidPinError as exc:
+        raise invalid(exc, exc.source, exc.value) from exc
+    requested = _requested_version(version, project_root, engine)[0]
+    resolved = _resolve_version(requested)
+    try:
+        selected = _validate_version_identifier(resolved)
+    except (ValueError, TypeError) as exc:
+        # A recorded engine is always valid here, so the bad value is the
+        # caller's selector or the configured stable version.
+        source = RENPY_SDK_STABLE_ENV if _is_stable(requested) else "version"
+        raise invalid(exc, source, resolved) from exc
     bundled = engine.version
     for source, candidate in (("bundled_engine", bundled), ("selected_sdk", selected)):
         if candidate is not None and int(candidate.split(".", 1)[0]) < MINIMUM_RUNTIME_MAJOR:
@@ -744,7 +769,9 @@ def get_or_install_sdk(
             scratch_dir = Path(scratch)
             try:
                 archive_path = _download_archive(_archive_url(resolved_version), scratch_dir)
-            except (HTTPError, URLError, OSError) as exc:
+            # Network failures only (HTTPError is a URLError): a full or
+            # read-only scratch disk is not a release renpy.org lacks.
+            except (URLError, ConnectionError, TimeoutError) as exc:
                 if not from_game:
                     raise
                 raise ValueError(

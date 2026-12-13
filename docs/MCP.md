@@ -156,7 +156,10 @@ and `details` with the detected version, the selected version, the minimum
 version, and which of the two is too old (`source`). The agent should stop for
 that game. A `version` that is neither `stable` nor a version such as `8.3.7`,
 or a `renforge.json` pin that is not one, returns
-`code="INVALID_RENPY_VERSION"` in the same phase. Selecting a newer SDK does
+`code="INVALID_RENPY_VERSION"` in the same phase, with `details.source` naming
+where the bad value came from (`version`, `renforge.json`, or
+`RENPY_SDK_STABLE_VERSION`) and `details.value` the value itself (cut to 80
+characters; a value that is not a string by its type). Selecting a newer SDK does
 not bypass a legacy game's engine requirement. The same refusal applies to
 autopilot, the low-level Python launcher, `renforge_validate` (whose shadow
 lint needs Ren'Py 8), and the one-shot SDK commands (dashboard lint,
