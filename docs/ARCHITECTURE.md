@@ -78,8 +78,10 @@ store. Names Ren'Py rebinds in the store on purpose (its revertable containers,
 `eval`, `str`, `open`, `print`, `input`) keep their store meaning.
 
 A launch fails fast with `GAME_STARTUP_ERROR` when the game writes a
-`traceback.txt` or `errors.txt` before its bridge is usable (see the
-[startup failures](MCP.md#startup-failures) section of MCP.md).
+`traceback.txt` or `errors.txt` before its bridge has published: a script
+that does not parse, or an error in code that runs before the bridge's own
+init block. A later error screen still gives a ready launch, as before (see
+the [startup failures](MCP.md#startup-failures) section of MCP.md).
 
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the

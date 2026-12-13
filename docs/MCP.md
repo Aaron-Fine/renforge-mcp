@@ -154,13 +154,21 @@ A launch waits for the game's bridge until its startup deadline (the call's
 `timeout`). Because a launch runs in the background and an exiting game fails
 at once, the deadline only bounds a game that hangs.
 
-- A game that stops on Ren'Py's error screen (an exception during init), or on
-  its parse-error screen (scripts that do not parse; duplicate labels are
-  reported after the bridge starts), fails within a few seconds with `code="GAME_STARTUP_ERROR"`.
+- A game whose startup error Ren'Py reports before RenForge's bridge has
+  published fails within a few seconds with `code="GAME_STARTUP_ERROR"`: a
+  script that does not parse, an error in a `python early` block, or an
+  exception in init code that runs before the bridge's own `init python` block
+  (an init priority below 0, or priority 0 in a file that sorts before
+  `game/zzrenforge_bridge_*.rpy`). Duplicate labels, reported after init, fail
+  the launch once the bridge answers. An error raised after the bridge has
+  published (a later init block, the splashscreen, the main menu) still gives
+  a ready launch with the game on its error screen, as before.
   `details.report` holds the short part of its `traceback.txt` or `errors.txt`,
   `details.file` names which, and the message quotes the error line. Players
   see the same error. A game that cannot show its error screen and exits gets
-  the same code, with its `stdout`, `stderr` and `returncode`. Ren'Py also
+  the same code, with its `stdout`, `stderr` and `returncode`, whatever its
+  output says about audio (without a report, an exit whose output names an
+  audio failure is `AUDIO_INITIALIZATION_FAILED`, as before). Ren'Py also
   writes `traceback.txt` when the display cannot start. A launch whose
   `log.txt` says the display never opened (the game may keep running on its
   error screen), or whose exit output carries SDL's or Ren'Py's own message
@@ -168,16 +176,20 @@ at once, the deadline only bounds a game that hangs.
   one), keeps `DISPLAY_START_FAILED` and its fix. The report is attached as
   `details.file`/`details.report` when one is found. A report left
   by an earlier run does not count, and a report file that is a link is not
-  read. Once the game's bridge has published, the game is past init (its own
-  `config.exception_handler` may have handled the error), so a report no
-  longer fails the launch early: it waits for the bridge to answer.
+  read.
+- Known limit: a report stops a still-running game whose bridge has not
+  published within 3 seconds of it. So a game whose own
+  `config.exception_handler` handles an error raised before the bridge's init
+  block, and which then needs longer than that to reach the block, is stopped
+  with `GAME_STARTUP_ERROR` although it would have run.
 - The error quotes the report as it ends: it is read again when the error is
   built, since Ren'Py may still have been writing it when it was first seen.
   A report with no text yet (Ren'Py writes its byte-order mark first) does not
   count until the text arrives; at the deadline, a launch with no readable
   report is a `BRIDGE_CONNECTION_TIMEOUT`.
 - Every failure once the game process has started (`GAME_STARTUP_ERROR`,
-  `DISPLAY_START_FAILED`, `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`)
+  `DISPLAY_START_FAILED`, `AUDIO_INITIALIZATION_FAILED`,
+  `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`)
   carries `details.log_tail`, the last lines of the `log.txt` this launch
   wrote, with `phase="starting_renpy"` (`"waiting_for_bridge"` for the
   timeout), `details.phases` and `details.environment`. Where the log stops
@@ -855,7 +867,7 @@ Recommended practices:
 | A click lands at the wrong place under WSLg | Reuse the `coordinate_space` returned by visual search. |
 | The MCP client cannot open a display | Start `renforge ui --project …`; launch requests are delegated to the display-owning process. |
 | An MCP tool is missing | Update RenForge, then restart the MCP session to reload its catalogue. |
-| Launch fails with `GAME_STARTUP_ERROR` | The game stopped on Ren'Py's error screen before the bridge started; `details.report` holds its `traceback.txt` or `errors.txt`. Players see the same error. |
+| Launch fails with `GAME_STARTUP_ERROR` | The game stopped on Ren'Py's error screen before the bridge published; `details.report` holds its `traceback.txt` or `errors.txt`. Players see the same error. |
 
 ## Quick verification
 

@@ -1385,10 +1385,15 @@ def _launch_after_project_lock(
                 game_error_seen = time.monotonic()
             elif (not bridge_published and process.poll() is None
                   and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S):
-                # Only a game still running waits out the grace here; an exit
-                # is classified by its own output below. A bridge that has
-                # published is past init (the game's own exception handler may
-                # have taken the error) and answers from its first interaction.
+                # A report, a running game and no published bridge for the
+                # grace period: the game stopped before the bridge's init block,
+                # so stop it. Known limit: a game whose own exception handler
+                # took an error raised before that block, and which needs longer
+                # than the grace to reach it, is stopped too. Once the bridge
+                # has published, a report stops nothing: an error after that
+                # (a later init block, the splashscreen) leaves the game on its
+                # error screen with a bridge that answers, as on main. An exit
+                # is classified by its own output below.
                 raise startup_failure(game_error)
             if process.poll() is not None:
                 stdout_reader.join(timeout=0.2)
