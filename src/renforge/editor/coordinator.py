@@ -315,14 +315,19 @@ class EditorCoordinator:
                 listener.bind(("127.0.0.1", 0))
                 listener.listen(16)
                 listener.settimeout(0.2)
+                host, port = listener.getsockname()
+                self._listener = listener
+                self._stop_event.clear()
+                accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+                accept_thread.start()
             except BaseException:
+                # Forget the listener so a later start() makes a new one
+                # instead of returning a dead endpoint.
+                self._stop_event.set()
+                self._listener = None
                 listener.close()
                 raise
-            self._listener = listener
-            self._stop_event.clear()
-            self._accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
-            self._accept_thread.start()
-            host, port = listener.getsockname()
+            self._accept_thread = accept_thread
             return EditorEndpoint(str(host), int(port), self._token, PROTOCOL_VERSION)
 
     def attach_runtime_probe(self, probe: RuntimeProbe) -> None:
