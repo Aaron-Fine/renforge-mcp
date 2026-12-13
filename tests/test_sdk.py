@@ -905,3 +905,53 @@ def test_a_runtime_added_to_a_dual_build_rebuilds_a_story_map_cached_without_the
     (project / "lib" / "python3.9").mkdir()
     assert graph.build_story_map(str(project))["ok"] is True
     assert len(resolved) == 1
+
+
+@pytest.mark.parametrize(
+    "payload",
+    ["[" * 100_000, '{"a": ' * 50_000, '{"renpy_version": ' + "[" * 900 + "]" * 900 + "}"],
+    ids=["deep-list", "deep-object", "nested-pin"],
+)
+def test_a_hostile_renforge_json_never_escapes_as_a_raw_exception(monkeypatch, tmp_path: Path, payload: str) -> None:
+    """Deep nesting is unparseable (it pins nothing) or a malformed pin; launch, lint, translations,
+    validate and the story map answer with a result, never a RecursionError."""
+    from renforge import lint
+    from renforge.launch_env import LaunchError
+    from renforge.tools import live, project_ops, validate
+    from renforge.ui import graph
+
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    (tmp_path / "renforge.json").write_text(payload, encoding="utf-8")
+
+    class ReachedSdk(Exception):
+        """Selection got past the version check; validate lets SDK errors through as it always has."""
+
+    def no_sdk(*_args, **_kwargs):
+        raise ReachedSdk
+
+    for module in (lint, live, project_ops, validate, graph):
+        monkeypatch.setattr(module, "get_or_install_sdk", no_sdk)
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+
+    try:
+        recorded = sdk.bundled_engine_version(tmp_path)
+    except ValueError:
+        with pytest.raises(LaunchError) as excinfo:
+            sdk.require_supported_runtime("stable", project_root=tmp_path)
+        assert excinfo.value.code == "INVALID_RENPY_VERSION"
+    else:
+        assert recorded is None
+    for call in (
+        lambda: live.launch_game(str(tmp_path)),
+        lambda: lint.run_lint(tmp_path),
+        lambda: project_ops.translation_stats(str(tmp_path), "french"),
+        lambda: validate.validate_project(str(tmp_path)),
+        lambda: graph.build_story_map(str(tmp_path)),
+    ):
+        try:
+            result = call()
+        except ReachedSdk:
+            continue
+        assert isinstance(result, dict)
+        assert "RecursionError" not in repr(result)

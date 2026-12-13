@@ -305,7 +305,8 @@ def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
     """
     try:
         payload = json.loads(_read_version_file(root, PROJECT_FILE))
-    except ValueError:
+    except (ValueError, RecursionError):
+        # RecursionError: a deeply nested file is unparseable too.
         return None
     if not isinstance(payload, dict) or "renpy_version" not in payload:
         return None
