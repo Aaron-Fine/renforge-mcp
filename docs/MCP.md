@@ -194,7 +194,11 @@ ships; unset it to let each game pick its engine.
 A build that ships both a 7.x and an 8.0 engine (7.4 and 7.5 builds do) counts
 as 8.0 only when it ships a Python 3 runtime (`lib/py3-*` or `lib/python3*`);
 otherwise its own launcher runs the Python 2 engine its scripts are written
-for, so it is refused. Read-only
+for, so it is refused. Without a `lib/` folder (a macOS bundle keeps the
+runtimes elsewhere; a partial copy), the compiled engine decides: a `renpy/`
+with `.pyo` files and no `__pycache__/` is the Python 2 engine and is refused,
+and anything else counts as 8.0. A `lib/` that is a link is not followed and
+counts as no `lib/`. Read-only
 tools that run the SDK (the dashboard's story map, translation statistics,
 dialogue export) may download the SDK a game records the first time they run
 on it.

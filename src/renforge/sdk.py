@@ -238,15 +238,39 @@ def _runtime_names(root: Path) -> list[str] | None:
         return None
 
 
+def dual_build_runs_python3(root: Path) -> bool:
+    """Whether a build carrying both a 7.x and an 8.0 engine at ``root`` starts the 8.0 one.
+
+    With a ``lib/``, only a Python 3 runtime there (``lib/py3-*`` or
+    ``lib/python3*``) starts it: 7.5's ``lib/py2-*``, or 7.4's
+    ``lib/linux-x86_64`` beside ``lib/python2.7``, start the Python 2 engine
+    its scripts are written for. Without one (a macOS bundle keeps the
+    runtimes apart from ``renpy/``; a partial copy), the compiled engine
+    decides: Python 2 builds ship ``renpy/*.pyo`` and no ``__pycache__``,
+    Python 3 builds ``renpy/__pycache__/``. With no such evidence it is the
+    8.0 engine, so a genuine 8.0 game is never refused. Neither folder is
+    reached through a link that :func:`_runtime_names` or
+    :func:`_folder_inside` refuses.
+    """
+    runtimes = _runtime_names(root)
+    if runtimes is not None:
+        return any(name.startswith(("py3-", "python3")) for name in runtimes)
+    engine = _folder_inside(root, "renpy")
+    try:
+        names = list_directory_nofollow(engine) if engine is not None else []
+    except (OSError, ValueError):
+        names = []
+    return "__pycache__" in names or not any(name.endswith(".pyo") for name in names)
+
+
 def _sdk_internal_version(root: Path) -> str | None:
     """Report the engine triple from an SDK or a distributed game.
 
     Releases from 8.1 onward write ``version = '8.1.2.23090503'`` in
     ``renpy/vc_version.py``. Ren'Py 8.0 writes only a numeric ``vc_version``
     there and keeps the triple in ``renpy/__init__.py``, once for the Python 2
-    line and once for Python 3 (7.4 builds carry an 8.0.0 line too). The
-    Python 3 triple counts only when ``lib/`` holds a Python 3 runtime, or
-    when there is no ``lib/`` to read.
+    line and once for Python 3 (7.4 builds carry an 8.0.0 line too); which
+    one runs is :func:`dual_build_runs_python3`.
     """
     text = _read_version_file(root, "renpy", "vc_version.py")
     match = re.search(
@@ -265,14 +289,7 @@ def _sdk_internal_version(root: Path) -> str | None:
         tuples.append((triple, found.group(4)))
     if not tuples:
         return None
-    # A dual build runs on Python 3 only when it ships a Python 3 runtime
-    # (lib/py3-* or lib/python3*). 7.5's lib/py2-*, or 7.4's
-    # lib/linux-x86_64 beside lib/python2.7, start the Python 2 engine, the
-    # one its scripts are written for.
-    pick = max
-    runtimes = _runtime_names(root)
-    if runtimes is not None and not any(name.startswith(("py3-", "python3")) for name in runtimes):
-        pick = min
+    pick = max if dual_build_runs_python3(root) else min
     triple, build = pick(tuples, key=lambda item: item[0])
     version = ".".join(str(part) for part in triple)
     if build is not None:

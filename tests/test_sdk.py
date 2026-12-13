@@ -1046,3 +1046,36 @@ def test_every_entry_point_selects_the_sdk_from_the_record_it_checked(monkeypatc
     except Stop:
         pass
     assert [getattr(engine, "version", None) for engine in seen] == ["8.1.2"]
+
+
+def _dual_build_without_lib(root: Path) -> Path:
+    (root / "game").mkdir(parents=True)
+    (root / "renpy").mkdir()
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 22090809\n", encoding="utf-8")
+    (root / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 5, 3, vc_version)\nelse:\n    version_tuple = (8, 0, 3, vc_version)\n",
+        encoding="utf-8",
+    )
+    return root
+
+
+def test_a_dual_build_without_lib_is_read_from_its_compiled_engine(tmp_path: Path) -> None:
+    """Without lib/ (a macOS bundle's autorun folder, a partial copy), the compiled engine
+    files tell the lines apart: Python 2 builds ship renpy/*.pyo, Python 3 builds
+    renpy/__pycache__/."""
+    from renforge.launch_env import LaunchError
+
+    python2 = _dual_build_without_lib(tmp_path / "python2")
+    (python2 / "renpy" / "__init__.pyo").write_bytes(b"\x03\xf3\r\n")
+    assert sdk.bundled_engine_version(python2) == "7.5.3"
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("stable", project_root=python2)
+    assert excinfo.value.code == "UNSUPPORTED_RENPY_VERSION"
+
+    python3 = _dual_build_without_lib(tmp_path / "python3")
+    (python3 / "renpy" / "__pycache__").mkdir()
+    (python3 / "renpy" / "__pycache__" / "__init__.cpython-39.pyc").write_bytes(b"a\r\r\n")
+    assert sdk.bundled_engine_version(python3) == "8.0.3"
+
+    # No evidence either way: never refuse what may be a genuine 8.0 game.
+    assert sdk.bundled_engine_version(_dual_build_without_lib(tmp_path / "bare")) == "8.0.3"
