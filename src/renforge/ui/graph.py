@@ -9,7 +9,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import _runtime_names as sdk_runtime_names, get_or_install_sdk, require_supported_runtime
+from ..sdk import dual_build_runs_python3, get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
@@ -120,10 +120,15 @@ def _file_signature(path: Path) -> tuple[int, int]:
     return (stats.st_mtime_ns, stats.st_size)
 
 
-def _runtime_names(project_root: Path) -> tuple[str, ...]:
-    """The names in a shipped game's ``lib/``: they pick which engine of a
-    dual Python 2/3 build runs (see ``sdk._sdk_internal_version``)."""
-    return tuple(sorted(sdk_runtime_names(project_root) or ()))
+def _entry_signature(path: Path) -> tuple[int, int, int, int]:
+    """``(mtime_ns, size, st_dev, st_ino)`` of the entry *path* itself, never followed,
+    or zeros when it is missing: a file replaced by another of the same size and
+    time, or a link retargeted, changes it, as for the game scripts."""
+    try:
+        stats = path.lstat()
+    except OSError:
+        return (0, 0, 0, 0)
+    return (stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino)
 
 
 def _story_map_signature(
@@ -149,8 +154,10 @@ def _story_map_signature(
             entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
     autopilot_signature = _file_signature(project_root / ".renforge" / "autopilot.json")
-    engine_signature = (*(_file_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),
-                        _runtime_names(project_root))
+    # lib/ (or, without it, the compiled engine) only decides which engine of
+    # a dual build runs: the decision is kept, not the folder's names.
+    engine_signature = (*(_entry_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),
+                        dual_build_runs_python3(project_root))
     return (tuple(entries), autopilot_signature, engine_signature)
 
 

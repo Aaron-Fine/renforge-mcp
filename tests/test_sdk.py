@@ -1121,3 +1121,35 @@ def test_a_local_disk_error_is_not_reported_as_a_failed_download(monkeypatch, tm
     monkeypatch.setattr(sdk, "_download_archive", unreachable)
     with pytest.raises(ValueError, match="Could not download Ren'Py 8.1.2"):
         sdk.get_or_install_sdk("stable", project_root=project)
+
+
+def test_a_replaced_engine_file_with_the_same_size_and_time_rebuilds_the_story_map(tmp_path: Path) -> None:
+    """The engine files are keyed by identity too, as game scripts are."""
+    from renforge.ui import graph
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    pin = project / "renforge.json"
+    pin.write_text('{"renpy_version": "8.1.0"}', encoding="utf-8")
+    before = graph._story_map_signature(project)
+    stats = pin.stat()
+    replacement = project / "replacement.json"
+    replacement.write_text('{"renpy_version": "8.2.0"}', encoding="utf-8")
+    os.utime(replacement, ns=(stats.st_atime_ns, stats.st_mtime_ns))
+    keep = project / "old.json"
+    os.replace(pin, keep)  # keep the old inode alive so it cannot be reused
+    os.replace(replacement, pin)
+    assert graph._story_map_signature(project) != before
+
+
+def test_the_story_map_signature_keeps_only_the_runtime_decision_from_lib(tmp_path: Path) -> None:
+    from renforge.ui import graph
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    for index in range(300):
+        (project / "lib" / f"runtime-{index:03}").mkdir(parents=True)
+    signature = graph._story_map_signature(project)
+    assert "runtime-" not in repr(signature)
+    (project / "lib" / "py3-linux-x86_64").mkdir()
+    assert graph._story_map_signature(project) != signature
