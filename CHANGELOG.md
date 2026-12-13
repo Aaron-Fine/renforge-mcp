@@ -17,12 +17,15 @@ versioning.
 - `version="stable"` now runs each game on the Ren'Py minor it records (the
   `renforge.json` pin, the shipped engine, or `game/script_version.txt`), so
   RenForge may download more SDKs. `renforge_validate` follows it too. The
-  version files are read only as regular files in the project, never through
-  a link.
+  version files are read only as regular files: a version file that is itself
+  a link is not read, and a folder link is followed only while it stays inside
+  the project.
 - Launches, autopilot, `renforge_validate`, and one-shot SDK commands (lint,
   translations, builds) refuse games and SDKs older than Ren'Py 8.0 with
   `UNSUPPORTED_RENPY_VERSION`, and a malformed version selector or pin with
-  `INVALID_RENPY_VERSION`.
+  `INVALID_RENPY_VERSION`. A `version` or `RENPY_SDK_STABLE_VERSION` with a
+  leading zero, a component over four digits, or non-ASCII digits, accepted
+  before, is now refused that way.
 
 ### Fixed
 
@@ -146,9 +149,12 @@ versioning.
   lists a `game/tl/` folder with such a name.
 - The story map's cache key includes the engine-version files
   (`renforge.json`, `renpy/vc_version.py`, `renpy/__init__.py`,
-  `game/script_version.txt`) and whether a dual Python 2/3 build's `lib/`
-  runtimes start its 8.0 engine, so fixing a pin, updating the engine, or
-  adding a runtime rebuilds the map.
+  `game/script_version.txt`) and which engine of a dual Python 2/3 build runs
+  (its `lib/` runtimes, or without `lib/` its compiled engine files), so
+  fixing a pin, updating the engine, or adding a runtime rebuilds the map.
+- A Ren'Py 8.0.x SDK, which records its version in `renpy/__init__.py`
+  rather than `renpy/vc_version.py`, is now recognised, so `version="8.0.3"`
+  can use a cached or downloaded 8.0 SDK.
 
 ## [0.7.6] - 2026-11-18
 
