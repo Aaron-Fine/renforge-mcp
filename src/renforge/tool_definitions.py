@@ -95,11 +95,12 @@ _ISOLATION_PARAMETER_SCHEMAS = {
 }
 
 
-# How `stable` picks a game's engine; shared by the launch family and validate.
+# How `stable` picks a game's engine; shared by launch and validate. {sdks} is
+# the SDKs that must match the recorded minor: validate never uses a project's.
 _ENGINE_SELECTION = (
     "`stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the "
     "shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else the "
-    "configured stable SDK (`RENPY_SDK_STABLE_VERSION`). For a game that records its engine, a cached SDK must "
+    "configured stable SDK (`RENPY_SDK_STABLE_VERSION`). For a game that records its engine, {sdks} must "
     "have the same minor and the same or a newer patch; an explicit version, a project with no record, and "
     "RENPY_SDK_HOME accept any SDK of the same major that is the same or newer. A game or SDK older than Ren'Py "
     "8.0 returns UNSUPPORTED_RENPY_VERSION, and a malformed `version` or `renforge.json` pin returns "
@@ -107,8 +108,10 @@ _ENGINE_SELECTION = (
 )
 _LAUNCH_VERSION = (
     "Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). "
-    + _ENGINE_SELECTION.replace("a cached SDK", "a project or cached SDK")
+    + _ENGINE_SELECTION.format(sdks="a project or cached SDK")
 )
+# jump and new_game relaunch through renforge_launch, with the same selector.
+_RELAUNCH_VERSION = "Same as `renforge_launch`'s `version`: `stable` (default) follows the game's recorded engine."
 
 TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
     "renforge_info": ToolDefinition(
@@ -284,7 +287,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             "project_path": "Ren'Py project root containing `game/`.",
             "version": (
                 "Ren'Py SDK version selector: `stable` (default) or an explicit version such as `8.5.3`. "
-                + _ENGINE_SELECTION
+                + _ENGINE_SELECTION.format(sdks="a cached SDK")
                 + " The project tree is never searched for an SDK."
             ),
             "checks": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
@@ -401,7 +404,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         parameters={
             "project_path": "Project root containing the target game.",
             "target": "Label name or `file:line` destination for relaunch.",
-            "version": "Runtime version to use when restarting at target. " + _LAUNCH_VERSION,
+            "version": "Runtime version to use when restarting at target. " + _RELAUNCH_VERSION,
             **_ISOLATION_PARAMETERS,
         },
         parameter_schemas=dict(_ISOLATION_PARAMETER_SCHEMAS),
@@ -420,7 +423,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         ),
         parameters={
             "project_path": "Project root containing the game to restart.",
-            "version": "Runtime version used for the fresh launch. " + _LAUNCH_VERSION,
+            "version": "Runtime version used for the fresh launch. " + _RELAUNCH_VERSION,
             **_ISOLATION_PARAMETERS,
         },
         parameter_schemas=dict(_ISOLATION_PARAMETER_SCHEMAS),

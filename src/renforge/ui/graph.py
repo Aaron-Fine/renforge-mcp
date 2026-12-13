@@ -111,15 +111,6 @@ _ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
 )
 
 
-def _file_signature(path: Path) -> tuple[int, int]:
-    """``(mtime_ns, size)`` of *path*, or ``(0, 0)`` when it cannot be read."""
-    try:
-        stats = path.stat()
-    except OSError:
-        return (0, 0)
-    return (stats.st_mtime_ns, stats.st_size)
-
-
 def _entry_signature(path: Path) -> tuple[int, int, int, int]:
     """``(mtime_ns, size, st_dev, st_ino)`` of the entry *path* itself, never followed,
     or zeros when it is missing: a file replaced by another of the same size and
@@ -133,7 +124,7 @@ def _entry_signature(path: Path) -> tuple[int, int, int, int]:
 
 def _story_map_signature(
     project_root: Path,
-) -> tuple[tuple[Any, ...], tuple[int, int], tuple[Any, ...]]:
+) -> tuple[tuple[Any, ...], tuple[int, int, int, int], tuple[Any, ...]]:
     """What the cached story map depends on: the scripts, autopilot coverage, and the engine-version files and runtimes."""
     game_root = project_root / "game"
     entries: list[tuple[str, int, int, int, int]] = []
@@ -153,7 +144,7 @@ def _story_map_signature(
             # file with the same size and time must not reuse the cached map.
             entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
-    autopilot_signature = _file_signature(project_root / ".renforge" / "autopilot.json")
+    autopilot_signature = _entry_signature(project_root / ".renforge" / "autopilot.json")
     # lib/ (or, without it, the compiled engine) only decides which engine of
     # a dual build runs: the decision is kept, not the folder's names.
     engine_signature = (*(_entry_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),

@@ -1355,7 +1355,7 @@
         },
         "version": {
           "default": "stable",
-          "description": "Runtime version to use when restarting at target. Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). `stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else the configured stable SDK (`RENPY_SDK_STABLE_VERSION`). For a game that records its engine, a project or cached SDK must have the same minor and the same or a newer patch; an explicit version, a project with no record, and RENPY_SDK_HOME accept any SDK of the same major that is the same or newer. A game or SDK older than Ren'Py 8.0 returns UNSUPPORTED_RENPY_VERSION, and a malformed `version` or `renforge.json` pin returns INVALID_RENPY_VERSION, before any download.",
+          "description": "Runtime version to use when restarting at target. Same as `renforge_launch`'s `version`: `stable` (default) follows the game's recorded engine.",
           "type": "string"
         }
       },
@@ -1703,7 +1703,7 @@
         },
         "version": {
           "default": "stable",
-          "description": "Runtime version used for the fresh launch. Launcher version selector, either `stable` or an explicit semantic version (for example `8.5.3`). `stable` follows the game's engine: a `renpy_version` pin in the project's `renforge.json`, else the shipped `renpy/vc_version.py` (or `renpy/__init__.py` on 8.0), else `game/script_version.txt`, else the configured stable SDK (`RENPY_SDK_STABLE_VERSION`). For a game that records its engine, a project or cached SDK must have the same minor and the same or a newer patch; an explicit version, a project with no record, and RENPY_SDK_HOME accept any SDK of the same major that is the same or newer. A game or SDK older than Ren'Py 8.0 returns UNSUPPORTED_RENPY_VERSION, and a malformed `version` or `renforge.json` pin returns INVALID_RENPY_VERSION, before any download.",
+          "description": "Runtime version used for the fresh launch. Same as `renforge_launch`'s `version`: `stable` (default) follows the game's recorded engine.",
           "type": "string"
         }
       },
