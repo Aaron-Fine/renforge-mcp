@@ -2852,3 +2852,35 @@ def test_failed_launch_cleanup_retries_bridge_files_a_race_left(
 
     assert left == []
     assert len(artifact_calls) == 2
+
+
+def test_failed_launch_cleanup_names_the_error_that_kept_the_bridge_files(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    # The warning named only the folder, not whether an ownership conflict
+    # or a file held open kept the files: the one thing a user can act on.
+    from renforge.bridge import launcher
+
+    def conflict(*_args, **_kwargs):
+        raise RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT: digest changed")
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", conflict)
+    clock = _FakeClock()
+
+    with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
+        left = launcher._finish_failed_launch_cleanup(
+            tmp_path,
+            None,
+            "session",
+            root_removed=True,
+            artifacts_removed=False,
+            clock=clock.monotonic,
+            sleep=clock.sleep,
+        )
+
+    game = tmp_path / "game"
+    assert left == [
+        f"bridge files in {game} "
+        "(RuntimeError: BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT: digest changed)"
+    ]
+    assert left[0] in caplog.text

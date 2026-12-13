@@ -1391,14 +1391,16 @@ def _remove_session_root(path: Path | None) -> bool:
     return not os.path.lexists(path)
 
 
-def _remove_failed_launch_artifacts(project_root: Path, session_id: str | None) -> bool:
+def _remove_failed_launch_artifacts(
+    project_root: Path, session_id: str | None
+) -> Exception | None:
     try:
         remove_bridge_artifacts(project_root, expected_session_id=session_id)
-    except Exception:
+    except Exception as exc:
         # FileNotFoundError too: a file that vanished mid-removal can leave
         # the manifest behind. Once all is gone the retry finds no manifest.
-        return False
-    return True
+        return exc
+    return None
 
 
 def _finish_failed_launch_cleanup(
@@ -1421,13 +1423,15 @@ def _finish_failed_launch_cleanup(
     """
     deadline = clock() + _REAP_ARTIFACT_SECONDS
     delay = _REAP_FIRST_DELAY
+    artifact_error: Exception | None = None
     while True:
         # The session folder is RenForge's own: removing it does not depend
         # on the bridge files in the game folder, so it goes first.
         if not root_removed:
             root_removed = _remove_session_root(temporary_savedir)
         if not artifacts_removed:
-            artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
+            artifact_error = _remove_failed_launch_artifacts(project_root, session_id)
+            artifacts_removed = artifact_error is None
         if artifacts_removed and on_artifacts_removed is not None:
             on_artifacts_removed()
             on_artifacts_removed = None
@@ -1439,7 +1443,10 @@ def _finish_failed_launch_cleanup(
     if not root_removed:
         left.append(f"session folder {temporary_savedir}")
     if not artifacts_removed:
-        left.append(f"bridge files in {Path(project_root) / 'game'}")
+        left.append(
+            f"bridge files in {Path(project_root) / 'game'}"
+            f" ({type(artifact_error).__name__}: {artifact_error})"
+        )
     if left:
         _LOG.warning("Could not remove after a failed launch: %s", "; ".join(left))
     return left
@@ -1480,7 +1487,7 @@ def _teardown_failed_launch(
     root_removed = artifacts_removed = False
     if _terminate(process, headless):
         root_removed = _remove_session_root(temporary_savedir)
-        artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
+        artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id) is None
         if artifacts_removed:
             if not root_removed:
                 # The game is gone and the project is clean; only RenForge's
