@@ -868,14 +868,31 @@ class _BoundedPipeReader:
 _GAME_ERROR_FILES: Final = ("traceback.txt", "errors.txt")
 # How long the bridge may still come up after the game wrote an error report.
 _GAME_ERROR_GRACE_S: Final = 3.0
-# How much of the game's own text (a report, stdout, stderr) a launch error
-# carries, how many log.txt lines, and how much of each file is read.
+# How much of the game's own text a launch error carries (a report, stdout,
+# stderr; the quoted error line and each log.txt line), how many log.txt
+# lines, and how much of each file is read.
 _GAME_TEXT_CHARS: Final = 4000
+_GAME_LINE_CHARS: Final = 300
 _LOG_TAIL_LINES: Final = 8
 _GAME_ERROR_READ_BYTES: Final = 256 * 1024
 _LOG_TAIL_READ_BYTES: Final = 64 * 1024
 
+# Terminal escape sequences, and control characters other than tab and newline.
+_CONTROL_CHARACTERS: Final = re.compile(
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]", re.DOTALL)
+
 FileStamp = tuple[int, int, int]
+
+
+def _game_text(text: str, limit: int, *, keep_end: bool = False) -> str:
+    """Text the game wrote, fit for a launch error: no control characters, at most ``limit`` characters.
+
+    A longer text keeps its start, or its end if ``keep_end``, and marks the cut with "...".
+    """
+    text = _CONTROL_CHARACTERS.sub("", text)
+    if len(text) <= limit:
+        return text
+    return "..." + text[3 - limit:] if keep_end else text[:limit - 3] + "..."
 
 
 def _stamp(stat_result: os.stat_result) -> FileStamp:
@@ -966,7 +983,8 @@ def _log_tail(project_root: Path, before: FileStamp | None) -> list[str]:
     window never opened, which a launch timeout alone does not say.
     """
     text = _read_new(project_root / "log.txt", before, max_bytes=_LOG_TAIL_READ_BYTES, from_end=True)
-    return [line.rstrip() for line in (text or "").splitlines() if line.strip()][-_LOG_TAIL_LINES:]
+    lines = [line for line in (text or "").splitlines() if line.strip()][-_LOG_TAIL_LINES:]
+    return [_game_text(line.rstrip(), _GAME_LINE_CHARS) for line in lines]
 
 
 def _game_error_line(summary: str) -> str:
@@ -999,8 +1017,8 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
     read from the whole short part, which the bound could cut it from.
     """
     short = report["text"].split("-- Full Traceback", 1)[0].strip()
-    summary = short[:_GAME_TEXT_CHARS] if report["file"] == "errors.txt" else short[-_GAME_TEXT_CHARS:]
-    return summary, _game_error_line(short)
+    summary = _game_text(short, _GAME_TEXT_CHARS, keep_end=report["file"] != "errors.txt")
+    return summary, _game_text(_game_error_line(short), _GAME_LINE_CHARS)
 
 
 # What SDL, Xlib and Ren'Py say when no window can be opened. Ren'Py logs it
@@ -1384,7 +1402,8 @@ def _launch_after_project_lock(
                 out = stdout_reader.tail().decode("utf-8", "replace")
                 err = stderr_reader.tail().decode("utf-8", "replace")
                 raise startup_failure(game_error or _new_game_error(project.root, stamps), out + "\n" + err,
-                                      stdout=out[-_GAME_TEXT_CHARS:], stderr=err[-_GAME_TEXT_CHARS:],
+                                      stdout=_game_text(out, _GAME_TEXT_CHARS, keep_end=True),
+                                      stderr=_game_text(err, _GAME_TEXT_CHARS, keep_end=True),
                                       returncode=process.returncode)
             try:
                 info = read_bridge_info(

@@ -3068,3 +3068,30 @@ def test_every_startup_error_carries_the_same_details(monkeypatch, tmp_path: Pat
     assert error.code == "GAME_STARTUP_ERROR"
     assert error.phase == "starting_renpy"
     assert {"file", "report", "log_tail", "phases", "environment"} <= set(error.details)
+
+
+def test_the_games_text_in_a_startup_error_is_bounded_and_has_no_control_characters(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """A report, log or output is the game's: one huge line, or terminal escapes, must not reach the caller."""
+    from renforge.bridge import launcher
+
+    escapes = "\x1b[31mRED\x1b[0m\x07\x1b]0;title\x07\x00\x08\x9b"
+    line = "ValueError: " + "A" * 200_000 + escapes
+
+    def on_spawn(root: Path, _env: dict[str, str]):
+        (root / "traceback.txt").write_text(line + "\n", encoding="utf-8")
+        (root / "log.txt").write_text(("L" * 50_000 + escapes + "\n") * 2, encoding="utf-8")
+        return _exited(stdout=(escapes + "out\n").encode("utf-8"), stderr=(escapes + "err\n").encode("utf-8"))
+
+    error = _launch_error(monkeypatch, tmp_path, on_spawn)
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert len(error.message) < 400
+    assert len(error.details["report"]) <= launcher._GAME_TEXT_CHARS
+    assert error.details["log_tail"] and all(len(entry) <= launcher._GAME_LINE_CHARS
+                                             for entry in error.details["log_tail"])
+    texts = [error.message, error.details["report"], error.details["stdout"], error.details["stderr"],
+             *error.details["log_tail"]]
+    for text in texts:
+        assert not any(ord(char) < 32 and char not in "\n\t" or 0x7f <= ord(char) <= 0x9f for char in text), text[-80:]
+    assert error.details["report"].endswith("RED") and error.details["stdout"].endswith("out\n")

@@ -182,9 +182,11 @@ at once, the deadline only bounds a game that hangs.
 
 Launch results therefore carry text the game wrote: the short part of its
 error report (at most 4,000 characters: the start of `errors.txt`, the end of
-`traceback.txt`), up to 8 lines of `log.txt`, and up to 4,000 characters each
-of the process's `stdout` and `stderr`. These are not redacted; they can
-contain paths, values or other data the game logs.
+`traceback.txt`), its error line in the message (at most 300 characters), up
+to 8 lines of `log.txt` (at most 300 characters each), and up to 4,000
+characters each of the process's `stdout` and `stderr`. Control characters
+and terminal escape sequences are removed; otherwise these are not redacted,
+and they can contain paths, values or other data the game logs.
 
 RenForge leaves SDL's video driver to the environment, which games inherit
 from the server. On Linux, Ren'Py's SDL picks X11 first, and under XWayland a
