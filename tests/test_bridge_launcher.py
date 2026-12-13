@@ -3112,18 +3112,23 @@ def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, t
     assert len(pings) == 3
 
 
-@pytest.mark.parametrize("report", [False, True], ids=["no-report", "report"])
-def test_an_exit_whose_output_names_an_audio_failure_keeps_upstreams_audio_code(
-    monkeypatch, tmp_path: Path, report: bool
-) -> None:
-    """The early-exit audio check is kept as it was: "audio" with "fail" or "error" in the output."""
-    def on_spawn(root: Path, _env: dict[str, str]):
-        if report:
-            (root / "traceback.txt").write_text("Exception: after the audio failure\n", encoding="utf-8")
-        return _exited(stderr=b"ALSA: Couldn't open audio device: error\n")
-
-    error = _launch_error(monkeypatch, tmp_path, on_spawn)
+def test_an_exit_whose_output_names_an_audio_failure_keeps_upstreams_audio_code(monkeypatch, tmp_path: Path) -> None:
+    """Without a report, the early-exit audio check is kept as it was: "audio" with "fail" or "error"."""
+    error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(
+        stderr=b"ALSA: Couldn't open audio device: error\n"))
     assert error.code == "AUDIO_INITIALIZATION_FAILED", error.to_dict()
     assert error.suggested_fix == "Relaunch with audio='dummy'."
     assert error.message == "Game exited (rc=1) before the bridge came up."
     assert error.details["returncode"] == 1
+
+
+def test_an_exit_with_a_report_is_the_reports_error_whatever_its_output_says_about_audio(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Ren'Py prints the traceback to stdout; one through game/audio/ is not an audio failure, and the report says so."""
+    error = _launch_error(monkeypatch, tmp_path, _writes(
+        "traceback.txt", "NameError: name 'volume' is not defined\n", process=lambda: _exited(
+            stdout=b'  File "game/audio/setup.rpy", line 4, in script\nNameError: name \'volume\' is not defined\n')))
+    assert error.code == "GAME_STARTUP_ERROR", error.to_dict()
+    assert "NameError" in error.message
+    assert error.details["file"] == "traceback.txt" and error.details["returncode"] == 1

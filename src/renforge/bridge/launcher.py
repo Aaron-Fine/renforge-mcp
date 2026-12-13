@@ -1056,10 +1056,11 @@ def _startup_failure(
 
     ``report`` is the error report it wrote, if any, and ``output`` its stdout
     and stderr if it exited. A display failure that the output, or the log.txt
-    this launch wrote, states keeps its own code, and so does an exit whose
-    output names an audio failure; any other failure, including a crash whose
-    traceback runs through Ren'Py's display modules, is the report's
-    ``GAME_STARTUP_ERROR`` or, without one, ``RENPY_PROCESS_EXITED``. The
+    this launch wrote, states keeps its own code. Any other failure, including
+    a crash whose traceback runs through Ren'Py's display modules, is the
+    report's ``GAME_STARTUP_ERROR``; without a report, an exit whose output
+    names an audio failure is ``AUDIO_INITIALIZATION_FAILED`` as on main, and
+    any other ``RENPY_PROCESS_EXITED``. The
     report is read again first (Ren'Py may have been writing it when it was
     first seen) and attached whatever the code.
     """
@@ -1074,14 +1075,14 @@ def _startup_failure(
     if _DISPLAY_EXIT.search(text) or _display_failed(project_root, before.get("log.txt")):
         code, message, fix = "DISPLAY_START_FAILED", "The game could not open its display before the bridge came up.", (
             "Install xvfb or provide a working DISPLAY (or launch with display='xvfb').")
-    elif "audio" in text and ("fail" in text or "error" in text):
-        # The existing early-exit check, kept as it was. Ren'Py normally logs
-        # an audio failure and carries on with the dummy driver
-        # (renpy/audio/audio.py), so this rarely applies.
-        code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
     elif report is not None:
         code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
         fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
+    elif "audio" in text and ("fail" in text or "error" in text):
+        # The existing early-exit check, kept as it was for an exit without a
+        # report. Ren'Py normally logs an audio failure and carries on with the
+        # dummy driver, writing no report (renpy/audio/audio.py).
+        code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
     else:
         code, message, fix = "RENPY_PROCESS_EXITED", exited, (
             "Read details.log_tail (a game can quit on its own checks and say why only there), "
