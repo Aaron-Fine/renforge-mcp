@@ -3984,14 +3984,13 @@
             }
           ],
           "default": null,
-          "description": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
+          "description": "Optional checks. Only the `lint` check is supported; any other check name is rejected.",
           "items": {
             "enum": [
               "lint"
             ],
             "type": "string"
           },
-          "maxItems": 1,
           "minItems": 1
         },
         "keep_shadow": {

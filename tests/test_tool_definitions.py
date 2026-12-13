@@ -702,9 +702,11 @@ def test_validate_schema_admits_only_the_documented_checks_and_timeouts() -> Non
     def valid(**arguments) -> bool:
         return validator.is_valid({"project_path": "/tmp/game", **arguments})
 
-    # checks: omitted, null, or exactly ["lint"].
+    # checks: omitted, null, or a non-empty list of "lint". The runtime lints
+    # once for a repeated entry and refuses an empty list, and so does the schema.
     assert valid() and valid(checks=None) and valid(checks=["lint"])
-    assert not valid(checks=[]) and not valid(checks=["lint", "lint"])
+    assert valid(checks=["lint", "lint"])
+    assert not valid(checks=[]) and not valid(checks=["LINT"])
     # timeout: the schema's range is the accepted range; the text must not
     # promise to clamp values the schema refuses.
     assert valid(timeout=0) and valid(timeout=600) and not valid(timeout=601)

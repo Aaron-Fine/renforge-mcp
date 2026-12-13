@@ -269,7 +269,7 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
                 "Ren'Py SDK version selector: `stable` (default) or an explicit version such as `8.5.3`. "
                 "`stable` honors `RENPY_SDK_STABLE_VERSION`. The project tree is never searched for an SDK."
             ),
-            "checks": "Optional checks. Only `[\"lint\"]` is supported; any other value is rejected.",
+            "checks": "Optional checks. Only the `lint` check is supported; any other check name is rejected.",
             "staged": (
                 "Optional overlay map from a project-relative (`game/script.rpy`) or game-relative (`script.rpy`) "
                 "path to UTF-8 text. Staged bytes live only in the temporary shadow and count against shadow quotas."
@@ -285,8 +285,9 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
             ),
         },
         parameter_schemas={
-            # Applies to the array branch only: omitted and null stay valid.
-            "checks": {"items": _enum("lint"), "minItems": 1, "maxItems": 1},
+            # Applies to the array branch only: omitted and null stay valid. A
+            # repeated "lint" is admitted because the runtime lints once for it.
+            "checks": {"items": _enum("lint"), "minItems": 1},
             "staged": {"type": "object", "additionalProperties": {"type": "string"}},
             "timeout": _limits(0, 600),
         },
