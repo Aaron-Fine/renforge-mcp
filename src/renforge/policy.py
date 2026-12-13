@@ -232,8 +232,6 @@ def classify(name: str, params: Mapping[str, Any] | None = None) -> tuple[str, s
                 return "renforge_wait_until", RISK_MALFORMED
             return "renforge_wait_until.expr", RISK_OPEN_WORLD
         return "renforge_wait_until", RISK_OBSERVATIONAL
-    if name == "renforge_set_var":
-        return name, RISK_MUTATING
     if name == "renforge_run_scenario":
         return _classify_scenario(payload.get("steps"))
     return name, RISK_UNMANAGED

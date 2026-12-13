@@ -15,8 +15,6 @@ versioning.
   the new `authorize=true`, because lint runs that text's init code.
 - Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
   the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
-  `renforge_set_var` is now classified mutating; this changes only the
-  recorded risk class, and no call is newly denied.
 - Write receipts always use `/`, and a savedir receipt inside the project is
   project-relative, like every other receipt. A save's savedir receipt and
   its `savedir` label now name where links lead (resolved), as other receipts
