@@ -2463,12 +2463,11 @@ class _RecordingLock:
 
 
 class _FakeClock:
-    """A clock whose sleep only moves time forward, and runs a hook per sleep."""
+    """A clock whose sleep only moves time forward."""
 
-    def __init__(self, on_sleep=None) -> None:
+    def __init__(self) -> None:
         self.now = 0.0
         self.sleeps: list[float] = []
-        self.on_sleep = on_sleep
 
     def monotonic(self) -> float:
         return self.now
@@ -2476,8 +2475,6 @@ class _FakeClock:
     def sleep(self, seconds: float) -> None:
         self.sleeps.append(seconds)
         self.now += seconds
-        if self.on_sleep is not None:
-            self.on_sleep(len(self.sleeps))
 
 
 class _Reapers:

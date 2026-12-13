@@ -137,8 +137,8 @@ versioning.
   keeps that folder. Once the game has exited it retries whichever of the two
   is left for up to 60 seconds, instead of retrying the bridge files forever.
   The project lock stays held only while bridge files are left, so a launch
-  of the same project is refused as locked until they are gone or the 60
-  seconds are over. After that the bridge files, the session folder or both
+  of the same project is refused as locked until they are gone or 60
+  seconds have passed since the game exited. After that the bridge files, the session folder or both
   can stay behind: what is left, with the last error for bridge files, is
   logged as a warning on the `renforge.bridge.launcher` logger (stderr, the
   MCP client's server log), and the next launch reports a bridge file that
