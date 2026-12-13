@@ -498,6 +498,11 @@ def replace_file_at_nofollow(
 
 
 def write_exclusive_bytes(path: Path, data: bytes, *, mode: int = 0o600) -> None:
+    """Create *path* (never an existing file) with *data*, fsynced.
+
+    On any failure, an interrupt included, it removes the partial file if it
+    can and raises the original error either way.
+    """
     target = Path(path)
     target.parent.mkdir(parents=True, exist_ok=True)
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL

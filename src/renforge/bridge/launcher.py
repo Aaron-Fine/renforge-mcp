@@ -1394,6 +1394,7 @@ def _remove_session_root(path: Path | None) -> bool:
 def _remove_failed_launch_artifacts(
     project_root: Path, session_id: str | None
 ) -> Exception | None:
+    """Remove a failed launch's bridge files; ``None`` once they are gone, else the error."""
     try:
         remove_bridge_artifacts(project_root, expected_session_id=session_id)
     except Exception as exc:
@@ -1483,6 +1484,11 @@ def _teardown_failed_launch(
     *,
     expected_session_id: str | None = None,
 ) -> None:
+    """Stop a failed launch's game and remove its session folder and bridge files.
+
+    What cannot be removed at once is retried on a daemon thread; while
+    bridge files are left that thread owns the project lock (``is_deferred``).
+    """
     session_id = expected_session_id or project_lock.owned_session_id
     root_removed = artifacts_removed = False
     if _terminate(process, headless):

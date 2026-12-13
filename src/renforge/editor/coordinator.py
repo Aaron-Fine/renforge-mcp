@@ -304,6 +304,7 @@ class EditorCoordinator:
         self._recover_transactions()
 
     def start(self) -> EditorEndpoint:
+        """Listen on a loopback port and return its endpoint; idempotent while listening."""
         with self._lock:
             if self._listener is not None:
                 host, port = self._listener.getsockname()

@@ -1055,6 +1055,11 @@ def launch_game(
 
 
 def stop_game(project_path: str) -> dict:
+    """Stop the project's game or cancel its launch.
+
+    An owned session whose teardown did not finish returns ``ok: false`` with
+    ``BRIDGE_TEARDOWN_INCOMPLETE`` and stays registered, so stop can be retried.
+    """
     key = _key(project_path)
     with _LAUNCH_LOCK:
         task = _LAUNCHES.get(key)
