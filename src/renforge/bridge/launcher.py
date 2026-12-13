@@ -1021,40 +1021,29 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
     return summary, _game_text(_game_error_line(short), _GAME_LINE_CHARS)
 
 
-# What SDL, Xlib and Ren'Py say when no window can be opened. Ren'Py logs it
-# to log.txt and may keep running, with a traceback.txt that names no display
+# What SDL and Ren'Py say when no window can be opened. Ren'Py logs it to
+# log.txt and may keep running, with a traceback.txt that names no display
 # ("Unknown renderer" is not one: Ren'Py logs it and tries the next renderer).
-_DISPLAY_FAILURE_MARKERS: Final = (
-    "no available video device",
-    "couldn't open display",
-    "could not open display",
-    "could not initialize display",
-)
-# What a game that exits for that reason prints. Matched as phrases: a
-# traceback through renpy/display/ or renpy/audio/ names those words in its
-# frames whatever the game's own error was.
-_DISPLAY_EXIT_MARKERS: Final = _DISPLAY_FAILURE_MARKERS + (
-    "open display",  # Xlib and SDL: cannot / can't / unable to open display
-    "could not set video mode",  # Ren'Py, once every renderer has failed
-    "x11 not available",
-    "wayland not available",
-    "connect to the wayland display",
-    "connect to wayland display",
-)
-# Failure phrases only: a game also prints "Selected audio device: ..." when
-# audio works, then may exit for an unrelated reason.
-_AUDIO_EXIT_PATTERNS: Final = (
-    re.compile(r"(?:no available|couldn't open|could not open|unable to open) audio device"),
-    re.compile(r"audio device failed to open"),
-    re.compile(r"audio target \S+ not available"),
-    re.compile(r"(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio"),
-)
+# SDL's "No available video device" and "Couldn't open X11 display" are in
+# the SDL that Ren'Py 8.0 to 8.6 bundle (librenpython); the first is what
+# log.txt shows with an unreachable DISPLAY.
+_DISPLAY_FAILURE: Final = re.compile(
+    r"no available video device|open (?:x11 )?display\b|could not initialize display")
+# What a game that exits for that reason prints, matched as phrases: a
+# traceback through renpy/display/ names those words in its frames whatever
+# the game's own error was. SDL says "<driver> not available" for a requested
+# video driver it lacks; Ren'Py raises "Could not set video mode." once every
+# renderer has failed (renpy/display/core.py). There is no audio counterpart:
+# Ren'Py logs an audio failure and carries on with the dummy driver
+# (renpy/audio/audio.py), so an exit is never one.
+_DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + (
+    r"|could not set video mode|(?:x11|wayland) not available|connect to (?:the )?wayland display"))
 
 
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:
     """Whether the log.txt this launch wrote says the display could not be opened; startup is logged first."""
     head = _read_new(project_root / "log.txt", before, max_bytes=_GAME_ERROR_READ_BYTES)
-    return head is not None and any(marker in head.lower() for marker in _DISPLAY_FAILURE_MARKERS)
+    return head is not None and _DISPLAY_FAILURE.search(head.lower()) is not None
 
 
 def _startup_failure(
@@ -1068,11 +1057,10 @@ def _startup_failure(
     """The error for a game that failed before its bridge came up.
 
     ``report`` is the error report it wrote, if any, and ``output`` its stdout
-    and stderr if it exited. A display or audio failure that the output, or
-    the log.txt this launch wrote, states keeps its own code; any other exit,
-    including a crash whose traceback runs through Ren'Py's display or audio
-    modules, is the report's ``GAME_STARTUP_ERROR`` or, without one,
-    ``RENPY_PROCESS_EXITED``. The report is read again first (Ren'Py may have
+    and stderr if it exited. A display failure that the output, or the log.txt
+    this launch wrote, states keeps its own code; any other failure, including
+    a crash whose traceback runs through Ren'Py's display modules, is the
+    report's ``GAME_STARTUP_ERROR`` or, without one, ``RENPY_PROCESS_EXITED``. The report is read again first (Ren'Py may have
     been writing it when it was first seen) and attached whatever the code.
     """
     details = {**details, "log_tail": _log_tail(project_root, before.get("log.txt"))}
@@ -1081,13 +1069,9 @@ def _startup_failure(
         report = _refreshed_report(project_root, report)
         details["file"] = report["file"]
         details["report"], line = _report_parts(report)
-    text = (output or "").lower()
-    exited = f"Game exited (rc={details.get('returncode')}) before the bridge came up."
-    if any(marker in text for marker in _DISPLAY_EXIT_MARKERS) or _display_failed(project_root, before.get("log.txt")):
+    if _DISPLAY_EXIT.search((output or "").lower()) or _display_failed(project_root, before.get("log.txt")):
         code, message, fix = "DISPLAY_START_FAILED", "The game could not open its display before the bridge came up.", (
             "Install xvfb or provide a working DISPLAY (or launch with display='xvfb').")
-    elif any(pattern.search(text) for pattern in _AUDIO_EXIT_PATTERNS):
-        code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
     elif report is not None:
         code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
         fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
@@ -1097,7 +1081,9 @@ def _startup_failure(
             # that does not parse fail the same way on every launch.
             fix += " An error raised while loading changed scripts may not recur, so one relaunch is worth trying."
     else:
-        code, message, fix = "RENPY_PROCESS_EXITED", exited, (
+        code = "RENPY_PROCESS_EXITED"
+        message = f"Game exited (rc={details.get('returncode')}) before the bridge came up."
+        fix = (
             "Read details.log_tail (a game can quit on its own checks and say why only there), "
             "then traceback.txt / errors.txt in the project root.")
     return LaunchError(code, message, phase="starting_renpy", suggested_fix=fix, details=details)

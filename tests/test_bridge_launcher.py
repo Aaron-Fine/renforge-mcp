@@ -2799,16 +2799,20 @@ def test_a_game_that_exits_after_writing_its_error_report_is_a_startup_error(mon
 @pytest.mark.parametrize("stderr,code", [
     (b"pygame.error: Could not initialize display\n", "DISPLAY_START_FAILED"),
     (b"pygame_sdl2.error.error: No available video device\n", "DISPLAY_START_FAILED"),
+    (b"renpy.pygame.error.error: Couldn't open X11 display\n", "DISPLAY_START_FAILED"),
     (b"Error: x11 not available\n", "DISPLAY_START_FAILED"),
     (b"Failed to connect to the Wayland display\n", "DISPLAY_START_FAILED"),
-    (b"audio device failed to open: error\n", "AUDIO_INITIALIZATION_FAILED"),
-    (b"pygame_sdl2.error: No available audio device\n", "AUDIO_INITIALIZATION_FAILED"),
-    (b"Audio target 'pulseaudio' not available\n", "AUDIO_INITIALIZATION_FAILED"),
+    (b"Exception: Could not set video mode.\n", "DISPLAY_START_FAILED"),
+    # Not a display failure: a game's own message naming a displayable.
+    (b"Exception: could not open displayable 'eileen happy'\n", "GAME_STARTUP_ERROR"),
+    # Ren'Py logs an audio failure and carries on with the dummy driver, so an exit is not one.
+    (b"pygame_sdl2.error: No available audio device\n", "GAME_STARTUP_ERROR"),
+    (b"Audio target 'pulseaudio' not available\n", "GAME_STARTUP_ERROR"),
 ])
-def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
+def test_an_exit_keeps_the_display_code_only_on_a_display_message(
     monkeypatch, tmp_path: Path, stderr: bytes, code: str
 ) -> None:
-    """Ren'Py writes traceback.txt for engine failures too; the specific code and its fix still apply."""
+    """Ren'Py writes traceback.txt for a display failure too; that code and its fix still apply, report attached."""
     error = _launch_error(monkeypatch, tmp_path, _writes(
         "traceback.txt", "AttributeError: 'NoneType' object has no attribute 'update'\n",
         process=lambda: _exited(stderr=stderr)))
@@ -2917,7 +2921,7 @@ def test_an_exit_seen_after_the_grace_period_is_still_classified_by_its_output(m
             super().__init__()
             self.polls = 0
             self.stdout = _StreamOnce(b"")
-            self.stderr = _StreamOnce(b"audio device failed to open: error\n")
+            self.stderr = _StreamOnce(b"renpy.pygame.error.error: Couldn't open X11 display\n")
 
         def poll(self):
             self.polls += 1
@@ -2925,9 +2929,9 @@ def test_an_exit_seen_after_the_grace_period_is_still_classified_by_its_output(m
                 self.returncode = 1
             return self.returncode
 
-    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: audio init\n",
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: no window\n",
                                                          process=_ExitsOnSecondPoll))
-    assert error.code == "AUDIO_INITIALIZATION_FAILED"
+    assert error.code == "DISPLAY_START_FAILED"
     assert error.details["file"] == "traceback.txt"
 
 

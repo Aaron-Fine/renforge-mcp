@@ -17,10 +17,12 @@ versioning.
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
-- A display or audio failure that also wrote a report keeps
-  `DISPLAY_START_FAILED` or `AUDIO_INITIALIZATION_FAILED`, with the report
-  attached; a display that never opened is recognised from `log.txt`, and a
-  crash whose traceback runs through Ren'Py's display code is no longer one.
+- A display failure that also wrote a report keeps `DISPLAY_START_FAILED`,
+  with the report attached; a display that never opened is recognised from
+  `log.txt`, and a crash whose traceback runs through Ren'Py's display code is
+  no longer one. An early exit whose output mentions audio is no longer
+  `AUDIO_INITIALIZATION_FAILED`: Ren'Py logs an audio failure and carries on
+  with the dummy driver, so it does not end the game.
 
 ### Fixed
 
