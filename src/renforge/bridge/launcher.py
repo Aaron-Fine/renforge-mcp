@@ -1376,8 +1376,8 @@ def _signal_process(process: subprocess.Popen, headless: bool, *, force: bool) -
 
 # How long a failed launch's cleanup retries removing the session folder and
 # the bridge files once the game has exited. A file still held open (a virus
-# scan, an indexer) clears quickly; an ownership conflict never does, and the
-# project lock is held until the retries end.
+# scan, an indexer) clears quickly; an ownership conflict never does. The
+# project lock is held only while bridge files are left.
 _REAP_ARTIFACT_SECONDS = 60.0
 _REAP_FIRST_DELAY = 0.1
 _REAP_MAX_DELAY = 1.0
@@ -1408,12 +1408,14 @@ def _finish_failed_launch_cleanup(
     *,
     root_removed: bool,
     artifacts_removed: bool,
+    on_artifacts_removed: Callable[[], None] | None = None,
     clock: Any = time.monotonic,
     sleep: Any = time.sleep,
 ) -> list[str]:
     """Retry what a failed launch left behind, for at most ``_REAP_ARTIFACT_SECONDS``.
 
-    Call it only once the game has exited. Returns what is still left, which
+    Call it only once the game has exited. *on_artifacts_removed* runs once,
+    as soon as the bridge files are gone. Returns what is still left, which
     is also logged as a warning: nothing else would report a session folder
     left behind. The next launch's own artifact checks report bridge files.
     """
@@ -1426,6 +1428,9 @@ def _finish_failed_launch_cleanup(
             root_removed = _remove_session_root(temporary_savedir)
         if not artifacts_removed:
             artifacts_removed = _remove_failed_launch_artifacts(project_root, session_id)
+        if artifacts_removed and on_artifacts_removed is not None:
+            on_artifacts_removed()
+            on_artifacts_removed = None
         if (root_removed and artifacts_removed) or clock() >= deadline:
             break
         sleep(delay)
@@ -1497,6 +1502,11 @@ def _teardown_failed_launch(
     project_lock.is_deferred = True
     _DEFERRED_LOCKS.add(project_lock)
 
+    def free_lock() -> None:
+        # Safe to call twice: release() does nothing once released.
+        project_lock.release()
+        _DEFERRED_LOCKS.discard(project_lock)
+
     def reap() -> None:
         while process.poll() is None:
             try:
@@ -1504,7 +1514,8 @@ def _teardown_failed_launch(
             except Exception:
                 time.sleep(0.1)
         # Retry, but not forever: holding the lock would keep every later
-        # launch out with no reason given.
+        # launch out with no reason given. Once the bridge files are gone the
+        # lock goes too; a session folder left alone is retried without it.
         try:
             _finish_failed_launch_cleanup(
                 project_root,
@@ -1512,10 +1523,10 @@ def _teardown_failed_launch(
                 session_id,
                 root_removed=root_removed,
                 artifacts_removed=artifacts_removed,
+                on_artifacts_removed=free_lock,
             )
         finally:
-            project_lock.release()
-            _DEFERRED_LOCKS.discard(project_lock)
+            free_lock()
 
     left = [f"bridge files in {Path(project_root) / 'game'}"]
     if temporary_savedir is not None and not root_removed:

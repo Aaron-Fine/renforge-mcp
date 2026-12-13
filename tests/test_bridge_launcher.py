@@ -2713,3 +2713,43 @@ def test_a_cleanup_thread_that_cannot_start_does_not_replace_the_launch_error(
     # are not proven gone.
     assert lock.is_deferred is not artifacts_clear
     assert not lock.released.is_set()
+
+
+def test_a_deferred_reaper_frees_the_lock_once_only_the_session_folder_is_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # The first removal of the bridge files failed, so the reaper took the
+    # lock. A retry removed them, but a held session folder kept the lock
+    # until the window ended: another launch failed with
+    # BRIDGE_PROJECT_LOCKED for no reason in the project.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    process = _FakeProcess()
+    process.returncode = 0
+    lock = _RecordingLock()
+    locked_at_root_attempt: list[bool] = []
+    artifact_calls: list[int] = []
+
+    def held_root(_path):
+        locked_at_root_attempt.append(not lock.released.is_set())
+        return len(locked_at_root_attempt) > 4
+
+    def clear_on_second_try(*_args, **_kwargs):
+        artifact_calls.append(1)
+        if len(artifact_calls) == 1:
+            raise RuntimeError("held open")
+        return True
+
+    monkeypatch.setattr(launcher, "_remove_session_root", held_root)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", clear_on_second_try)
+    reapers = _Reapers(monkeypatch, launcher)
+
+    launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+    reapers.join()
+
+    assert len(artifact_calls) == 2
+    # Held for the first attempt (at teardown) and the second (the one that
+    # removed the bridge files), then free for the folder-only retries.
+    assert locked_at_root_attempt == [True, True, False, False, False]
+    assert lock not in launcher._DEFERRED_LOCKS
