@@ -908,7 +908,7 @@ def test_new_launch_resolves_sdk_for_exact_project_root(tmp_path: Path, monkeypa
     project_path = project / ".." / project.name
     resolved: dict[str, object] = {}
 
-    def fake_resolve(version: str, *, project_root: Path):
+    def fake_resolve(version: str, *, project_root: Path, engine=None):
         resolved["version"] = version
         resolved["project_root"] = project_root
         return "sdk"

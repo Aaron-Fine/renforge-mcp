@@ -210,7 +210,7 @@ def validate_project(
         # needs Ren'Py 8, and a malformed renforge.json pin is an error, not a
         # fall-back.
         try:
-            require_supported_runtime(version or "stable", project_root=project.abs_root)
+            engine = require_supported_runtime(version or "stable", project_root=project.abs_root)
         except LaunchError as exc:
             return {
                 "ok": False,
@@ -222,7 +222,9 @@ def validate_project(
         # Never discover a launcher inside the project being validated: a
         # project-local "SDK" would be project-controlled executable code.
         # The game's recorded engine still picks the SDK's minor version.
-        sdk = get_or_install_sdk(version or "stable", project_root=project.abs_root, project_sdks=False)
+        sdk = get_or_install_sdk(
+            version or "stable", project_root=project.abs_root, project_sdks=False, engine=engine
+        )
         sdk_version = str(getattr(sdk, "version", version or "stable"))
         excluded_names, excluded_prefixes = _clean_tree_exclusions(project.root)
         temp_parent = Path(tempfile.mkdtemp(prefix="renforge-validate-"))

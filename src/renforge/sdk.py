@@ -17,6 +17,7 @@ import uuid
 import zipfile
 from urllib.error import HTTPError, URLError
 
+from .launch_env import LaunchError
 from .util.files import list_directory_nofollow, open_regular_at_nofollow, resolved_inside
 
 DEFAULT_RENPY_VERSION: Final = "8.5.3"
@@ -36,8 +37,13 @@ _VERSION_IDENTIFIER_RE: Final = re.compile(rf"{_TRIPLE}{_BUILD_SUFFIX}\Z")
 _TUPLE: Final = rf"\(\s*{_COMPONENT}\s*,\s*{_COMPONENT}\s*,\s*{_COMPONENT}(?![0-9])"
 
 
+def _is_stable(version: str) -> bool:
+    """Whether ``version`` is the ``stable`` selector (or no selector)."""
+    return version == "stable" or not version
+
+
 def _resolve_version(version: str) -> str:
-    if version == "stable" or not version:
+    if _is_stable(version):
         return os.environ.get(RENPY_SDK_STABLE_ENV, DEFAULT_RENPY_VERSION)
     return version
 
@@ -346,43 +352,48 @@ def bundled_engine_version(project_root: Path) -> str | None:
     return f"{triple[0]}.{triple[1]}.{triple[2]}"
 
 
-def _follows_game_engine(version: str) -> bool:
-    """Whether a version selector means the game's own engine when it names one:
-    ``stable``, or no selector."""
-    return not version or version == "stable"
+@dataclass(frozen=True)
+class EngineRecord:
+    """The engine a project records for itself (:func:`bundled_engine_version`), or None.
+
+    Read once per operation, by :func:`require_supported_runtime`, and handed
+    to :func:`get_or_install_sdk`, so the floor check and the SDK selection
+    judge the same record.
+    """
+
+    version: str | None
 
 
-def _requested_version(version: str, project_root: Path | None) -> tuple[str, bool]:
+def _requested_version(
+    version: str, project_root: Path | None, engine: EngineRecord | None = None
+) -> tuple[str, bool]:
     """The selector to resolve, and whether it is the engine the game records.
 
     ``stable`` (or no selector) with a project that records its engine means
     that engine; anything else is the caller's own choice and is kept.
+    ``engine`` is the record already read for this operation, if any.
     """
-    if project_root is not None and _follows_game_engine(version):
-        bundled = bundled_engine_version(project_root)
-        if bundled is not None:
-            return bundled, True
+    if project_root is not None and _is_stable(version):
+        recorded = engine.version if engine is not None else bundled_engine_version(project_root)
+        if recorded is not None:
+            return recorded, True
     return version, False
 
 
-def require_supported_runtime(version: str = "stable", *, project_root: Path) -> None:
+def require_supported_runtime(version: str = "stable", *, project_root: Path) -> EngineRecord:
     """Reject legacy game/SDK engines before runtime launch has side effects.
 
     Raises :class:`~renforge.launch_env.LaunchError` with
     ``UNSUPPORTED_RENPY_VERSION`` when the game's own engine or the SDK that
     ``version`` selects for it is older than 8.0, and ``INVALID_RENPY_VERSION``
     for a malformed ``version`` or ``renforge.json`` pin. Nothing is
-    downloaded, written or launched.
+    downloaded, written or launched. Returns the engine record it judged, for
+    :func:`get_or_install_sdk`.
     """
-    from .launch_env import LaunchError
-
     try:
-        bundled = bundled_engine_version(project_root)
-        requested, _from_game = _requested_version(version, project_root)
+        engine = EngineRecord(bundled_engine_version(project_root))
+        requested = _requested_version(version, project_root, engine)[0]
         selected = _validate_version_identifier(_resolve_version(requested))
-        majors = [(source, candidate, int(candidate.split(".", 1)[0]))
-                  for source, candidate in (("bundled_engine", bundled), ("selected_sdk", selected))
-                  if candidate is not None]
     except (ValueError, TypeError) as exc:
         raise LaunchError(
             "INVALID_RENPY_VERSION",
@@ -391,8 +402,9 @@ def require_supported_runtime(version: str = "stable", *, project_root: Path) ->
             suggested_fix="Pass version='stable' or a version such as 8.3.7, and check renforge.json's renpy_version.",
             details={"version": version if isinstance(version, str) else repr(version)},
         ) from exc
-    for source, candidate, major in majors:
-        if major < MINIMUM_RUNTIME_MAJOR:
+    bundled = engine.version
+    for source, candidate in (("bundled_engine", bundled), ("selected_sdk", selected)):
+        if candidate is not None and int(candidate.split(".", 1)[0]) < MINIMUM_RUNTIME_MAJOR:
             raise LaunchError(
                 "UNSUPPORTED_RENPY_VERSION",
                 f"Ren'Py {candidate} is incompatible with RenForge runtime control; Ren'Py 8.0 or newer is required.",
@@ -401,6 +413,7 @@ def require_supported_runtime(version: str = "stable", *, project_root: Path) ->
                 details={"source": source, "detected_version": bundled,
                          "selected_version": selected, "minimum_version": "8.0.0"},
             )
+    return engine
 
 
 def _validated_sdk_version(root: Path, required_version: str, *, same_minor: bool = False) -> str | None:
@@ -648,6 +661,7 @@ def get_or_install_sdk(
     *,
     project_root: Path | None = None,
     project_sdks: bool = True,
+    engine: EngineRecord | None = None,
 ) -> RenpySdk:
     """
     Discover or prepare a Ren'Py SDK directory.
@@ -660,13 +674,15 @@ def get_or_install_sdk(
     by that major-version rule, even for a game that records another minor,
     and for such a game it comes before an SDK the project ships.
     ``project_sdks=False`` skips SDKs found inside the project (for callers
-    that must not run code the project ships).
+    that must not run code the project ships). ``engine`` is the record
+    :func:`require_supported_runtime` returned for this operation; without it
+    the project's files are read here.
 
     Discovery never rewrites files under the chosen SDK root. Graph inspection
     injects an isolated dump adapter into the ``compile --json-dump``
     subprocess instead of patching ``renpy/dump.py``.
     """
-    requested, from_game = _requested_version(version, project_root)
+    requested, from_game = _requested_version(version, project_root, engine)
     resolved_version = _validate_version_identifier(_resolve_version(requested))
     explicit_root = _first_valid_sdk(
         _explicit_candidate_roots(resolved_version),

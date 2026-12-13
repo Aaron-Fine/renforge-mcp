@@ -989,3 +989,60 @@ def test_engine_files_outside_the_strict_grammar_record_nothing(tmp_path: Path, 
     (tmp_path / "renpy" / "vc_version.py").write_text(vc_line + "\n", encoding="utf-8")
     (tmp_path / "game" / "script_version.txt").write_text(script_version + "\n", encoding="utf-8")
     assert sdk.bundled_engine_version(tmp_path) is None
+
+
+def test_the_engine_record_is_read_once_and_the_floor_check_and_selection_agree(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    cached = _write_fake_sdk(tmp_path / "cache" / "8.1.2", "8.1.2.23090503")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cached.parent))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+    reads: list[Path] = []
+    real = sdk.bundled_engine_version
+    monkeypatch.setattr(sdk, "bundled_engine_version", lambda root: reads.append(root) or real(root))
+
+    engine = sdk.require_supported_runtime("stable", project_root=project)
+    # Rewritten after the floor check: the selection still uses what was checked.
+    (project / "renforge.json").write_text('{"renpy_version": "7.4.11"}', encoding="utf-8")
+    assert sdk.get_or_install_sdk("stable", project_root=project, engine=engine).root == cached
+    assert len(reads) == 1
+
+
+@pytest.mark.parametrize("entry", ["launch", "autopilot", "lint", "translation_stats", "validate", "story_map"])
+def test_every_entry_point_selects_the_sdk_from_the_record_it_checked(monkeypatch, tmp_path: Path, entry: str) -> None:
+    from renforge import lint
+    from renforge.tools import live, project_ops, validate
+    from renforge.ui import graph
+
+    (tmp_path / "game").mkdir()
+    (tmp_path / "game" / "script.rpy").write_text("label start:\n    return\n", encoding="utf-8")
+    (tmp_path / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    seen: list[object] = []
+
+    class Stop(Exception):
+        pass
+
+    def capture(*_args, **kwargs):
+        seen.append(kwargs.get("engine"))
+        raise Stop
+
+    for module in (lint, live, project_ops, validate, graph):
+        monkeypatch.setattr(module, "get_or_install_sdk", capture)
+    monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
+    calls = {
+        "launch": lambda: live.launch_game(str(tmp_path)),
+        "autopilot": lambda: live.run_autopilot(str(tmp_path)),
+        "lint": lambda: lint.run_lint(tmp_path),
+        "translation_stats": lambda: project_ops.translation_stats(str(tmp_path), "french"),
+        "validate": lambda: validate.validate_project(str(tmp_path)),
+        "story_map": lambda: graph.build_story_map(str(tmp_path)),
+    }
+    try:
+        calls[entry]()
+    except Stop:
+        pass
+    assert [getattr(engine, "version", None) for engine in seen] == ["8.1.2"]

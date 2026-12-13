@@ -183,8 +183,8 @@ def build_story_map(project_root: str) -> dict:
         project = RenpyProject(root)
         # A game older than Ren'Py 8.0 is refused (and the map built from the
         # scan alone) before any SDK download.
-        require_supported_runtime(project_root=project.abs_root)
-        sdk = get_or_install_sdk(project_root=project.abs_root)
+        engine = require_supported_runtime(project_root=project.abs_root)
+        sdk = get_or_install_sdk(project_root=project.abs_root, engine=engine)
         raw_dump = run_native_dump(sdk, project)
         for definition in normalize_definitions(raw_dump):
             if definition.get("kind") == "label" and definition.get("name"):

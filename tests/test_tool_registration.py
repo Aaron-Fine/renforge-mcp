@@ -526,6 +526,7 @@ def test_validate_wrapper_excludes_manifest_owned_artifacts(monkeypatch, tmp_pat
 
 def test_validate_never_uses_a_project_local_sdk(monkeypatch, tmp_path) -> None:
     import renforge.tools.validate as validate_tool
+    from renforge.sdk import EngineRecord
 
     project = _validate_project(tmp_path)
     sdk = _fake_sdk(tmp_path)
@@ -544,14 +545,16 @@ def test_validate_never_uses_a_project_local_sdk(monkeypatch, tmp_path) -> None:
     assert result["ok"] is True, result
     assert result["sdk_version"] == "8.5.3"
     # The game's recorded engine still picks the minor; SDKs inside the project never run.
-    assert captured == {"version": "stable", "project_root": project.resolve(), "project_sdks": False}
+    assert captured == {"version": "stable", "project_root": project.resolve(), "project_sdks": False,
+                        "engine": EngineRecord(None)}
 
     captured.clear()
     explicit = wrapper(str(project), version="8.5.3")
 
     assert explicit["ok"] is True, explicit
     assert explicit["sdk_version"] == "8.5.3"
-    assert captured == {"version": "8.5.3", "project_root": project.resolve(), "project_sdks": False}
+    assert captured == {"version": "8.5.3", "project_root": project.resolve(), "project_sdks": False,
+                        "engine": EngineRecord(None)}
 
 
 def test_validate_does_not_log_staged_source_text(monkeypatch, tmp_path) -> None:

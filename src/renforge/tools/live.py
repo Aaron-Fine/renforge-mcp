@@ -746,7 +746,7 @@ def launch_game(
     # Before reuse, SDK resolution or injection: a pre-8 game or SDK, or a
     # malformed selector, must not download or write anything.
     try:
-        require_supported_runtime(version, project_root=project.abs_root)
+        engine = require_supported_runtime(version, project_root=project.abs_root)
     except LaunchError as exc:
         return exc.to_dict()
 
@@ -974,7 +974,7 @@ def launch_game(
         return cancelled_launch_result(phase="detecting_environment")
 
     try:
-        sdk = get_or_install_sdk(version, project_root=project.abs_root)
+        sdk = get_or_install_sdk(version, project_root=project.abs_root, engine=engine)
         launch_kwargs: dict[str, object] = {
             "display": display,
             "audio": audio,
@@ -2519,8 +2519,8 @@ def run_autopilot(project_path: str, version: str = "stable", max_runs: int = 16
     """Explore the game's branches and return a coverage/crash report."""
     try:
         project = RenpyProject(Path(project_path))
-        require_supported_runtime(version, project_root=project.abs_root)
-        sdk = get_or_install_sdk(version, project_root=project.abs_root)
+        engine = require_supported_runtime(version, project_root=project.abs_root)
+        sdk = get_or_install_sdk(version, project_root=project.abs_root, engine=engine)
     except LaunchError as exc:
         return exc.to_dict()
     except Exception as exc:
