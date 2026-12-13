@@ -111,12 +111,13 @@ _ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
 )
 
 
-def _entry_signature(path: Path) -> tuple[int, int, int, int]:
-    """``(mtime_ns, size, st_dev, st_ino)`` of the entry *path* itself, never followed,
-    or zeros when it is missing: a file replaced by another of the same size and
-    time, or a link retargeted, changes it, as for the game scripts."""
+def _entry_signature(path: Path, *, follow_links: bool = False) -> tuple[int, int, int, int]:
+    """``(mtime_ns, size, st_dev, st_ino)`` of the entry *path* itself, or zeros when
+    it is missing: a file replaced by another of the same size and time, or a
+    link retargeted, changes it, as for the game scripts. ``follow_links`` signs
+    the file a link leads to, for an input whose reader follows it."""
     try:
-        stats = path.lstat()
+        stats = path.stat() if follow_links else path.lstat()
     except OSError:
         return (0, 0, 0, 0)
     return (stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino)
@@ -144,7 +145,8 @@ def _story_map_signature(
             # file with the same size and time must not reuse the cached map.
             entries.append((relative, stats.st_mtime_ns, stats.st_size, stats.st_dev, stats.st_ino))
 
-    autopilot_signature = _entry_signature(project_root / ".renforge" / "autopilot.json")
+    # Autopilot writes and the map reads this file through a link, so its target is signed.
+    autopilot_signature = _entry_signature(project_root / ".renforge" / "autopilot.json", follow_links=True)
     # lib/ (or, without it, the compiled engine) only decides which engine of
     # a dual build runs: the decision is kept, not the folder's names.
     engine_signature = (*(_entry_signature(project_root.joinpath(*parts)) for parts in _ENGINE_INPUTS),

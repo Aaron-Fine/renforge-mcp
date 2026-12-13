@@ -1642,8 +1642,8 @@ def test_the_demo_runs_on_the_engine_it_pins(sdk, demo_copy: Path) -> None:
     pinned = bundled_engine_version(demo_copy)
     assert pinned == "8.5.3"
     override = os.environ.get("RENPY_SDK_HOME")
-    if override:
-        # The documented precedence: the user's RENPY_SDK_HOME wins over the pin.
-        assert Path(sdk.root).resolve().is_relative_to(Path(override).expanduser().resolve()), sdk
-    else:
-        assert _installed_minor(sdk) == tuple(int(part) for part in pinned.split(".")[:2])
+    if override and Path(sdk.root).resolve().is_relative_to(Path(override).expanduser().resolve()):
+        # The documented precedence: a usable RENPY_SDK_HOME wins over the pin.
+        return
+    # No override, or one too old for the demo: the pinned minor's SDK.
+    assert _installed_minor(sdk) == tuple(int(part) for part in pinned.split(".")[:2])

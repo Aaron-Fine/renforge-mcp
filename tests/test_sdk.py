@@ -404,6 +404,7 @@ def test_stable_without_bundled_engine_stays_on_configured_stable(
     (project / "game").mkdir(parents=True)
     cache_sdk = _write_fake_sdk(tmp_path / "cache" / "8.5.3", "8.5.3.26051504")
     monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(cache_sdk.parent))
+    monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "8.5.3")
     monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
     monkeypatch.setattr(
         sdk,
@@ -607,6 +608,9 @@ def test_script_version_declares_the_engine_for_a_source_project(tmp_path: Path)
     assert sdk.bundled_engine_version(tmp_path) is None
     (tmp_path / "game" / "script_version.txt").write_text("(8, 5, 3)\n", encoding="utf-8")
     assert sdk.bundled_engine_version(tmp_path) == "8.5.3"
+    for incomplete in ("not a version", "(8, 5, 3oops)", "(8, 5, 3", "(8, 5, 3) and more"):
+        (tmp_path / "game" / "script_version.txt").write_text(incomplete, encoding="utf-8")
+        assert sdk.bundled_engine_version(tmp_path) is None, incomplete
     (tmp_path / "game" / "script_version.txt").write_text("not a version", encoding="utf-8")
     assert sdk.bundled_engine_version(tmp_path) is None
 
@@ -774,6 +778,7 @@ def test_renpy_sdk_home_wins_whatever_the_game_records(
     home_sdk = _write_fake_sdk(tmp_path / "my-sdk", "8.5.3.26051504")
     monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+    monkeypatch.setenv(sdk.RENPY_SDK_STABLE_ENV, "8.5.3")
 
     monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(home_sdk))
     # With no project at all, and for a game that records another minor.

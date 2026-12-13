@@ -396,7 +396,7 @@ def bundled_engine_version(project_root: Path) -> str | None:
     triple = _declared_project_version(root) or _version_tuple(_sdk_internal_version(root) or "")
     if triple is None:
         declared = _read_version_file(root, "game", "script_version.txt")
-        match = re.match(rf"\s*{_TUPLE}", declared)
+        match = re.fullmatch(rf"\s*{_TUPLE}\s*\)\s*", declared)
         if match is None:
             return None
         triple = tuple(int(part) for part in match.groups())

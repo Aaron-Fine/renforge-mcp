@@ -728,6 +728,23 @@ def test_story_map_signature_changes_on_script_or_autopilot_change(tmp_path: Pat
     assert changed_script_sig != with_autopilot_sig
 
 
+@pytest.mark.skipif(not hasattr(Path, "symlink_to"), reason="needs symlinks")
+def test_story_map_signature_follows_a_linked_autopilot_report(tmp_path: Path) -> None:
+    # Autopilot writes its report through a link and the map reads through it:
+    # a rewrite of the target must not leave the cached map in place.
+    project = _project_root(tmp_path)
+    (project / ".renforge").mkdir(exist_ok=True)
+    target = tmp_path / "autopilot-target.json"
+    target.write_text("{}", encoding="utf-8")
+    try:
+        (project / ".renforge" / "autopilot.json").symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks are not available")
+    before = graph._story_map_signature(project)
+    target.write_text('{"labels_covered": ["start"]}', encoding="utf-8")
+    assert graph._story_map_signature(project) != before
+
+
 class _FakePollerClient:
     def get_state(self):
         return {"current_label": "start"}
