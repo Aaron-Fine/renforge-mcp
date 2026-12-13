@@ -1394,9 +1394,9 @@ def _remove_session_root(path: Path | None) -> bool:
 def _remove_failed_launch_artifacts(project_root: Path, session_id: str | None) -> bool:
     try:
         remove_bridge_artifacts(project_root, expected_session_id=session_id)
-    except FileNotFoundError:
-        return True
     except Exception:
+        # FileNotFoundError too: a file that vanished mid-removal can leave
+        # the manifest behind. Once all is gone the retry finds no manifest.
         return False
     return True
 

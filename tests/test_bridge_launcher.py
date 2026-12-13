@@ -2513,14 +2513,15 @@ class _Reapers:
 
 
 @pytest.mark.parametrize(
-    ("removal_error", "reaped"),
+    "removal_error",
     [
-        (RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT"), True),
-        (FileNotFoundError("bridge file already gone"), False),
+        RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT"),
+        # Raised mid-removal by a race, with the manifest still there.
+        FileNotFoundError("bridge file already gone"),
     ],
 )
 def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
-    monkeypatch, tmp_path: Path, removal_error: Exception, reaped: bool
+    monkeypatch, tmp_path: Path, removal_error: Exception
 ) -> None:
     # The reaper retried forever and removed the session root only after the
     # bridge files, so an ownership conflict kept the temp folder and the
@@ -2545,7 +2546,7 @@ def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lo
     launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
     reapers.join()
 
-    assert lock.released.is_set() is reaped
+    assert lock.released.is_set()
     assert lock not in launcher._DEFERRED_LOCKS
     assert not session_root.exists()
     # The session folder went first, before any attempt on the bridge files.
@@ -2818,3 +2819,36 @@ def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
         launcher._teardown_failed_launch(process, False, tmp_path, None, lock)
 
     assert lock not in launcher._DEFERRED_LOCKS
+
+
+def test_failed_launch_cleanup_retries_bridge_files_a_race_left(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # A file that vanished between its check and its removal raised
+    # FileNotFoundError before the manifest was removed. That counted as
+    # removed: the retries stopped, with the manifest left and no warning.
+    from renforge.bridge import launcher
+
+    artifact_calls: list[int] = []
+
+    def race_then_clear(*_args, **_kwargs):
+        artifact_calls.append(1)
+        if len(artifact_calls) == 1:
+            raise FileNotFoundError(errno.ENOENT, "sibling vanished")
+        return True
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", race_then_clear)
+    clock = _FakeClock()
+
+    left = launcher._finish_failed_launch_cleanup(
+        tmp_path,
+        None,
+        "session",
+        root_removed=True,
+        artifacts_removed=False,
+        clock=clock.monotonic,
+        sleep=clock.sleep,
+    )
+
+    assert left == []
+    assert len(artifact_calls) == 2
