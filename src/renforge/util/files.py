@@ -46,13 +46,19 @@ def receipt_path(project_root: str | Path, path: str | Path) -> str:
     absolute; so is the project root, since a receipt is built after the
     write and must not fail it.
     """
-    return receipt_paths(project_root, [path])[0]
-
-
-def receipt_paths(project_root: str | Path, paths: Iterable[str | Path]) -> list[str]:
-    """Name each of ``paths`` as :func:`receipt_path` does, resolving the project root once."""
     root = _resolve_or_absolute(Path(project_root).expanduser())
-    return [_receipt_name(root, _receipt_target_under(root, path)) for path in paths]
+    return _receipt_name(root, _receipt_target_under(root, path))
+
+
+def receipt_names(project_root: str | Path, targets: Iterable[Path]) -> list[str]:
+    """Name ``targets`` that :func:`receipt_target` already resolved, without resolving them again.
+
+    For a caller that must name exactly what it resolved once: a directory
+    it also labels, or files it published under a resolved directory, whose
+    names a later link must not redirect.
+    """
+    root = _resolve_or_absolute(Path(project_root).expanduser())
+    return [_receipt_name(root, Path(target)) for target in targets]
 
 
 def receipt_target(project_root: str | Path, path: str | Path) -> Path:

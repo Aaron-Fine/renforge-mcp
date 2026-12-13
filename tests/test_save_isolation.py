@@ -1675,6 +1675,34 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     ]
 
 
+def test_import_receipt_names_the_published_file_not_a_link_put_in_its_place(
+    tmp_path: Path, host_save_root: Path, monkeypatch
+) -> None:
+    # A published save replaced by a link before the receipt is built: the
+    # receipt names the file the import published, never the link's target.
+    import renforge.save_isolation as save_isolation
+
+    project, host_saves = _host_project(tmp_path, host_save_root)
+    (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
+    dest = tmp_path / "session" / "saves"
+    dest.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("never written by the import", encoding="utf-8")
+    real_copy = save_isolation._copy_slot_files
+
+    def copy_then_swap(directory, destination, name):
+        copied, refused = real_copy(directory, destination, name)
+        for item in copied:
+            (destination / item).unlink()
+            (destination / item).symlink_to(outside)
+        return copied, refused
+
+    monkeypatch.setattr(save_isolation, "_copy_slot_files", copy_then_swap)
+    done = import_host_slots(project, dest, slot="1-1", home=tmp_path / "home")
+
+    assert done["files_touched"] == [(dest.resolve() / "1-1-LT1.save").as_posix()]
+
+
 def _windows_receipt(project_root, path) -> str:
     """``receipt_path`` as it answers on Windows: the same file under a drive, ``/``-separated."""
     return PureWindowsPath("C:\\", *Path(path).resolve().parts[1:]).as_posix()
@@ -1692,9 +1720,9 @@ def test_save_import_and_savedir_receipts_are_posix_paths(
     from renforge.tools import live
 
     if windows:
-        monkeypatch.setattr(save_isolation, "receipt_paths",
-                            lambda root, paths: [_windows_receipt(root, path) for path in paths])
-        monkeypatch.setattr(live, "receipt_path", _windows_receipt)
+        for module in (save_isolation, live):
+            monkeypatch.setattr(module, "receipt_names",
+                                lambda root, targets: [_windows_receipt(root, target) for target in targets])
     project, host_saves = _host_project(tmp_path, host_save_root)
     (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
     (host_saves / "1-1-LT1.save.json").write_text("{}", encoding="utf-8")

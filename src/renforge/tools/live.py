@@ -65,7 +65,7 @@ from ..scene_diff import diff_scenes
 from ..scene_measure import measure_geometry
 from ..scene_wireframe import render_wireframe
 from ..util import write_json_atomic
-from ..util.files import receipt_path, receipt_target
+from ..util.files import receipt_names, receipt_path, receipt_target
 
 _SESSIONS: dict[str, BridgeSession] = {}
 _LAUNCH_RESPONSE_WAIT_SECONDS = 20.0
@@ -1479,10 +1479,11 @@ def _save_slot_with_receipt(
             savedir = _known_savedir(project_path)
         if savedir:
             # The savedir is normally outside the project, so the receipt is
-            # its absolute POSIX path; ``savedir`` names the same directory,
-            # links resolved alike, in native form.
-            reply["savedir"] = str(receipt_target(project_path, savedir))
-            reply["files_touched"] = [receipt_path(project_path, savedir)]
+            # its absolute POSIX path; ``savedir`` names the same directory in
+            # native form. Both come from one resolution of its links.
+            target = receipt_target(project_path, savedir)
+            reply["savedir"] = str(target)
+            reply["files_touched"] = receipt_names(project_path, [target])
     return reply
 
 

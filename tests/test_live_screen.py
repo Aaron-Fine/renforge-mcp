@@ -52,6 +52,33 @@ def test_save_slot_savedir_and_receipt_name_where_a_link_leads(tmp_path):
     assert reply["savedir"] == str((real / "saves").resolve())
 
 
+def test_save_slot_savedir_and_receipt_come_from_one_resolution(tmp_path, monkeypatch):
+    # The savedir link is resolved once: a link retargeted between two
+    # resolutions could make ``savedir`` and the receipt name different folders.
+    (tmp_path / "saves").mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    calls = []
+    real_target = live.receipt_target
+
+    def counting_target(project_root, path):
+        calls.append(path)
+        return real_target(project_root, path)
+
+    monkeypatch.setattr(live, "receipt_target", counting_target)
+    monkeypatch.setattr(live, "receipt_path", lambda *_args: pytest.fail("the savedir was resolved a second time"))
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(tmp_path / "saves")}
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    assert calls == [str(tmp_path / "saves")]
+    assert reply["files_touched"] == [(tmp_path / "saves").resolve().as_posix()]
+    assert reply["savedir"] == str((tmp_path / "saves").resolve())
+
+
 def test_save_slot_receipt_inside_the_project_is_project_relative(tmp_path):
     class FakeClient:
         def save_slot(self, slot, extra_info=""):
