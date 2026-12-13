@@ -146,9 +146,6 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
-- A launch whose pipe-reader thread cannot start now stops the game it
-  already spawned and removes its bridge files, instead of leaving it running
-  with no owner.
 
 ## [0.7.6] - 2026-11-18
 
