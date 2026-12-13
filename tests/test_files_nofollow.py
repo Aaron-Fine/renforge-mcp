@@ -888,16 +888,26 @@ def test_an_interrupted_exclusive_write_leaves_no_partial_file(tmp_path: Path, m
     assert not target.exists()
 
 
-def test_an_exclusive_write_keeps_the_interrupt_when_the_partial_file_is_held(
-    tmp_path: Path, monkeypatch
+def _disk_full_fsync(_fd: int) -> None:
+    raise OSError(errno.ENOSPC, "No space left on device")
+
+
+@pytest.mark.parametrize(
+    ("fsync", "expected"),
+    [(_interrupted_fsync, KeyboardInterrupt), (_disk_full_fsync, OSError)],
+)
+def test_an_exclusive_write_keeps_its_error_when_the_partial_file_is_held(
+    tmp_path: Path, monkeypatch, fsync, expected: type[BaseException]
 ) -> None:
-    # On Windows a scanner can hold the new file open: the failed removal used
-    # to replace the KeyboardInterrupt with a PermissionError.
+    # On Windows a scanner can hold the new file open, so removing the
+    # partial file fails. That PermissionError used to replace the write's
+    # own error (a full disk here); the interrupt must survive it as well.
     class _HeldPath(type(Path())):
         def unlink(self, missing_ok: bool = False) -> None:
             raise PermissionError("file is held open")
 
-    monkeypatch.setattr(files_module, "os", _OsWithFsync(_interrupted_fsync))
+    monkeypatch.setattr(files_module, "os", _OsWithFsync(fsync))
     monkeypatch.setattr(files_module, "Path", _HeldPath)
-    with pytest.raises(KeyboardInterrupt):
+    with pytest.raises(expected) as excinfo:
         files_module.write_exclusive_bytes(tmp_path / "zzrenforge_bridge_x.rpy", b"payload")
+    assert not isinstance(excinfo.value, PermissionError)
