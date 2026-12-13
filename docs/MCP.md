@@ -782,7 +782,7 @@ its receipt names, links resolved alike, in the OS's native form. `renforge_save
 file it copied into the session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.
-Because that directory is outside the project, its receipt path is absolute and
+That directory is usually outside the project, so its receipt path is absolute and
 can contain the user's home directory; the journal is 0600 and project-local.
 
 Each `.renforge/activity.jsonl` entry carries `files_touched_recorded` and
