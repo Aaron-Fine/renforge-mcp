@@ -21,7 +21,7 @@ import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .guard import guard_block, guard_rpy
 from ..launch_env import (
@@ -1440,6 +1440,28 @@ def _finish_failed_launch_cleanup(
     return left
 
 
+def _start_reaper(
+    name: str, left: str, target: Callable[..., Any], *args: Any, **kwargs: Any
+) -> threading.Thread | None:
+    """Run a failed launch's cleanup on a daemon thread.
+
+    A thread that cannot start is logged with what stays behind (*left*)
+    instead of raised: the caller is handling the launch's own error.
+    """
+    thread = threading.Thread(target=target, args=args, kwargs=kwargs, name=name, daemon=True)
+    try:
+        thread.start()
+    except Exception as exc:  # RuntimeError: can't start new thread
+        _LOG.warning(
+            "Could not start the cleanup after a failed launch (%s: %s); left: %s",
+            type(exc).__name__,
+            exc,
+            left,
+        )
+        return None
+    return thread
+
+
 def _teardown_failed_launch(
     process: subprocess.Popen,
     headless: bool,
@@ -1460,13 +1482,16 @@ def _teardown_failed_launch(
                 # own session folder is left (a file held open for a moment).
                 # Retry it apart: holding the project lock for it would make
                 # the automatic relaunch fail with BRIDGE_PROJECT_LOCKED.
-                threading.Thread(
-                    target=_finish_failed_launch_cleanup,
-                    args=(project_root, temporary_savedir, session_id),
-                    kwargs={"root_removed": False, "artifacts_removed": True},
-                    name="renforge-session-folder-reaper",
-                    daemon=True,
-                ).start()
+                _start_reaper(
+                    "renforge-session-folder-reaper",
+                    f"session folder {temporary_savedir}",
+                    _finish_failed_launch_cleanup,
+                    project_root,
+                    temporary_savedir,
+                    session_id,
+                    root_removed=False,
+                    artifacts_removed=True,
+                )
             return
 
     project_lock.is_deferred = True
@@ -1492,7 +1517,11 @@ def _teardown_failed_launch(
             project_lock.release()
             _DEFERRED_LOCKS.discard(project_lock)
 
-    threading.Thread(target=reap, name="renforge-bridge-reaper", daemon=True).start()
+    left = [f"bridge files in {Path(project_root) / 'game'}"]
+    if temporary_savedir is not None and not root_removed:
+        left.append(f"session folder {temporary_savedir}")
+    left.append("the project lock until RenForge exits")
+    _start_reaper("renforge-bridge-reaper", "; ".join(left), reap)
 
 
 __all__ = [

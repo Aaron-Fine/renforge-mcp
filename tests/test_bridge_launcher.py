@@ -2637,3 +2637,65 @@ def test_failed_launch_cleanup_reports_a_session_folder_it_cannot_remove(
     assert max(clock.sleeps) == launcher._REAP_MAX_DELAY
     assert len(artifact_calls) == 2
 
+
+class _RecordingLock:
+    """The parts of ``ProjectBridgeLock`` the failed-launch teardown uses."""
+
+    owned_session_id = "session"
+
+    def __init__(self) -> None:
+        self.is_deferred = False
+        self.released = threading.Event()
+
+    def release(self) -> None:
+        self.released.set()
+
+
+class _ThreadingWithoutThreads:
+    """``threading`` as the launcher sees it, where no thread can start."""
+
+    class Thread:
+        def __init__(self, *_args, **_kwargs) -> None:
+            pass
+
+        def start(self) -> None:
+            raise RuntimeError("can't start new thread")
+
+    def __getattr__(self, name: str):
+        return getattr(threading, name)
+
+
+@pytest.mark.parametrize("artifacts_clear", [True, False])
+def test_a_cleanup_thread_that_cannot_start_does_not_replace_the_launch_error(
+    monkeypatch, tmp_path: Path, caplog, artifacts_clear: bool
+) -> None:
+    # Thread.start() raising (at interpreter shutdown, say) escaped from the
+    # teardown, which runs inside ``except LaunchError:``, so the caller saw a
+    # RuntimeError instead of why the launch failed.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    process = _FakeProcess()
+    process.returncode = 0
+
+    def remove(*_args, **_kwargs):
+        if not artifacts_clear:
+            raise RuntimeError("held open")
+        return True
+
+    monkeypatch.setattr(launcher, "_remove_session_root", lambda _path: False)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
+    monkeypatch.setattr(launcher, "threading", _ThreadingWithoutThreads())
+    lock = _RecordingLock()
+    try:
+        with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
+            launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+    finally:
+        launcher._DEFERRED_LOCKS.discard(lock)
+
+    assert "RuntimeError: can't start new thread" in caplog.text
+    assert str(session_root) in caplog.text
+    # A bridge file still there keeps the project locked: the game's files
+    # are not proven gone.
+    assert lock.is_deferred is not artifacts_clear
+    assert not lock.released.is_set()
