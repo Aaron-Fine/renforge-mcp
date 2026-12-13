@@ -18,7 +18,9 @@ versioning.
   `renforge_set_var` is now classified mutating; this changes only the
   recorded risk class, and no call is newly denied.
 - Write receipts always use `/`, and a savedir receipt inside the project is
-  project-relative, like every other receipt.
+  project-relative, like every other receipt. A save's savedir receipt and
+  its `savedir` label now name where links lead (resolved), as other receipts
+  already did, so both name the same directory.
 
 ### Fixed
 

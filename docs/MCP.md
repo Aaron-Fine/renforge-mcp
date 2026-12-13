@@ -777,8 +777,8 @@ destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
 journal's `files_touched_recorded` flag tells those two cases apart without
 having to remember which tools are which.
-`renforge_saves` additionally labels the external savedir with `savedir`, in
-the form the bridge reported. `renforge_saves(action="import")` lists each slot
+`renforge_saves` additionally labels the savedir with `savedir`: the directory
+its receipt names, links resolved alike, in the OS's native form. `renforge_saves(action="import")` lists each slot
 file it copied into the session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.

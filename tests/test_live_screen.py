@@ -1,13 +1,14 @@
 from __future__ import annotations
 
+import sys
 import threading
 import time
 import types
-from pathlib import Path
+
+import pytest
 
 from renforge.save_isolation import LaunchIsolation
 from renforge.tools import live
-from renforge.util.files import receipt_path
 
 
 def test_save_slot_receipt_uses_the_bridge_savedir(tmp_path):
@@ -26,10 +27,29 @@ def test_save_slot_receipt_uses_the_bridge_savedir(tmp_path):
     reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
 
     # Outside the project: the receipt is the savedir's absolute POSIX path,
-    # while ``savedir`` keeps the form the bridge reported.
-    assert reply["files_touched"] == [receipt_path(project, savedir)]
-    assert Path(reply["files_touched"][0]) == savedir.resolve()
-    assert reply["savedir"] == str(savedir)
+    # and ``savedir`` names the same directory in native form.
+    assert reply["files_touched"] == [savedir.resolve().as_posix()]
+    assert reply["savedir"] == str(savedir.resolve())
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlinks need privileges on Windows")
+def test_save_slot_savedir_and_receipt_name_where_a_link_leads(tmp_path):
+    # Every receipt names where links lead; ``savedir`` in the same reply must
+    # name the same directory, not the link the bridge reported.
+    real = tmp_path / "real"
+    (real / "saves").mkdir(parents=True)
+    (tmp_path / "link").symlink_to(real, target_is_directory=True)
+    project = tmp_path / "project"
+    project.mkdir()
+
+    class FakeClient:
+        def save_slot(self, slot, extra_info=""):
+            return {"ok": True, "slot": slot, "savedir": str(tmp_path / "link" / "saves")}
+
+    reply = live._save_slot_with_receipt(str(project), "slot1", "", FakeClient())
+
+    assert reply["files_touched"] == [(real / "saves").resolve().as_posix()]
+    assert reply["savedir"] == str((real / "saves").resolve())
 
 
 def test_save_slot_receipt_inside_the_project_is_project_relative(tmp_path):

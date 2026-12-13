@@ -9,7 +9,7 @@ import stat
 import struct
 import tempfile
 from collections.abc import Mapping
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any, Iterable, Iterator, NoReturn, Union
 
 DATA_ENCODING: str = "utf-8"
@@ -46,18 +46,41 @@ def receipt_path(project_root: str | Path, path: str | Path) -> str:
     absolute; so is the project root, since a receipt is built after the
     write and must not fail it.
     """
-    root = Path(project_root).expanduser()
-    try:
-        root = root.resolve()
-    except (OSError, RuntimeError):
-        root = root.absolute()
+    return receipt_paths(project_root, [path])[0]
+
+
+def receipt_paths(project_root: str | Path, paths: Iterable[str | Path]) -> list[str]:
+    """Name each of ``paths`` as :func:`receipt_path` does, resolving the project root once."""
+    root = _resolve_or_absolute(Path(project_root).expanduser())
+    return [_receipt_name(root, _receipt_target_under(root, path)) for path in paths]
+
+
+def receipt_target(project_root: str | Path, path: str | Path) -> Path:
+    """Return the native path a receipt for ``path`` names: anchored and resolved alike.
+
+    For a reply that labels a written directory beside its receipt, such as
+    a save's ``savedir``, so the label and the receipt name the same place.
+    """
+    return _receipt_target_under(_resolve_or_absolute(Path(project_root).expanduser()), path)
+
+
+def _receipt_target_under(root: Path, path: str | Path) -> Path:
     candidate = Path(path).expanduser()
     if not candidate.is_absolute():
         candidate = root / candidate
+    return _resolve_or_absolute(candidate)
+
+
+def _resolve_or_absolute(path: Path) -> Path:
+    """Resolve ``path``, or make it absolute as given when it cannot be resolved."""
     try:
-        resolved = candidate.resolve()
+        return path.resolve()
     except (OSError, RuntimeError):
-        resolved = candidate.absolute()
+        return path.absolute()
+
+
+def _receipt_name(root: PurePath, resolved: PurePath) -> str:
+    """Name a resolved path relative to the resolved root, or absolute outside it, with ``/``."""
     try:
         return resolved.relative_to(root).as_posix()
     except ValueError:
