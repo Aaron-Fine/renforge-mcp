@@ -6,10 +6,12 @@ from pathlib import Path
 from typing import Final, Iterable
 
 import errno
+import http.client
 import json
 import os
 import re
 import shutil
+import ssl
 import stat
 import sys
 import tarfile
@@ -787,9 +789,11 @@ def get_or_install_sdk(
             scratch_dir = Path(scratch)
             try:
                 archive_path = _download_archive(_archive_url(resolved_version), scratch_dir)
-            # Network failures only (HTTPError is a URLError): a full or
-            # read-only scratch disk is not a release renpy.org lacks.
-            except (URLError, ConnectionError, TimeoutError) as exc:
+            # Network failures only, while connecting or reading the body
+            # (HTTPError is a URLError; a TLS error or a cut-off response can
+            # come mid-body): a full or read-only scratch disk is not a
+            # release renpy.org lacks.
+            except (URLError, ConnectionError, TimeoutError, ssl.SSLError, http.client.HTTPException) as exc:
                 if not from_game:
                     raise
                 raise ValueError(
