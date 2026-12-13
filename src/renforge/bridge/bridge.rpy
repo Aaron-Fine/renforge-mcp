@@ -4962,7 +4962,12 @@ init python:
             # same hook without it, while the statement still stores the line
             # on ``_last_say_what``. Prefer the callback copy when it exists.
             what = bridge.last_say if bridge is not None and isinstance(bridge.last_say, builtins.str) else None
-            if (not isinstance(what, builtins.str) or not what) and not getattr(bridge, "say_unknown", False):
+            if not isinstance(what, builtins.str) or not what:
+                if getattr(bridge, "say_unknown", False):
+                    # A Python-driven say on 8.0-8.2: neither its line nor its
+                    # speaker is known, and the store still names the previous
+                    # statement's. Report no dialogue, as get_state does.
+                    return None
                 try:
                     stored = getattr(renpy.store, "_last_say_what", None)
                 except Exception:

@@ -5867,6 +5867,11 @@ def test_observe_does_not_fall_back_to_the_previous_line_after_an_unknown_say(ru
     on_say("begin")
     on_say("show")
     assert observe_dialogue([], "dismiss") is None
+    # Nor does it name the previous statement's speaker with no line.
+    running_bridge.store.e = types.SimpleNamespace(name="Eve")
+    running_bridge.store._last_say_who = "e"
+    assert observe_dialogue([], "dismiss") is None
+    del running_bridge.store._last_say_who
     # The next line that can be read is reported again.
     _say_statement(running_bridge, monkeypatch, who=None, raw="Next", recorded="Next")
     on_say("begin")
