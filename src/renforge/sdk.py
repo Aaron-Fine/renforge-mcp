@@ -343,16 +343,18 @@ class InvalidPinError(ValueError):
 
     def __init__(self, value: object):
         self.source = PROJECT_FILE
-        self.value = _describe(value)
-        super().__init__(f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got {self.value!r}")
+        self.value = value
+        super().__init__(f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got '{_describe(value)}'")
 
 
 def _describe(value: object) -> str:
-    """A short, safe rendering of a bad version value for an error: a string cut to 80
-    characters, anything else by its type alone (a nested value is never repr'd)."""
-    if isinstance(value, str):
-        return value if len(value) <= 80 else value[:77] + "..."
-    return f"<{type(value).__name__}>"
+    """A short, safe rendering of a bad version value for an error: a string with
+    control and non-ASCII characters escaped (``\\x1b``), cut to 80 characters;
+    anything else by its type alone (a nested value is never repr'd)."""
+    if not isinstance(value, str):
+        return f"<{type(value).__name__}>"
+    escaped = value.encode("unicode_escape").decode("ascii")
+    return escaped if len(escaped) <= 80 else escaped[:77] + "..."
 
 
 def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
