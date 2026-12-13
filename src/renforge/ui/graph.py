@@ -9,7 +9,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import get_or_install_sdk, require_supported_runtime
+from ..sdk import _runtime_names as sdk_runtime_names, get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
@@ -123,10 +123,7 @@ def _file_signature(path: Path) -> tuple[int, int]:
 def _runtime_names(project_root: Path) -> tuple[str, ...]:
     """The names in a shipped game's ``lib/``: they pick which engine of a
     dual Python 2/3 build runs (see ``sdk._sdk_internal_version``)."""
-    try:
-        return tuple(sorted(entry.name for entry in (project_root / "lib").iterdir()))
-    except OSError:
-        return ()
+    return tuple(sorted(sdk_runtime_names(project_root) or ()))
 
 
 def _story_map_signature(

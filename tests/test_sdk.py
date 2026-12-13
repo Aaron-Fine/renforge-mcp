@@ -682,16 +682,75 @@ def test_a_fifo_or_oversized_version_file_is_ignored_without_blocking(tmp_path: 
     assert sdk.bundled_engine_version(tmp_path) == "8.1.0"
 
 
-def test_a_version_file_reached_through_a_link_still_counts(tmp_path: Path) -> None:
-    target = tmp_path / "pin.json"
-    target.write_text('{"renpy_version": "8.2.3"}', encoding="utf-8")
-    project = tmp_path / "project"
-    (project / "game").mkdir(parents=True)
+def _symlink(link: Path, target: Path) -> None:
     try:
-        (project / "renforge.json").symlink_to(target)
+        link.symlink_to(target, target_is_directory=target.is_dir())
     except OSError:
         pytest.skip("symlinks are not available")
-    assert sdk.bundled_engine_version(project) == "8.2.3"
+
+
+def test_a_version_file_that_is_a_link_is_ignored(tmp_path: Path) -> None:
+    """A game folder is untrusted: a link at a version file is never read, wherever it points."""
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renpy").mkdir()
+    outside_pin = tmp_path / "pin.json"
+    outside_pin.write_text('{"renpy_version": "8.2.3"}', encoding="utf-8")
+    outside_engine = tmp_path / "vc_version.py"
+    outside_engine.write_text("version = '8.3.1'\n", encoding="utf-8")
+    inside = project / "game" / "real_version.txt"
+    inside.write_text("(8, 4, 0)\n", encoding="utf-8")
+    _symlink(project / "renforge.json", outside_pin)
+    _symlink(project / "renpy" / "vc_version.py", outside_engine)
+    # Even a link to a file inside the project is not a version record.
+    _symlink(project / "game" / "script_version.txt", inside)
+
+    assert sdk.bundled_engine_version(project) is None
+
+
+def test_a_linked_project_root_and_an_engine_folder_inside_it_are_read(tmp_path: Path) -> None:
+    real = tmp_path / "real"
+    (real / "game").mkdir(parents=True)
+    (real / "engine").mkdir()
+    (real / "engine" / "vc_version.py").write_text("version = '8.3.1'\n", encoding="utf-8")
+    project = tmp_path / "project"
+    _symlink(project, real)
+    _symlink(real / "renpy", real / "engine")
+    assert sdk.bundled_engine_version(project) == "8.3.1"
+
+    # A renpy/ folder that leads out of the project is not followed.
+    (real / "renpy").unlink()
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (outside / "vc_version.py").write_text("version = '8.2.0'\n", encoding="utf-8")
+    _symlink(real / "renpy", outside)
+    assert sdk.bundled_engine_version(project) is None
+
+
+def test_a_linked_lib_is_not_listed(tmp_path: Path) -> None:
+    """lib/ picks a dual build's engine; a linked lib/ counts as no lib/ at all."""
+    project = tmp_path / "project"
+    (project / "renpy").mkdir(parents=True)
+    (project / "renpy" / "__init__.py").write_text(
+        "if PY2:\n    version_tuple = (7, 5, 3, vc_version)\nelse:\n    version_tuple = (8, 0, 3, vc_version)\n",
+        encoding="utf-8",
+    )
+    without_lib = sdk._sdk_internal_version(project)
+    runtimes = tmp_path / "runtimes"
+    (runtimes / "py2-linux-x86_64").mkdir(parents=True)
+    _symlink(project / "lib", runtimes)
+    assert sdk._sdk_internal_version(project) == without_lib
+
+
+def test_the_story_map_signature_never_lists_a_linked_lib(tmp_path: Path) -> None:
+    from renforge.ui import graph
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    outside = tmp_path / "outside"
+    (outside / "py3-linux-x86_64").mkdir(parents=True)
+    _symlink(project / "lib", outside)
+    assert "py3-linux-x86_64" not in repr(graph._story_map_signature(project))
 
 
 def test_a_version_file_that_is_not_utf8_is_ignored(tmp_path: Path) -> None:

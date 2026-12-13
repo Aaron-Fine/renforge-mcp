@@ -9,7 +9,6 @@ import json
 import os
 import re
 import shutil
-import stat
 import sys
 import tarfile
 import tempfile
@@ -17,6 +16,8 @@ import urllib.request
 import uuid
 import zipfile
 from urllib.error import HTTPError, URLError
+
+from .util.files import list_directory_nofollow, open_regular_at_nofollow, resolved_inside
 
 DEFAULT_RENPY_VERSION: Final = "8.5.3"
 RENPY_SDK_ENV: Final = "RENPY_SDK_HOME"
@@ -162,33 +163,68 @@ def _version_tuple(version: str) -> tuple[int, int, int] | None:
 _VERSION_FILE_MAX_BYTES: Final = 256 * 1024
 
 
-def _read_version_file(path: Path) -> str:
-    """Text of a small regular file that records an engine version, or "" when unreadable.
+def _folder_inside(root: Path, *parts: str) -> Path | None:
+    """The real folder ``root/parts`` names, or None when it leaves ``root`` or cannot be resolved.
 
-    The file is opened without blocking and must be a regular file (a link to
-    one is fine), so a FIFO or device planted in a game folder cannot stall
-    or flood the version check. A file over the cap, or not UTF-8, reads as "".
+    A game folder is untrusted, as in the project scans: a folder link that
+    stays inside ``root`` is followed, one that leads out is not.
     """
-    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
     try:
-        fd = os.open(path, flags)
-    except OSError:
+        real_root = Path(root).resolve(strict=True)
+        folder = real_root.joinpath(*parts).resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    return folder if resolved_inside(folder, real_root) else None
+
+
+def _read_version_file(root: Path, *parts: str) -> str:
+    """Text of the small regular file ``root/parts`` that records an engine version, or "".
+
+    The folders on the way may be links that stay inside ``root``
+    (:func:`_folder_inside`); the file itself is opened with
+    :func:`~renforge.util.files.open_regular_at_nofollow`, so a link, a FIFO
+    or a device there is never opened and reads as "". So does a file over
+    the cap, or one that is not UTF-8.
+    """
+    folder = _folder_inside(root, *parts[:-1])
+    if folder is None:
         return ""
     try:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        fd, opened = open_regular_at_nofollow(folder, parts[-1])
+    except (OSError, ValueError):
+        return ""
+    chunks: list[bytes] = []
+    remaining = _VERSION_FILE_MAX_BYTES + 1
+    try:
+        if opened.st_size > _VERSION_FILE_MAX_BYTES:
             return ""
-        with os.fdopen(fd, "rb", closefd=False) as handle:
-            data = handle.read(_VERSION_FILE_MAX_BYTES + 1)
+        while remaining > 0:
+            chunk = os.read(fd, min(remaining, 64 * 1024))
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
     except OSError:
         return ""
     finally:
         os.close(fd)
-    if len(data) > _VERSION_FILE_MAX_BYTES:
+    if remaining <= 0:
         return ""
     try:
-        return data.decode("utf-8-sig")
+        return b"".join(chunks).decode("utf-8-sig")
     except UnicodeError:
         return ""
+
+
+def _runtime_names(root: Path) -> list[str] | None:
+    """Names in ``root/lib``, or None when there is no such folder to list.
+
+    A linked ``lib`` is never followed: it counts as no ``lib`` at all.
+    """
+    try:
+        return list_directory_nofollow(Path(root).resolve(strict=True) / "lib")
+    except (OSError, RuntimeError, ValueError):
+        return None
 
 
 def _sdk_internal_version(root: Path) -> str | None:
@@ -201,14 +237,14 @@ def _sdk_internal_version(root: Path) -> str | None:
     Python 3 triple counts only when ``lib/`` holds a Python 3 runtime, or
     when there is no ``lib/`` to read.
     """
-    text = _read_version_file(root / "renpy" / "vc_version.py")
+    text = _read_version_file(root, "renpy", "vc_version.py")
     match = re.search(
         r"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>\d+\.\d+\.\d+[^'\"]*)\1",
         text,
     )
     if match is not None:
         return match.group("version")
-    init_text = _read_version_file(root / "renpy" / "__init__.py")
+    init_text = _read_version_file(root, "renpy", "__init__.py")
     tuples: list[tuple[tuple[int, int, int], str | None]] = []
     for found in re.finditer(
         r"version_tuple\s*=\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?",
@@ -223,10 +259,7 @@ def _sdk_internal_version(root: Path) -> str | None:
     # lib/linux-x86_64 beside lib/python2.7, start the Python 2 engine, the
     # one its scripts are written for.
     pick = max
-    try:
-        runtimes = [entry.name for entry in (root / "lib").iterdir()]
-    except OSError:
-        runtimes = None
+    runtimes = _runtime_names(root)
     if runtimes is not None and not any(name.startswith(("py3-", "python3")) for name in runtimes):
         pick = min
     triple, build = pick(tuples, key=lambda item: item[0])
@@ -271,7 +304,7 @@ def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
     ``X.Y.Z`` string raises ``ValueError`` rather than being ignored.
     """
     try:
-        payload = json.loads(_read_version_file(root / PROJECT_FILE))
+        payload = json.loads(_read_version_file(root, PROJECT_FILE))
     except ValueError:
         return None
     if not isinstance(payload, dict) or "renpy_version" not in payload:
@@ -299,7 +332,7 @@ def bundled_engine_version(project_root: Path) -> str | None:
     root = Path(project_root)
     triple = _declared_project_version(root) or _version_tuple(_sdk_internal_version(root) or "")
     if triple is None:
-        declared = _read_version_file(root / "game" / "script_version.txt")
+        declared = _read_version_file(root, "game", "script_version.txt")
         match = re.match(r"^\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", declared)
         if match is None:
             return None
