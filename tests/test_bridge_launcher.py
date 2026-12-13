@@ -2652,15 +2652,14 @@ def test_a_launch_without_a_new_report_is_a_bridge_timeout(
 
 
 def test_log_tail_reports_where_this_launch_stopped(tmp_path: Path) -> None:
-    from renforge.bridge.launcher import _file_stamp, _log_tail
+    from renforge.bridge.launcher import _file_stamps, _log_tail
 
     log = tmp_path / "log.txt"
     assert _log_tail(tmp_path, None) == []
     log.write_text("﻿Ren'Py 8.0.3\n\nScreen sizes: virtual=(1920, 1080)\nWindowed mode.\n", encoding="utf-8")
     assert _log_tail(tmp_path, None) == ["Ren'Py 8.0.3", "Screen sizes: virtual=(1920, 1080)", "Windowed mode."]
-    assert _log_tail(tmp_path, None, lines=1) == ["Windowed mode."]
     # A log left by an earlier run, stamped before this launch, says nothing about it.
-    assert _log_tail(tmp_path, _file_stamp(log)) == []
+    assert _log_tail(tmp_path, _file_stamps(tmp_path)["log.txt"]) == []
 
 
 def test_a_game_that_quits_on_its_own_check_says_why_in_log_tail(monkeypatch, tmp_path: Path) -> None:
@@ -2722,7 +2721,7 @@ def test_a_linked_error_report_or_log_is_not_read(tmp_path: Path) -> None:
     secret.write_text("Exception: not the game's\n", encoding="utf-8")
     project = tmp_path / "project"
     project.mkdir()
-    before = launcher._game_error_stamps(project)
+    before = launcher._file_stamps(project)
     try:
         (project / "traceback.txt").symlink_to(secret)
         (project / "log.txt").symlink_to(secret)
@@ -2735,7 +2734,7 @@ def test_a_linked_error_report_or_log_is_not_read(tmp_path: Path) -> None:
 def test_only_the_start_of_a_huge_error_report_is_read(tmp_path: Path) -> None:
     from renforge.bridge import launcher
 
-    before = launcher._game_error_stamps(tmp_path)
+    before = launcher._file_stamps(tmp_path)
     (tmp_path / "traceback.txt").write_text(
         "Exception: first\n\n-- Full Traceback ---\n" + "x" * (launcher._GAME_ERROR_READ_BYTES * 2),
         encoding="utf-8")
@@ -2747,7 +2746,7 @@ def test_only_the_start_of_a_huge_error_report_is_read(tmp_path: Path) -> None:
 def test_an_empty_error_report_does_not_count(tmp_path: Path) -> None:
     from renforge.bridge import launcher
 
-    before = launcher._game_error_stamps(tmp_path)
+    before = launcher._file_stamps(tmp_path)
     (tmp_path / "traceback.txt").write_text("", encoding="utf-8")
     assert launcher._new_game_error(tmp_path, before) is None
 
@@ -2766,7 +2765,7 @@ def test_a_report_that_cannot_be_read_is_a_bridge_timeout(monkeypatch, tmp_path:
 def test_a_project_file_whose_read_fails_is_not_read(monkeypatch, tmp_path: Path) -> None:
     from renforge.bridge import launcher
 
-    before = launcher._game_error_stamps(tmp_path)
+    before = launcher._file_stamps(tmp_path)
     (tmp_path / "traceback.txt").write_text("Exception: unread\n", encoding="utf-8")
 
     def failing_read(_fd: int, _size: int) -> bytes:
@@ -3037,7 +3036,35 @@ def test_a_long_traceback_still_quotes_its_exception() -> None:
     from renforge.bridge import launcher
 
     text = "I'm sorry, but an uncaught exception occurred.\n" + "  frame\n" * 1000 + "Exception: at the end\n"
-    with pytest.raises(LaunchError) as excinfo:
-        launcher._raise_game_error({"file": "traceback.txt", "text": text})
-    assert excinfo.value.message.endswith("Exception: at the end")
-    assert excinfo.value.details["report"].endswith("Exception: at the end")
+    summary, line = launcher._report_parts({"file": "traceback.txt", "text": text})
+    assert line == "Exception: at the end"
+    assert summary.endswith("Exception: at the end") and len(summary) <= launcher._GAME_TEXT_CHARS
+
+
+def test_a_report_replaced_by_another_file_of_the_same_size_and_time_is_new(tmp_path: Path) -> None:
+    """An atomic rewrite inside the file system's timestamp granule changes only the inode."""
+    from renforge.bridge import launcher
+
+    report = tmp_path / "traceback.txt"
+    report.write_bytes(b"Exception: earlier run\n")
+    old = report.stat()
+    before = launcher._file_stamps(tmp_path)
+    replacement = tmp_path / "replacement.txt"
+    replacement.write_bytes(b"Exception: this launch\n")
+    os.utime(replacement, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(replacement, report)
+    if report.stat().st_ino == old.st_ino:
+        pytest.skip("the file system reused the inode")
+    found = launcher._new_game_error(tmp_path, before)
+    assert found is not None and "this launch" in found["text"]
+
+
+@pytest.mark.parametrize("how", ["running", "exited", "timeout"])
+def test_every_startup_error_carries_the_same_details(monkeypatch, tmp_path: Path, how: str) -> None:
+    """Wherever the report is found, the error has the phase and details its sibling errors have."""
+    process = _exited if how == "exited" else None
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: boom\n", process=process),
+                          grace=None if how == "timeout" else 0.0, timeout=1.0)
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert error.phase == "starting_renpy"
+    assert {"file", "report", "log_tail", "phases", "environment"} <= set(error.details)
