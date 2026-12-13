@@ -3122,3 +3122,23 @@ def test_the_locked_screen_hint_is_given_only_where_it_can_be_true(
     assert "log_tail" in error.suggested_fix
     assert ("display='xvfb'" in error.suggested_fix) is hint
     assert ("locked" in error.suggested_fix) is hint
+
+
+@pytest.mark.parametrize("file,text,relaunch", [
+    ("traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile loading the script.\n"
+                      "Exception: stale compiled script\n", True),
+    ("traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+                      '  File "game/script.rpy", line 2, in script\nException: renforge startup canary\n', False),
+    ("errors.txt", "I'm sorry, but errors were detected in your script.\n\n"
+                   'File "game/script.rpy", line 3: invalid syntax\n', False),
+], ids=["while-loading", "init-code", "parse-error"])
+def test_a_relaunch_is_suggested_only_for_an_error_raised_while_loading_the_script(
+    tmp_path: Path, file: str, text: str, relaunch: bool
+) -> None:
+    """Init code and a script that does not parse fail the same way every time; a relaunch only wastes a launch."""
+    from renforge.bridge import launcher
+
+    error = launcher._startup_failure(tmp_path, {}, {"file": file, "text": text}, {})
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert file in error.suggested_fix
+    assert ("relaunch" in error.suggested_fix) is relaunch
