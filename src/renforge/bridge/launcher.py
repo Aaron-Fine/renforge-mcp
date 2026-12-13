@@ -1503,9 +1503,12 @@ def _teardown_failed_launch(
     _DEFERRED_LOCKS.add(project_lock)
 
     def free_lock() -> None:
-        # Safe to call twice: release() does nothing once released.
-        project_lock.release()
-        _DEFERRED_LOCKS.discard(project_lock)
+        # Safe to call twice: release() does nothing once released. It
+        # closes the lock file even when unlocking raises, so forget it then too.
+        try:
+            project_lock.release()
+        finally:
+            _DEFERRED_LOCKS.discard(project_lock)
 
     def reap() -> None:
         while process.poll() is None:

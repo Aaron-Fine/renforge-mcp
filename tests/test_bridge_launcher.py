@@ -2753,3 +2753,68 @@ def test_a_deferred_reaper_frees_the_lock_once_only_the_session_folder_is_left(
     # removed the bridge files), then free for the folder-only retries.
     assert locked_at_root_attempt == [True, True, False, False, False]
     assert lock not in launcher._DEFERRED_LOCKS
+
+
+def _run_reaper_inline(monkeypatch, launcher) -> None:
+    """Run the deferred reaper in the test's own thread, so its error reaches the test."""
+
+    def run(_name, _left, target, *args, **kwargs):
+        target(*args, **kwargs)
+
+    monkeypatch.setattr(launcher, "_start_reaper", run)
+
+
+def test_a_deferred_reaper_frees_the_lock_when_its_cleanup_raises(
+    monkeypatch, tmp_path: Path
+) -> None:
+    from renforge.bridge import launcher
+
+    process = _FakeProcess()
+    process.returncode = 0
+
+    def broken_cleanup(*_args, **_kwargs):
+        raise RuntimeError("cleanup bug")
+
+    monkeypatch.setattr(launcher, "_remove_session_root", lambda _path: True)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", broken_cleanup)
+    monkeypatch.setattr(launcher, "_finish_failed_launch_cleanup", broken_cleanup)
+    _run_reaper_inline(monkeypatch, launcher)
+    lock = _RecordingLock()
+
+    with pytest.raises(RuntimeError, match="cleanup bug"):
+        launcher._teardown_failed_launch(process, False, tmp_path, None, lock)
+
+    assert lock.released.is_set()
+    assert lock not in launcher._DEFERRED_LOCKS
+
+
+def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
+    monkeypatch, tmp_path: Path
+) -> None:
+    # release() closes the lock file even when unlocking raises, so the lock
+    # is free; the reaper skipped forgetting it and kept the object for good.
+    from renforge.bridge import launcher
+
+    process = _FakeProcess()
+    process.returncode = 0
+    artifact_calls: list[int] = []
+
+    def clear_on_second_try(*_args, **_kwargs):
+        artifact_calls.append(1)
+        if len(artifact_calls) == 1:
+            raise RuntimeError("held open")
+        return True
+
+    class _UnlockFails(_RecordingLock):
+        def release(self) -> None:
+            super().release()
+            raise OSError("unlock failed")
+
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", clear_on_second_try)
+    _run_reaper_inline(monkeypatch, launcher)
+    lock = _UnlockFails()
+
+    with pytest.raises(OSError, match="unlock failed"):
+        launcher._teardown_failed_launch(process, False, tmp_path, None, lock)
+
+    assert lock not in launcher._DEFERRED_LOCKS
