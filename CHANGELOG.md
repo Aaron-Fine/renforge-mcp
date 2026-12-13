@@ -144,7 +144,7 @@ versioning.
   runtime already refused, and its `timeout` text states the accepted 0-600
   range instead of promising to clamp values the schema refuses.
 - `renforge_run_scenario`'s `files_touched` keeps the save folder a `save` step
-  wrote, so a report that fails after a save still names it.
+  wrote, in step order, so a report that fails after a save still names it.
 
 ## [0.7.6] - 2026-11-18
 
