@@ -26,9 +26,14 @@ RENPY_SDK_STABLE_ENV: Final = "RENPY_SDK_STABLE_VERSION"
 RENPY_SDK_BASE_URL_ENV: Final = "RENPY_SDK_BASE_URL"
 RENPY_SDK_ARCHIVE_URL_ENV: Final = "RENPY_SDK_ARCHIVE_URL"
 RENPY_SDK_BASE_URL_DEFAULT: Final = "https://www.renpy.org/dl"
-_VERSION_IDENTIFIER_RE: Final = re.compile(
-    r"\d+\.\d+\.\d+(?:[._+-][A-Za-z0-9]+)*\Z"
-)
+# A Ren'Py version is three dotted ASCII numbers of at most four digits each,
+# without a leading zero, so each spelling names one version; a build suffix
+# may follow ("8.1.2.23090503"). Every source is read with this grammar.
+_COMPONENT: Final = r"(0|[1-9][0-9]{0,3})"
+_TRIPLE: Final = rf"{_COMPONENT}\.{_COMPONENT}\.{_COMPONENT}"
+_BUILD_SUFFIX: Final = r"(?:[._+-][A-Za-z0-9]+)*"
+_VERSION_IDENTIFIER_RE: Final = re.compile(rf"{_TRIPLE}{_BUILD_SUFFIX}\Z")
+_TUPLE: Final = rf"\(\s*{_COMPONENT}\s*,\s*{_COMPONENT}\s*,\s*{_COMPONENT}(?![0-9])"
 
 
 def _resolve_version(version: str) -> str:
@@ -153,7 +158,7 @@ def _is_sdk_root(path: Path) -> bool:
 
 
 def _version_tuple(version: str) -> tuple[int, int, int] | None:
-    match = re.match(r"^\s*(\d+)\.(\d+)\.(\d+)", version)
+    match = re.match(rf"{_TRIPLE}(?![0-9])", version)
     if match is None:
         return None
     return tuple(int(component) for component in match.groups())
@@ -239,7 +244,7 @@ def _sdk_internal_version(root: Path) -> str | None:
     """
     text = _read_version_file(root, "renpy", "vc_version.py")
     match = re.search(
-        r"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>\d+\.\d+\.\d+[^'\"]*)\1",
+        rf"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
         text,
     )
     if match is not None:
@@ -247,7 +252,7 @@ def _sdk_internal_version(root: Path) -> str | None:
     init_text = _read_version_file(root, "renpy", "__init__.py")
     tuples: list[tuple[tuple[int, int, int], str | None]] = []
     for found in re.finditer(
-        r"version_tuple\s*=\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*(\d+))?",
+        rf"version_tuple\s*=\s*{_TUPLE}(?:\s*,\s*([0-9]{{1,12}}))?",
         init_text,
     ):
         triple = tuple(int(found.group(index)) for index in range(1, 4))
@@ -311,8 +316,8 @@ def _declared_project_version(root: Path) -> tuple[int, int, int] | None:
     if not isinstance(payload, dict) or "renpy_version" not in payload:
         return None
     version = payload["renpy_version"]
-    triple = _version_tuple(version) if isinstance(version, str) else None
-    if triple is None or not re.fullmatch(r"\d+\.\d+\.\d+", version.strip()):
+    triple = _version_tuple(version) if isinstance(version, str) and re.fullmatch(_TRIPLE, version) else None
+    if triple is None:
         raise ValueError(
             f"{PROJECT_FILE} renpy_version must be a version such as 8.3.7, got {version!r}"
         )
@@ -334,7 +339,7 @@ def bundled_engine_version(project_root: Path) -> str | None:
     triple = _declared_project_version(root) or _version_tuple(_sdk_internal_version(root) or "")
     if triple is None:
         declared = _read_version_file(root, "game", "script_version.txt")
-        match = re.match(r"^\s*\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)", declared)
+        match = re.match(rf"\s*{_TUPLE}", declared)
         if match is None:
             return None
         triple = tuple(int(part) for part in match.groups())

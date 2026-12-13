@@ -955,3 +955,37 @@ def test_a_hostile_renforge_json_never_escapes_as_a_raw_exception(monkeypatch, t
             continue
         assert isinstance(result, dict)
         assert "RecursionError" not in repr(result)
+
+
+_LAX_VERSIONS = ["８.3.7", "08.3.7", "8.03.7", " 8.3.7 ", "8.3.7\n", "8.12345.0", "8.3", "8.3.7.1"]
+
+
+@pytest.mark.parametrize("bad", _LAX_VERSIONS)
+def test_a_pin_or_selector_outside_the_strict_grammar_is_invalid(tmp_path: Path, bad: str) -> None:
+    """ASCII digits, three dotted components of at most four digits, no leading zeros."""
+    import json
+
+    from renforge.launch_env import LaunchError
+
+    (tmp_path / "game").mkdir()
+    (tmp_path / "renforge.json").write_text(json.dumps({"renpy_version": bad}), encoding="utf-8")
+    with pytest.raises(ValueError):
+        sdk.bundled_engine_version(tmp_path)
+    (tmp_path / "renforge.json").unlink()
+    if bad != "8.3.7.1":  # an explicit selector may carry a build suffix
+        with pytest.raises(LaunchError) as excinfo:
+            sdk.require_supported_runtime(bad, project_root=tmp_path)
+        assert excinfo.value.code == "INVALID_RENPY_VERSION"
+
+
+@pytest.mark.parametrize(
+    ("vc_line", "script_version"),
+    [("version = '٨.1.2'", "(８, 1, 0)"), ("version = '08.1.2'", "(08, 1, 0)"),
+     ("version = '8.123456.2'", "(8, 99999999, 0)")],
+)
+def test_engine_files_outside_the_strict_grammar_record_nothing(tmp_path: Path, vc_line: str, script_version: str) -> None:
+    (tmp_path / "game").mkdir()
+    (tmp_path / "renpy").mkdir()
+    (tmp_path / "renpy" / "vc_version.py").write_text(vc_line + "\n", encoding="utf-8")
+    (tmp_path / "game" / "script_version.txt").write_text(script_version + "\n", encoding="utf-8")
+    assert sdk.bundled_engine_version(tmp_path) is None
