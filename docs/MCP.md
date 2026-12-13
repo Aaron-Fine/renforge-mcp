@@ -155,8 +155,8 @@ A launch waits for the game's bridge until its startup deadline (the call's
 at once, the deadline only bounds a game that hangs.
 
 - A game that stops on Ren'Py's error screen (an exception during init), or on
-  its parse-error screen (scripts that do not parse, where the bridge still
-  starts), fails within a few seconds with `code="GAME_STARTUP_ERROR"`.
+  its parse-error screen (scripts that do not parse; duplicate labels are
+  reported after the bridge starts), fails within a few seconds with `code="GAME_STARTUP_ERROR"`.
   `details.report` holds the short part of its `traceback.txt` or `errors.txt`,
   `details.file` names which, and the message quotes the error line. Players
   see the same error. A game that cannot show its error screen and exits gets
@@ -176,10 +176,14 @@ at once, the deadline only bounds a game that hangs.
   A report with no text yet (Ren'Py writes its byte-order mark first) does not
   count until the text arrives; at the deadline, a launch with no readable
   report is a `BRIDGE_CONNECTION_TIMEOUT`.
-- A launch that times out (`BRIDGE_CONNECTION_TIMEOUT`) or whose game exits
-  before the bridge comes up carries `details.log_tail`, the last lines of the
-  `log.txt` this launch wrote. Where it stops says how far startup got; some
-  games quit on their own checks and say why only there.
+- Every failure once the game process has started (`GAME_STARTUP_ERROR`,
+  `DISPLAY_START_FAILED`, `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`)
+  carries `details.log_tail`, the last lines of the `log.txt` this launch
+  wrote, with `phase="starting_renpy"` (`"waiting_for_bridge"` for the
+  timeout), `details.phases` and `details.environment`. Where the log stops
+  says how far startup got; some games quit on their own checks and say why
+  only there. Errors before the game starts, a cancelled launch and a bridge
+  that fails to publish carry no `log_tail`.
 
 Launch results therefore carry text the game wrote: the short part of its
 error report (at most 4,000 characters: the start of `errors.txt`, the end of
@@ -588,8 +592,8 @@ guards: each capture hashes a new frame.
 | --- | --- |
 | `renforge_launch` | Start or reuse a game with the **Live Editor enabled by default** and inject the temporary bridge. After launch, poll `renforge_launch_status`, observe with `renforge_screenshot` / `renforge_scene_tree`, then use guarded clicks — see [LIVE_EDITOR.md](LIVE_EDITOR.md). The call waits at most 20 seconds, then returns `status=starting` while startup continues in the background. A competing launch returns `code=LAUNCH_IN_PROGRESS` instead of discarding its parameters. `warp` accepts `file:line`; `display`/`audio` default to `auto`. Pass `savedir=temporary` (or set `RENFORGE_ISOLATION=temporary`) to **isolate saves, preferences, and HOME** in a disposable folder so the session does not read or write the user's normal Ren'Py state (`~/.renpy` / `game/saves` / host preferences); without it, launches use them as before. Ready payloads include `session_id` and an `isolation` object; a reused game started by another process (another RenForge server or the dashboard) has no `session_id`, and its `isolation` is what its bridge reports. A launch is refused with `SESSION_ISOLATION_MISMATCH` rather than handed a running game that uses the user's saves or HOME where the launch isolates them. Use `renforge_saves(action="import")` to copy selected host slots into an isolated session. `language` sets `RENPY_LANGUAGE` for a fresh game process (Ren'Py persists it as `preferences.language`, so it changes the stored preference rather than one session; isolate with `savedir=temporary` or restore the language afterward; it cannot change a running session, and only this tool forwards it, so a later jump/new-game/Warp relaunch uses the stored preference). Isolation is different: a jump/new-game/Warp relaunch, or a `renforge_launch` with `warp`, with every isolation knob omitted or `auto` that replaces a game this server (or its dashboard) owns keeps that game's saves and HOME isolation, resolved by the process that owns the game (unless this server's `RENFORGE_ISOLATION=temporary` already isolates it, in which case this server resolves it); it gets a fresh session, so slots imported into the old one are not carried over. Pass the knobs explicitly to choose otherwise. `timeout` controls the background startup deadline. Startup failures are described under [Startup failures](#startup-failures). |
 | `renforge_launch_status` | Report `starting`, `ready`, `failed`, or `idle` for the latest launch. While cancellation is pending it keeps `status=starting` and sets `cancel_requested=true`. Ready payloads repeat `session_id` and `isolation` (only `isolation` for a game started by another process). |
-| `renforge_jump` | Restart at a label or `file:line`; it uses the same non-blocking launch lifecycle and the same isolation knobs as `renforge_launch`. With every knob left `auto`, it keeps the saves and HOME isolation of the game it replaces, unless this server's `RENFORGE_ISOLATION=temporary` isolates more (a fresh session: imported slots are not carried over). |
-| `renforge_new_game` | Start a fresh process at the `start` label through the same non-blocking lifecycle and isolation knobs as `renforge_launch`. With every knob left `auto`, it keeps the saves and HOME isolation of the game it replaces, unless this server's `RENFORGE_ISOLATION=temporary` isolates more (a fresh session: imported slots are not carried over). |
+| `renforge_jump` | Restart at a label or `file:line`; it uses the same non-blocking launch lifecycle, isolation knobs and [startup failures](#startup-failures) as `renforge_launch`. With every knob left `auto`, it keeps the saves and HOME isolation of the game it replaces, unless this server's `RENFORGE_ISOLATION=temporary` isolates more (a fresh session: imported slots are not carried over). |
+| `renforge_new_game` | Start a fresh process at the `start` label through the same non-blocking lifecycle, isolation knobs and [startup failures](#startup-failures) as `renforge_launch`. With every knob left `auto`, it keeps the saves and HOME isolation of the game it replaces, unless this server's `RENFORGE_ISOLATION=temporary` isolates more (a fresh session: imported slots are not carried over). |
 | `renforge_stop` | Stop a running game or cancel an in-progress launch. Uses authenticated bridge quit when a session is owned; may return `SHUTDOWN_INCOMPLETE` with deferred cleanup while the process/artifacts finish tearing down. When another launch holds the project lock, reports `replacement_running`. An uninterruptible startup phase may return `launch_cancel_requested=true`; poll launch status until it becomes `failed` or `closed`. |
 | `renforge_game_state` | Complete state, including variables. Pass `include=["metrics", "audio"]` to add compact render/cache/window metrics and registered-channel audio state. Omitting `include` preserves the default response. Optional `state_profile` filters the store. |
 | `renforge_game_state_compact` | Bounded state (`state_profile=interaction` by default); select variables by name or prefix; supports serialization limits. |

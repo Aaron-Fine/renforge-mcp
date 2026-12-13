@@ -8,10 +8,13 @@ versioning.
 ### Added
 
 - A game that stops on Ren'Py's error or parse-error screen during startup
-  fails within seconds with `GAME_STARTUP_ERROR`, its `traceback.txt` or
+  (from `renforge_launch`, `renforge_jump` or `renforge_new_game`) fails
+  within seconds with `GAME_STARTUP_ERROR`, its `traceback.txt` or
   `errors.txt` in `details.report`, instead of waiting out the deadline.
-- Launch timeouts and early exits carry `details.log_tail`, the last lines of
-  the `log.txt` this launch wrote.
+- Every launch failure once the game has started (`GAME_STARTUP_ERROR`,
+  `DISPLAY_START_FAILED`, `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`)
+  carries `details.log_tail`, the last lines of the `log.txt` this launch
+  wrote.
 
 ### Changed
 

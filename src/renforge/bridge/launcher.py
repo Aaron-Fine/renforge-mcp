@@ -1420,8 +1420,8 @@ def _launch_after_project_lock(
                 reply = client.ping()
                 if not isinstance(reply, dict) or reply.get("pong") is not True:
                     raise RuntimeError(f"bridge ping returned non-pong response: {reply}")
-                # Scripts that do not parse still start the bridge, on Ren'Py's
-                # parse-error screen; the game cannot be played.
+                # Some script errors (duplicate labels) are reported after init,
+                # so after the bridge starts; the game cannot be played.
                 parse_report = _new_game_error(project.root, stamps, names=("errors.txt",))
                 if parse_report is not None:
                     raise startup_failure(parse_report)
