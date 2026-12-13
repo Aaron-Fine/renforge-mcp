@@ -1655,8 +1655,8 @@ label start:
     assert excinfo.value.code == "GAME_STARTUP_ERROR", excinfo.value.to_dict()
     assert "renforge startup canary" in excinfo.value.message
     assert details["file"] == "traceback.txt"
-    # Well before the deadline.
-    assert elapsed < 100, elapsed
+    # Within seconds, not at the 120 s deadline (a first start also compiles the scripts).
+    assert elapsed < 30, elapsed
     assert not list((game / "game").glob("zzrenforge_*"))
 
 
