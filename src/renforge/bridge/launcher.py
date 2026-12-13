@@ -1494,19 +1494,20 @@ def _launch_after_project_lock(
     report = game_error or _new_game_error(project.root, stamps)
     if report is not None:
         raise startup_failure(report)
+    log_tail = _log_tail(project.root, stamps["log.txt"])
+    suggested = "Increase timeout, check the project launches manually, or read details.log_tail."
+    if capabilities.platform.startswith("linux") and display_mode != "xvfb" and log_tail:
+        # Only a Linux desktop locks an X11 window out, and Xvfb is the way round it.
+        suggested += (" If log.txt ends during window or GL setup ('Windowed mode.', 'Maximum texture size', "
+                      "a shader cache line), the window could not open: an X11 window never opens while the "
+                      "screen is locked (Ren'Py 8.0 has no Wayland support), so unlock the screen or use "
+                      "display='xvfb'.")
     raise LaunchError(
         "BRIDGE_CONNECTION_TIMEOUT",
         f"Bridge did not come up within {startup_timeout}s",
         phase="waiting_for_bridge",
-        suggested_fix=(
-            "Increase timeout, check the project launches manually, or read "
-            "details.log_tail. If log.txt ends during window or GL setup ('Windowed "
-            "mode.', 'Maximum texture size', a shader cache line), the window could "
-            "not open: an X11 window never opens while the screen is locked (Ren'Py "
-            "8.0 has no Wayland support), so unlock the screen or use display='xvfb'."
-        ),
-        details={"phases": phases, "environment": capabilities.to_dict(),
-                 "log_tail": _log_tail(project.root, stamps["log.txt"])},
+        suggested_fix=suggested,
+        details={"phases": phases, "environment": capabilities.to_dict(), "log_tail": log_tail},
     )
 
 

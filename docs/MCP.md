@@ -191,7 +191,8 @@ and they can contain paths, values or other data the game logs.
 RenForge leaves SDL's video driver to the environment, which games inherit
 from the server. On Linux, Ren'Py's SDL picks X11 first, and under XWayland a
 window does not open while the screen is locked, so the game hangs before its
-first frame (`details.log_tail` ends at window or GL setup). To launch on a
+first frame (`details.log_tail` ends at window or GL setup; a Linux timeout
+not under Xvfb whose log has lines says so in its `suggested_fix`). To launch on a
 locked Wayland desktop, set `SDL_VIDEODRIVER=wayland,x11` in the server
 environment (Ren'Py 8.0's SDL has no Wayland driver and falls back to X11), or
 use `display="xvfb"`. Under that driver a game whose presplash has transparent
@@ -860,7 +861,7 @@ Recommended practices:
 | The MCP client cannot open a display | Start `renforge ui --project …`; launch requests are delegated to the display-owning process. |
 | An MCP tool is missing | Update RenForge, then restart the MCP session to reload its catalogue. |
 | Launch fails with `GAME_STARTUP_ERROR` | The game stopped on Ren'Py's error screen before the bridge started; `details.report` holds its `traceback.txt` or `errors.txt`. Players see the same error. |
-| Launch fails with `BRIDGE_CONNECTION_TIMEOUT` | `details.log_tail` shows where startup stopped. If it ends during window or GL setup (`Windowed mode.`, `Maximum texture size`), the window never opened: X11 windows do not open while the screen is locked, so unlock it or launch with `display='xvfb'` (or set `SDL_VIDEODRIVER=wayland,x11` on a Wayland desktop, see [Startup failures](#startup-failures)). A slow first start of a large game may need a larger `timeout`. |
+| Launch fails with `BRIDGE_CONNECTION_TIMEOUT` | `details.log_tail` shows where startup stopped. On Linux, not under Xvfb: if it ends during window or GL setup (`Windowed mode.`, `Maximum texture size`), the window never opened: X11 windows do not open while the screen is locked, so unlock it or launch with `display='xvfb'` (or set `SDL_VIDEODRIVER=wayland,x11` on a Wayland desktop, see [Startup failures](#startup-failures)). A slow first start of a large game may need a larger `timeout`. |
 
 ## Quick verification
 

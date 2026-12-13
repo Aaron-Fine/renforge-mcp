@@ -2546,14 +2546,14 @@ def _exited(returncode: int = 1, *, stdout: bytes = b"", stderr: bytes = b"") ->
 
 
 def _launch(monkeypatch, tmp_path: Path, on_spawn=None, *, clock: _FakeClock | None = None,
-            grace: float | None = 0.0, timeout: float = 30.0, client=_FakeClient) -> BridgeSession:
+            grace: float | None = 0.0, timeout: float = 30.0, client=_FakeClient, **launch_kwargs) -> BridgeSession:
     """Launch a fake game in ``tmp_path / "project"``.
 
     ``on_spawn(root, env)`` does what the game does as it starts (write a
     report, log.txt or bridge.json) and may return its process; by default
     the game keeps running. The launcher's clock is ``clock`` (a fresh
     _FakeClock by default), its grace period ``grace`` (None keeps the real
-    one) and its bridge client ``client()``.
+    one) and its bridge client ``client()``; ``launch_kwargs`` go to the launch.
     """
     monkeypatch.setenv("DISPLAY", ":0")
     project, sdk, root = _make_project(tmp_path)
@@ -2567,7 +2567,7 @@ def _launch(monkeypatch, tmp_path: Path, on_spawn=None, *, clock: _FakeClock | N
     monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: client())
     if grace is not None:
         monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", grace)
-    return launch_with_bridge(sdk, project, startup_timeout=timeout)
+    return launch_with_bridge(sdk, project, startup_timeout=timeout, **launch_kwargs)
 
 
 def _launch_error(monkeypatch, tmp_path: Path, on_spawn=None, **kwargs) -> LaunchError:
@@ -3095,3 +3095,30 @@ def test_the_games_text_in_a_startup_error_is_bounded_and_has_no_control_charact
     for text in texts:
         assert not any(ord(char) < 32 and char not in "\n\t" or 0x7f <= ord(char) <= 0x9f for char in text), text[-80:]
     assert error.details["report"].endswith("RED") and error.details["stdout"].endswith("out\n")
+
+
+@pytest.mark.parametrize("platform,display,log,hint", [
+    ("linux", "auto", "Windowed mode.\n", True),
+    ("linux", "xvfb", "Windowed mode.\n", False),
+    ("linux", "auto", None, False),
+    ("win32", "auto", "Windowed mode.\n", False),
+    ("darwin", "auto", "Windowed mode.\n", False),
+], ids=["linux-desktop", "linux-xvfb", "linux-no-log", "windows", "macos"])
+def test_the_locked_screen_hint_is_given_only_where_it_can_be_true(
+    monkeypatch, tmp_path: Path, platform: str, display: str, log: str | None, hint: bool
+) -> None:
+    """An X11 window that never opens on a locked screen, and display='xvfb', are Linux desktop matters."""
+    import dataclasses
+
+    from renforge.bridge import launcher
+
+    real_detect = launcher.detect_environment
+    monkeypatch.setattr(launcher, "detect_environment", lambda env: dataclasses.replace(
+        real_detect(env), platform=platform, display_available=True, xvfb_available=True))
+    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/" + name)
+    error = _launch_error(monkeypatch, tmp_path, _writes("log.txt", log) if log else None, timeout=1.0,
+                          display=display)
+    assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
+    assert "log_tail" in error.suggested_fix
+    assert ("display='xvfb'" in error.suggested_fix) is hint
+    assert ("locked" in error.suggested_fix) is hint
