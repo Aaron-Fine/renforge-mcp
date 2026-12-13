@@ -3125,10 +3125,25 @@ def test_an_exit_whose_output_names_an_audio_failure_keeps_upstreams_audio_code(
 def test_an_exit_with_a_report_is_the_reports_error_whatever_its_output_says_about_audio(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """Ren'Py prints the traceback to stdout; one through game/audio/ is not an audio failure, and the report says so."""
+    """Ren'Py prints the traceback to stdout; one through game/audio/ is no audio failure, as the report says."""
     error = _launch_error(monkeypatch, tmp_path, _writes(
         "traceback.txt", "NameError: name 'volume' is not defined\n", process=lambda: _exited(
             stdout=b'  File "game/audio/setup.rpy", line 4, in script\nNameError: name \'volume\' is not defined\n')))
     assert error.code == "GAME_STARTUP_ERROR", error.to_dict()
     assert "NameError" in error.message
     assert error.details["file"] == "traceback.txt" and error.details["returncode"] == 1
+
+
+def test_an_unterminated_escape_sequence_drops_only_itself(tmp_path: Path) -> None:
+    from renforge.bridge import launcher
+
+    text = launcher._game_text("before \x1b]0;never terminated\nthe rest of the report", 1000)
+    assert text == "before 0;never terminated\nthe rest of the report"
+    assert launcher._game_text("a\x1b]0;title\x07b", 1000) == "ab"
+
+
+def test_log_tail_has_no_lines_that_were_only_control_characters(tmp_path: Path) -> None:
+    from renforge.bridge import launcher
+
+    (tmp_path / "log.txt").write_bytes(b"first\n\x00\x1b[0m\x07\nlast\n\x1b[2K\n")
+    assert launcher._log_tail(tmp_path, None) == ["first", "last"]

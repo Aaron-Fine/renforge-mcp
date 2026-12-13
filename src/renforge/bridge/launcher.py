@@ -878,8 +878,11 @@ _GAME_ERROR_READ_BYTES: Final = 256 * 1024
 _LOG_TAIL_READ_BYTES: Final = 64 * 1024
 
 # Terminal escape sequences, and control characters other than tab and newline.
+# A title (OSC) sequence counts only with its terminator, within its line, so
+# a stray "ESC ]" drops itself and not the text after it.
 _CONTROL_CHARACTERS: Final = re.compile(
-    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)?|.)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]", re.DOTALL)
+    r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b\n]{0,256}(?:\x07|\x1b\\)|.)?|[\x00-\x08\x0b-\x1f\x7f-\x9f]",
+    re.DOTALL)
 
 FileStamp = tuple[int, int, int]
 
@@ -983,8 +986,8 @@ def _log_tail(project_root: Path, before: FileStamp | None) -> list[str]:
     window never opened, which a launch timeout alone does not say.
     """
     text = _read_new(project_root / "log.txt", before, max_bytes=_LOG_TAIL_READ_BYTES, from_end=True)
-    lines = [line for line in (text or "").splitlines() if line.strip()][-_LOG_TAIL_LINES:]
-    return [_game_text(line.rstrip(), _GAME_LINE_CHARS) for line in lines]
+    lines = [_game_text(line, _GAME_LINE_CHARS).rstrip() for line in (text or "").splitlines()]
+    return [line for line in lines if line.strip()][-_LOG_TAIL_LINES:]
 
 
 def _game_error_line(summary: str) -> str:
