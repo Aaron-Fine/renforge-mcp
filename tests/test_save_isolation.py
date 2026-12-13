@@ -1647,9 +1647,9 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     home = tmp_path / "home"
 
     done = import_host_slots(project, dest, slot="1-1", home=home)
-    assert [Path(item) for item in done["files_touched"]] == [
-        (dest / "1-1-LT1.save").resolve(),
-        (dest / "1-1-LT1.save.json").resolve(),
+    assert done["files_touched"] == [
+        (dest / "1-1-LT1.save").resolve().as_posix(),
+        (dest / "1-1-LT1.save.json").resolve().as_posix(),
     ]
 
     none = import_host_slots(project, dest, slot="9-9", home=home)
@@ -1668,10 +1668,10 @@ def test_import_reports_a_write_receipt(tmp_path: Path, host_save_root: Path, mo
     monkeypatch.setattr(save_isolation, "replace_file_at_nofollow", disk_full_on)
     failed = import_host_slots(project, dest, pattern="*", home=home)
     assert failed["code"] == "SAVE_IMPORT_FAILED"
-    assert [Path(item) for item in failed["files_touched"]] == [
-        (dest / "1-1-LT1.save").resolve(),
-        (dest / "1-1-LT1.save.json").resolve(),
-        (dest / "2-1-LT1.save").resolve(),
+    assert failed["files_touched"] == [
+        (dest / "1-1-LT1.save").resolve().as_posix(),
+        (dest / "1-1-LT1.save.json").resolve().as_posix(),
+        (dest / "2-1-LT1.save").resolve().as_posix(),
     ]
 
 
@@ -1716,50 +1716,76 @@ def test_save_import_and_savedir_receipts_are_posix_paths(
         if windows:
             assert PureWindowsPath(receipt) == PureWindowsPath("C:\\", *path.resolve().parts[1:])
         else:
-            assert Path(receipt) == path.resolve()
+            assert receipt == path.resolve().as_posix()
 
 
-def test_receipt_path_names_a_link_loop_without_raising(tmp_path: Path, monkeypatch) -> None:
-    # Python 3.11 and 3.12 raise RuntimeError from a non-strict resolve() of a
-    # symlink loop (3.13 does not), so the loop is simulated: a receipt for
-    # a savedir swapped for a looping link must still name it, not raise.
+def test_receipt_path_anchors_relative_paths_at_the_project_root(tmp_path: Path) -> None:
     project = tmp_path / "proj"
-    project.mkdir()
-    loop = tmp_path / "saves"
+    (project / ".renforge" / "scenes").mkdir(parents=True)
+    (project / ".renforge" / "scenes" / "a.json").write_text("{}", encoding="utf-8")
+    outside = tmp_path / "elsewhere.json"
+    outside.write_text("{}", encoding="utf-8")
+
+    assert receipt_path(project, ".renforge/scenes/a.json") == ".renforge/scenes/a.json"
+    assert receipt_path(project, project / ".renforge" / "scenes" / "a.json") == (
+        ".renforge/scenes/a.json"
+    )
+    assert receipt_path(project, outside) == outside.resolve().as_posix()
+
+
+@pytest.mark.parametrize(
+    ("root", "resolved", "expected"),
+    [
+        ("C:\\Proj", "C:\\Proj\\game\\saves", "game/saves"),
+        ("C:\\Proj", "C:/Proj/game\\saves", "game/saves"),
+        ("C:\\Proj", "C:\\Proj", "."),
+        ("C:\\Proj", "D:\\saves", "D:/saves"),
+        ("C:\\Proj", "\\\\srv\\share\\saves", "//srv/share/saves"),
+        ("C:\\Proj", "C:\\Projects\\x", "C:/Projects/x"),
+    ],
+)
+def test_receipt_names_windows_paths_with_slashes(root: str, resolved: str, expected: str) -> None:
+    # receipt_path's naming step on real Windows-shaped paths: inside the
+    # project relative, outside absolute, with / either way. Resolving needs
+    # a concrete path on the running OS, so it is not part of this test.
+    from renforge.util.files import _receipt_name
+
+    assert _receipt_name(PureWindowsPath(root), PureWindowsPath(resolved)) == expected
+
+
+def _looping_path(looping_name: str) -> type:
+    """A Path whose resolve() raises as Python 3.11 and 3.12 do for a link loop."""
 
     class _LoopingPath(type(Path())):
         def resolve(self, strict=False):
-            if self.name == loop.name:
+            if self.name == looping_name:
                 raise RuntimeError(f"Symlink loop from {str(self)!r}")
             return super().resolve(strict)
 
-    # Only util.files sees the looping Path; pathlib stays real for the rest.
+    return _LoopingPath
+
+
+@pytest.mark.parametrize("looping", ["savedir", "project root"])
+def test_receipt_path_names_a_path_it_cannot_resolve(tmp_path: Path, monkeypatch, looping: str) -> None:
+    # A receipt is built after the write, so a savedir or project root that
+    # became a looping link meanwhile must not make it raise. 3.13 no longer
+    # raises from a non-strict resolve(), so the loop is simulated: only the
+    # receipt helpers' resolve step sees the looping Path.
     from renforge.util import files as files_module
 
-    monkeypatch.setattr(files_module, "Path", _LoopingPath)
-
-    assert receipt_path(project, loop) == loop.absolute().as_posix()
-    assert receipt_path(project, str(loop)) == loop.absolute().as_posix()
-
-
-def test_receipt_path_names_a_file_when_the_project_root_loops(tmp_path: Path, monkeypatch) -> None:
-    # The receipt is built after the write: a project root that became a
-    # looping link meanwhile must not make it raise (RuntimeError on 3.11/3.12).
     project = tmp_path / "proj"
     project.mkdir()
-    target = tmp_path / "elsewhere" / "1-1-LT1.save"
+    saves = tmp_path / "saves"
+    if looping == "savedir":
+        looping_path, expected = _looping_path(saves.name), saves.absolute().as_posix()
+    else:
+        looping_path, expected = _looping_path(project.name), saves.resolve().as_posix()
+    resolve_or_absolute = files_module._resolve_or_absolute
+    monkeypatch.setattr(files_module, "_resolve_or_absolute",
+                        lambda path: resolve_or_absolute(looping_path(path)))
 
-    class _LoopingPath(type(Path())):
-        def resolve(self, strict=False):
-            if self.name == project.name:
-                raise RuntimeError(f"Symlink loop from {str(self)!r}")
-            return super().resolve(strict)
-
-    from renforge.util import files as files_module
-
-    monkeypatch.setattr(files_module, "Path", _LoopingPath)
-
-    assert receipt_path(project, target) == target.absolute().as_posix()
+    assert receipt_path(project, saves) == expected
+    assert receipt_path(project, str(saves)) == expected
 
 
 def test_import_receipt_reaches_the_activity_journal(
@@ -1803,9 +1829,8 @@ def test_import_receipt_reaches_the_activity_journal(
         live._SESSIONS.pop(live._key(project), None)
 
     assert result["ok"] is True
-    receipt = receipt_path(project, dest / "1-1-LT1.save")
+    receipt = (dest / "1-1-LT1.save").resolve().as_posix()
     assert result["files_touched"] == [receipt]
-    assert Path(receipt) == (dest / "1-1-LT1.save").resolve()
     lines = (project / ".renforge" / "activity.jsonl").read_text(encoding="utf-8").splitlines()
     entry = json.loads(lines[-1])
     assert entry["name"] == "renforge_saves"
