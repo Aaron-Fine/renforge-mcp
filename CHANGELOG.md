@@ -16,7 +16,9 @@ versioning.
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
 - `version="stable"` now runs each game on the Ren'Py minor it records (the
   `renforge.json` pin, the shipped engine, or `game/script_version.txt`), so
-  RenForge may download more SDKs. `renforge_validate` follows it too.
+  RenForge may download more SDKs. `renforge_validate` follows it too. The
+  version files are read only as regular files in the project, never through
+  a link.
 - Launches, autopilot, `renforge_validate`, and one-shot SDK commands (lint,
   translations, builds) refuse games and SDKs older than Ren'Py 8.0 with
   `UNSUPPORTED_RENPY_VERSION`, and a malformed version selector or pin with
@@ -142,8 +144,11 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
-- The story map's cache key includes a shipped game's `lib/` runtimes, which
-  pick a dual Python 2/3 build's engine, so adding one rebuilds the map.
+- The story map's cache key includes the engine-version files
+  (`renforge.json`, `renpy/vc_version.py`, `renpy/__init__.py`,
+  `game/script_version.txt`) and whether a dual Python 2/3 build's `lib/`
+  runtimes start its 8.0 engine, so fixing a pin, updating the engine, or
+  adding a runtime rebuilds the map.
 
 ## [0.7.6] - 2026-11-18
 

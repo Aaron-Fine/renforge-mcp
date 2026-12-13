@@ -164,7 +164,10 @@ not bypass a legacy game's engine requirement. The same refusal applies to
 autopilot, the low-level Python launcher, `renforge_validate` (whose shadow
 lint needs Ren'Py 8), and the one-shot SDK commands (dashboard lint,
 translations, dialogue export, web build, distribution); the dashboard's story
-map of such a game is built from the scan alone, without the native dump.
+map of such a game is built from the scan alone, without the native dump. It
+does the same, without a notice, for a malformed `renforge.json` pin
+or any other failure to run the dump; a launch or `renforge_validate` reports
+the pin.
 
 ### Which SDK is used
 
@@ -179,6 +182,13 @@ engine's minor version. The record is read in this order:
 3. the `game/script_version.txt` that Ren'Py writes into builds. Adding one to
    a source project is not a neutral pin: Ren'Py turns developer mode off when
    it exists.
+
+A game folder is untrusted content, so these files count only as regular files
+inside the project: a version file that is a link (wherever it points), a FIFO
+or a device is ignored, as is a `renpy/` or `game/` folder that links out of the
+project. A version is three dotted ASCII numbers such as `8.3.7`, each at most
+four digits without a leading zero; a pin or `version` outside that is
+`INVALID_RENPY_VERSION`, and an engine file outside it records nothing.
 
 For such a game, an SDK inside the project or in the cache counts only if it
 has the same minor version and the same or a newer patch: an 8.1 game runs on
@@ -737,8 +747,14 @@ Editor commit and undo gates refuse a shadow with skipped source directories
 eligible because its placeholders let lint validate references.
 
 `checks` currently accepts only `["lint"]`. `version` selects the Ren'Py SDK:
-`stable` (default, honoring `RENPY_SDK_STABLE_VERSION`) or an explicit version
-such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
+`stable` (default) or an explicit version such as `8.5.3`. With `stable`, a
+game that records its engine gets that engine's minor, as for a launch (see
+[Which SDK is used](#which-sdk-is-used)), and a game with no record gets
+`RENPY_SDK_STABLE_VERSION`; an SDK inside the project is never used. A game or
+SDK older than 8.0 returns `UNSUPPORTED_RENPY_VERSION`, and a malformed
+`version` or `renforge.json` pin `INVALID_RENPY_VERSION`, before any download,
+with the same fields as a launch's refusal plus `checks` and
+`details.project_path`. The result reports the resolved `sdk_version`. `timeout=0`
 derives
 `min(180, max(1, attestation_timeout*3))` (90 seconds with the default 30-second
 attestation budget); explicit values are clamped to 1-600 seconds. Lint runs
