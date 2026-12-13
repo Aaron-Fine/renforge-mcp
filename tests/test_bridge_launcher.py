@@ -2805,9 +2805,6 @@ def test_a_game_that_exits_after_writing_its_error_report_is_a_startup_error(mon
     (b"Exception: Could not set video mode.\n", "DISPLAY_START_FAILED"),
     # Not a display failure: a game's own message naming a displayable.
     (b"Exception: could not open displayable 'eileen happy'\n", "GAME_STARTUP_ERROR"),
-    # Ren'Py logs an audio failure and carries on with the dummy driver, so an exit is not one.
-    (b"pygame_sdl2.error: No available audio device\n", "GAME_STARTUP_ERROR"),
-    (b"Audio target 'pulseaudio' not available\n", "GAME_STARTUP_ERROR"),
 ])
 def test_an_exit_keeps_the_display_code_only_on_a_display_message(
     monkeypatch, tmp_path: Path, stderr: bytes, code: str
@@ -2821,16 +2818,13 @@ def test_an_exit_keeps_the_display_code_only_on_a_display_message(
     assert error.details["stderr"] and error.details["returncode"] == 1
 
 
-# A game crash printed to stdout: its frames run through Ren'Py's display and
-# audio modules (and an install path naming x11 and wayland), but the error is
-# the game's own.
+# A game crash printed to stdout: its frames run through Ren'Py's display
+# modules (and an install path naming x11 and wayland), but the error is the
+# game's own.
 _CRASH_THROUGH_ENGINE_MODULES = (
-    b"Selected audio device: default\n"  # audio works; the exit is the NameError
     b"Full traceback:\n"
     b'  File "/opt/x11-wayland/renpy/display/core.py", line 2140, in run\n'
     b"    self.display.update()\n"
-    b'  File "renpy/audio/audio.py", line 1126, in periodic\n'
-    b"    audio_error = fail_on_audio()\n"
     b"NameError: name 'frame_rate' is not defined\n"
 )
 
@@ -2839,7 +2833,7 @@ _CRASH_THROUGH_ENGINE_MODULES = (
 def test_a_crash_through_renpys_display_modules_is_the_games_error(
     monkeypatch, tmp_path: Path, report: bool
 ) -> None:
-    """File paths and source lines in a traceback are not a display or audio failure."""
+    """File paths and source lines in a traceback are not a display failure."""
     def on_spawn(root: Path, _env: dict[str, str]):
         if report:
             (root / "traceback.txt").write_text("NameError: name 'frame_rate' is not defined\n", encoding="utf-8")
@@ -3168,3 +3162,20 @@ def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, t
                       client=_AnswersOnThirdPing)
     session.close(timeout=0.1)
     assert len(pings) == 3
+
+
+@pytest.mark.parametrize("report", [False, True], ids=["no-report", "report"])
+def test_an_exit_whose_output_names_an_audio_failure_keeps_upstreams_audio_code(
+    monkeypatch, tmp_path: Path, report: bool
+) -> None:
+    """The early-exit audio check is kept as it was: "audio" with "fail" or "error" in the output."""
+    def on_spawn(root: Path, _env: dict[str, str]):
+        if report:
+            (root / "traceback.txt").write_text("Exception: after the audio failure\n", encoding="utf-8")
+        return _exited(stderr=b"ALSA: Couldn't open audio device: error\n")
+
+    error = _launch_error(monkeypatch, tmp_path, on_spawn)
+    assert error.code == "AUDIO_INITIALIZATION_FAILED", error.to_dict()
+    assert error.suggested_fix == "Relaunch with audio='dummy'."
+    assert error.message == "Game exited (rc=1) before the bridge came up."
+    assert error.details["returncode"] == 1
