@@ -1082,11 +1082,6 @@ def _startup_failure(
     elif report is not None:
         code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
         fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
-        if "While loading the script." in report["text"]:
-            # Ren'Py's own heading for an error while it loads and compiles
-            # scripts (renpy/main.py, renpy/script.py); init code and a script
-            # that does not parse fail the same way on every launch.
-            fix += " An error raised while loading changed scripts may not recur, so one relaunch is worth trying."
     else:
         code, message, fix = "RENPY_PROCESS_EXITED", exited, (
             "Read details.log_tail (a game can quit on its own checks and say why only there), "

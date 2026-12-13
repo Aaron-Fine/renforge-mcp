@@ -3122,24 +3122,21 @@ def test_the_locked_screen_hint_is_given_only_where_it_can_be_true(
     assert ("locked" in error.suggested_fix) is hint
 
 
-@pytest.mark.parametrize("file,text,relaunch", [
+@pytest.mark.parametrize("file,text", [
     ("traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile loading the script.\n"
-                      "Exception: stale compiled script\n", True),
+                      "Exception: an error in a python early block\n"),
     ("traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
-                      '  File "game/script.rpy", line 2, in script\nException: renforge startup canary\n', False),
+                      '  File "game/script.rpy", line 2, in script\nException: renforge startup canary\n'),
     ("errors.txt", "I'm sorry, but errors were detected in your script.\n\n"
-                   'File "game/script.rpy", line 3: invalid syntax\n', False),
+                   'File "game/script.rpy", line 3: invalid syntax\n'),
 ], ids=["while-loading", "init-code", "parse-error"])
-def test_a_relaunch_is_suggested_only_for_an_error_raised_while_loading_the_script(
-    tmp_path: Path, file: str, text: str, relaunch: bool
-) -> None:
-    """Init code and a script that does not parse fail the same way every time; a relaunch only wastes a launch."""
+def test_a_startup_error_points_at_its_report_and_suggests_no_relaunch(tmp_path: Path, file: str, text: str) -> None:
+    """A python early block, init code and a script that does not parse fail the same way on every launch."""
     from renforge.bridge import launcher
 
     error = launcher._startup_failure(tmp_path, {}, {"file": file, "text": text}, {})
     assert error.code == "GAME_STARTUP_ERROR"
-    assert file in error.suggested_fix
-    assert ("relaunch" in error.suggested_fix) is relaunch
+    assert error.suggested_fix == f"Read {file} in the project root. Ren'Py shows this error to players too."
 
 
 def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, tmp_path: Path) -> None:
