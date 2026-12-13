@@ -18,7 +18,9 @@ versioning.
 - Write receipts always use `/`, and a savedir receipt inside the project is
   project-relative, like every other receipt. A save's savedir receipt and
   its `savedir` label now name where links lead (resolved), as other receipts
-  already did, so both name the same directory.
+  already did, so both name the same directory. Launch and status replies
+  still report the savedir as given, so on macOS they say `/var/...` where a
+  save reply says `/private/var/...`.
 
 ### Fixed
 

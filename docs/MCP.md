@@ -685,7 +685,7 @@ Editor commit and undo gates refuse a shadow with skipped source directories
 (`SHADOW_SOURCE_INCOMPLETE`); a source-free linked asset directory stays
 eligible because its placeholders let lint validate references.
 
-`checks` currently accepts only `["lint"]`. `version` selects the Ren'Py SDK:
+`lint` is currently the only check. `version` selects the Ren'Py SDK:
 `stable` (default, honoring `RENPY_SDK_STABLE_VERSION`) or an explicit version
 such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
 derives
