@@ -2700,7 +2700,6 @@ def test_a_bridge_timeout_carries_the_log_tail(monkeypatch, tmp_path: Path) -> N
         "log.txt", "Screen sizes: virtual=(1920, 1080)\nWindowed mode.\n"), timeout=1.0)
     assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
     assert error.details["log_tail"][-1] == "Windowed mode."
-    assert "log_tail" in error.suggested_fix
 
 
 def test_log_tail_reads_only_the_end_of_a_long_log(tmp_path: Path) -> None:
@@ -3095,31 +3094,10 @@ def test_the_games_text_in_a_startup_error_is_bounded_and_has_no_control_charact
     assert error.details["report"].endswith("RED") and error.details["stdout"].endswith("out\n")
 
 
-@pytest.mark.parametrize("platform,display,log,hint", [
-    ("linux", "auto", "Windowed mode.\n", True),
-    ("linux", "xvfb", "Windowed mode.\n", False),
-    ("linux", "auto", None, False),
-    ("win32", "auto", "Windowed mode.\n", False),
-    ("darwin", "auto", "Windowed mode.\n", False),
-], ids=["linux-desktop", "linux-xvfb", "linux-no-log", "windows", "macos"])
-def test_the_locked_screen_hint_is_given_only_where_it_can_be_true(
-    monkeypatch, tmp_path: Path, platform: str, display: str, log: str | None, hint: bool
-) -> None:
-    """An X11 window that never opens on a locked screen, and display='xvfb', are Linux desktop matters."""
-    import dataclasses
-
-    from renforge.bridge import launcher
-
-    real_detect = launcher.detect_environment
-    monkeypatch.setattr(launcher, "detect_environment", lambda env: dataclasses.replace(
-        real_detect(env), platform=platform, display_available=True, xvfb_available=True))
-    monkeypatch.setattr(launcher.shutil, "which", lambda name: "/usr/bin/" + name)
-    error = _launch_error(monkeypatch, tmp_path, _writes("log.txt", log) if log else None, timeout=1.0,
-                          display=display)
+def test_a_bridge_timeout_keeps_its_suggested_fix(monkeypatch, tmp_path: Path) -> None:
+    error = _launch_error(monkeypatch, tmp_path, _writes("log.txt", "Windowed mode.\n"), timeout=1.0)
     assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
-    assert "log_tail" in error.suggested_fix
-    assert ("display='xvfb'" in error.suggested_fix) is hint
-    assert ("locked" in error.suggested_fix) is hint
+    assert error.suggested_fix == "Increase timeout, check the project launches manually, or inspect log.txt."
 
 
 @pytest.mark.parametrize("file,text", [
