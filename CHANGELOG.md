@@ -135,14 +135,14 @@ versioning.
 - After a failed launch, RenForge removes its temporary session folder before
   the bridge files in `game/`, so a bridge file it cannot remove no longer
   keeps that folder. Once the game has exited it retries whichever of the two
-  is left for up to 60 seconds, instead of retrying the bridge files forever,
-  then releases the project lock. While it retries a bridge file, the lock
-  stays held, so a launch of the same project in that window is refused as
-  locked; a session folder left on its own is retried without the lock.
-  Whatever it still cannot remove
-  is logged as a warning on the `renforge.bridge.launcher` logger (stderr,
-  the MCP client's server log); the next launch reports a bridge file that is
-  still there.
+  is left for up to 60 seconds, instead of retrying the bridge files forever.
+  The project lock stays held only while bridge files are left, so a launch
+  of the same project is refused as locked until they are gone or the 60
+  seconds are over. After that the bridge files, the session folder or both
+  can stay behind: what is left, with the last error for bridge files, is
+  logged as a warning on the `renforge.bridge.launcher` logger (stderr, the
+  MCP client's server log), and the next launch reports a bridge file that
+  is still there.
 - `renforge_stop` reports the error that stopping the session raised,
   instead of an `UnboundLocalError` from the cleanup code.
 - `renforge_stop` returns `ok: false` with `BRIDGE_TEARDOWN_INCOMPLETE` and
@@ -151,11 +151,13 @@ versioning.
   instead of `ok: true`. The session stays registered, so stop can be
   retried. The dashboard says the game did not stop completely (new error
   code `live_stop_incomplete`) instead of showing it as stopped.
-- The Live Editor closes its listening socket when binding it fails, instead
-  of leaving it open.
+- The Live Editor closes its listening socket when binding it, reading its
+  address or starting its accept thread fails, instead of leaving it open.
 - An interrupted bridge file write (for example Ctrl+C during a launch)
   removes the partial file, which used to fail its digest check and block
-  later launches of the project.
+  later launches of the project. A partial file that cannot be removed no
+  longer replaces the write's own error; on Windows that happens while
+  another process holds the file open, and the file stays behind.
 - On Windows a read through a drive or share root that allows traversal but
   denies listing (save listing, source reads) no longer fails at the root:
   the read-only chain asks the root for list access only when it is the
