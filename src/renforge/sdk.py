@@ -5,10 +5,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final, Iterable
 
+import errno
 import json
 import os
 import re
 import shutil
+import stat
 import sys
 import tarfile
 import tempfile
@@ -188,57 +190,74 @@ def _folder_inside(root: Path, *parts: str) -> Path | None:
     return folder if resolved_inside(folder, real_root) else None
 
 
-def _read_version_file(root: Path, *parts: str) -> str:
+def _engine_folder(root: Path, parts: tuple[str, ...], follow_links: bool) -> Path | None:
+    """The folder ``root/parts``: as named in an SDK (``follow_links``), else per :func:`_folder_inside`."""
+    return Path(root).joinpath(*parts) if follow_links else _folder_inside(root, *parts)
+
+
+def _open_regular_followed(path: Path) -> tuple[int, os.stat_result]:
+    """Open *path*, following links, without blocking; refuse anything but a regular file."""
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = os.open(path, flags)
+    opened = os.fstat(fd)
+    if not stat.S_ISREG(opened.st_mode):
+        os.close(fd)
+        raise OSError(errno.EINVAL, "not a regular file", str(path))
+    return fd, opened
+
+
+def _read_version_file(root: Path, *parts: str, follow_links: bool = False) -> str:
     """Text of the small regular file ``root/parts`` that records an engine version, or "".
 
-    The folders on the way may be links that stay inside ``root``
-    (:func:`_folder_inside`); the file itself is opened with
-    :func:`~renforge.util.files.open_regular_at_nofollow`, so a link, a FIFO
-    or a device there is never opened and reads as "". So does a file over
-    the cap, or one that is not UTF-8.
+    In a project (the default), the folders on the way may be links that stay
+    inside ``root`` (:func:`_folder_inside`), and the file itself is opened
+    with :func:`~renforge.util.files.open_regular_at_nofollow`, so a link, a
+    FIFO or a device there is never opened. In an SDK (``follow_links``), the
+    code RenForge is about to run, links are followed as they always were; a
+    FIFO or device is still refused without blocking. Anything refused, a
+    file over the cap, or one that is not UTF-8 reads as "".
     """
-    folder = _folder_inside(root, *parts[:-1])
+    folder = _engine_folder(root, parts[:-1], follow_links)
     if folder is None:
         return ""
     try:
-        fd, opened = open_regular_at_nofollow(folder, parts[-1])
+        if follow_links:
+            fd, opened = _open_regular_followed(folder / parts[-1])
+        else:
+            fd, opened = open_regular_at_nofollow(folder, parts[-1])
     except (OSError, ValueError):
         return ""
-    chunks: list[bytes] = []
-    remaining = _VERSION_FILE_MAX_BYTES + 1
     try:
-        if opened.st_size > _VERSION_FILE_MAX_BYTES:
-            return ""
-        while remaining > 0:
-            chunk = os.read(fd, min(remaining, 64 * 1024))
-            if not chunk:
-                break
-            chunks.append(chunk)
-            remaining -= len(chunk)
+        with os.fdopen(fd, "rb") as handle:
+            if opened.st_size > _VERSION_FILE_MAX_BYTES:
+                return ""
+            data = handle.read(_VERSION_FILE_MAX_BYTES + 1)
     except OSError:
         return ""
-    finally:
-        os.close(fd)
-    if remaining <= 0:
+    if len(data) > _VERSION_FILE_MAX_BYTES:
         return ""
     try:
-        return b"".join(chunks).decode("utf-8-sig")
+        return data.decode("utf-8-sig")
     except UnicodeError:
         return ""
 
 
-def _runtime_names(root: Path) -> list[str] | None:
-    """Names in ``root/lib``, or None when there is no such folder to list.
+def _folder_names(root: Path, name: str, follow_links: bool) -> list[str] | None:
+    """Names in the folder ``root/name``, or None when there is none to list.
 
-    A linked ``lib`` is never followed: it counts as no ``lib`` at all.
+    In a project the folder is reached as :func:`_folder_inside` allows and
+    listed without following links, so one that links out counts as absent.
     """
+    folder = _engine_folder(root, (name,), follow_links)
+    if folder is None:
+        return None
     try:
-        return list_directory_nofollow(Path(root).resolve(strict=True) / "lib")
-    except (OSError, RuntimeError, ValueError):
+        return os.listdir(folder) if follow_links else list_directory_nofollow(folder)
+    except (OSError, ValueError):
         return None
 
 
-def dual_build_runs_python3(root: Path) -> bool:
+def dual_build_runs_python3(root: Path, *, follow_links: bool = False) -> bool:
     """Whether a build carrying both a 7.x and an 8.0 engine at ``root`` starts the 8.0 one.
 
     With a ``lib/``, only a Python 3 runtime there (``lib/py3-*`` or
@@ -248,38 +267,34 @@ def dual_build_runs_python3(root: Path) -> bool:
     runtimes apart from ``renpy/``; a partial copy), the compiled engine
     decides: Python 2 builds ship ``renpy/*.pyo`` and no ``__pycache__``,
     Python 3 builds ``renpy/__pycache__/``. With no such evidence it is the
-    8.0 engine, so a genuine 8.0 game is never refused. Neither folder is
-    reached through a link that :func:`_runtime_names` or
-    :func:`_folder_inside` refuses.
+    8.0 engine, so a genuine 8.0 game is never refused. In a project, both
+    folders follow the link rule of :func:`_folder_names`.
     """
-    runtimes = _runtime_names(root)
+    runtimes = _folder_names(root, "lib", follow_links)
     if runtimes is not None:
         return any(name.startswith(("py3-", "python3")) for name in runtimes)
-    engine = _folder_inside(root, "renpy")
-    try:
-        names = list_directory_nofollow(engine) if engine is not None else []
-    except (OSError, ValueError):
-        names = []
+    names = _folder_names(root, "renpy", follow_links) or []
     return "__pycache__" in names or not any(name.endswith(".pyo") for name in names)
 
 
-def _sdk_internal_version(root: Path) -> str | None:
+def _sdk_internal_version(root: Path, *, follow_links: bool = False) -> str | None:
     """Report the engine triple from an SDK or a distributed game.
 
     Releases from 8.1 onward write ``version = '8.1.2.23090503'`` in
     ``renpy/vc_version.py``. Ren'Py 8.0 writes only a numeric ``vc_version``
     there and keeps the triple in ``renpy/__init__.py``, once for the Python 2
     line and once for Python 3 (7.4 builds carry an 8.0.0 line too); which
-    one runs is :func:`dual_build_runs_python3`.
+    one runs is :func:`dual_build_runs_python3`. ``follow_links`` reads an
+    SDK root as :func:`_read_version_file` describes; a game is read without.
     """
-    text = _read_version_file(root, "renpy", "vc_version.py")
+    text = _read_version_file(root, "renpy", "vc_version.py", follow_links=follow_links)
     match = re.search(
         rf"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
         text,
     )
     if match is not None:
         return match.group("version")
-    init_text = _read_version_file(root, "renpy", "__init__.py")
+    init_text = _read_version_file(root, "renpy", "__init__.py", follow_links=follow_links)
     tuples: list[tuple[tuple[int, int, int], str | None]] = []
     for found in re.finditer(
         rf"version_tuple\s*=\s*{_TUPLE}(?:\s*,\s*([0-9]{{1,12}}))?",
@@ -289,7 +304,7 @@ def _sdk_internal_version(root: Path) -> str | None:
         tuples.append((triple, found.group(4)))
     if not tuples:
         return None
-    pick = max if dual_build_runs_python3(root) else min
+    pick = max if dual_build_runs_python3(root, follow_links=follow_links) else min
     triple, build = pick(tuples, key=lambda item: item[0])
     version = ".".join(str(part) for part in triple)
     if build is not None:
@@ -475,7 +490,8 @@ def _validated_sdk_version(root: Path, required_version: str, *, same_minor: boo
         return None
     if real_launcher.suffix != ".py" and os.name != "nt" and not os.access(real_launcher, os.X_OK):
         return None
-    installed_version = _sdk_internal_version(real_root)
+    # An SDK is code RenForge runs: its own links are followed, as before.
+    installed_version = _sdk_internal_version(real_root, follow_links=True)
     if installed_version is None or not _compatible_sdk_version(
         installed_version, required_version, same_minor=same_minor
     ):

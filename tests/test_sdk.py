@@ -1123,3 +1123,78 @@ def test_the_story_map_signature_keeps_only_the_runtime_decision_from_lib(tmp_pa
     assert "runtime-" not in repr(signature)
     (project / "lib" / "py3-linux-x86_64").mkdir()
     assert graph._story_map_signature(project) != signature
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX launcher selection")
+def test_an_sdk_root_laid_out_with_links_is_still_recognised(monkeypatch, tmp_path: Path) -> None:
+    """An SDK is code RenForge runs anyway: stow or Nix-style links in it are followed, as before;
+    only project folders get the no-follow rule."""
+    package = tmp_path / "pkg"
+    (package / "renpy").mkdir(parents=True)
+    (package / "renpy" / "vc_version.py").write_text("version = '8.3.7.25031702'\n", encoding="utf-8")
+
+    def sdk_root(name: str) -> Path:
+        root = tmp_path / name
+        root.mkdir()
+        (root / "renpy.sh").write_text("#!/bin/sh\n")
+        (root / "renpy.sh").chmod(0o755)
+        return root
+
+    linked_folder = sdk_root("stow")
+    _symlink(linked_folder / "renpy", package / "renpy")
+    linked_file = sdk_root("leaf")
+    (linked_file / "renpy").mkdir()
+    _symlink(linked_file / "renpy" / "vc_version.py", package / "renpy" / "vc_version.py")
+    linked_inside = sdk_root("leaf-inside")
+    (linked_inside / "renpy").mkdir()
+    (linked_inside / "v.py").write_text("version = '8.3.7.25031702'\n", encoding="utf-8")
+    (linked_inside / "renpy" / "vc_version.py").symlink_to("../v.py")
+    for root in (linked_folder, linked_file, linked_inside):
+        assert sdk._validated_sdk_version(root, "8.3.7") == "8.3.7.25031702", root.name
+
+    monkeypatch.setenv(sdk.RENPY_SDK_ENV, str(linked_folder))
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.setattr(sdk, "_download_archive", lambda *_a, **_k: pytest.fail("download must not be attempted"))
+    assert sdk.get_or_install_sdk("8.3.7").root == linked_folder.resolve()
+
+
+def test_error_details_never_echo_control_characters(tmp_path: Path) -> None:
+    import json
+
+    from renforge.launch_env import LaunchError
+
+    (tmp_path / "game").mkdir()
+    hostile = "8.3\u001b[2J\n" + "x" * 200
+    (tmp_path / "renforge.json").write_text(json.dumps({"renpy_version": hostile}), encoding="utf-8")
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("stable", project_root=tmp_path)
+    assert excinfo.value.details["value"].startswith("8.3\\x1b[2J\\n")
+    (tmp_path / "renforge.json").unlink()
+    with pytest.raises(LaunchError) as excinfo:
+        sdk.require_supported_runtime("8.5\r\u0007", project_root=tmp_path)
+    for key in ("version", "value"):
+        text = excinfo.value.details[key]
+        assert len(text) <= 80
+        assert not any(ord(char) < 32 or ord(char) == 127 for char in text), (key, text)
+    assert not any(ord(char) < 32 for char in excinfo.value.message)
+
+
+@pytest.mark.parametrize("error", ["incomplete", "ssl"])
+def test_a_network_error_while_reading_the_archive_is_a_failed_download(monkeypatch, tmp_path: Path, error: str) -> None:
+    import http.client
+    import ssl
+
+    project = tmp_path / "project"
+    (project / "game").mkdir(parents=True)
+    (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
+    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
+    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+
+    def broken(_url, _destination):
+        if error == "incomplete":
+            raise http.client.IncompleteRead(b"partial", 100)
+        raise ssl.SSLError("decryption failed or bad record mac")
+
+    monkeypatch.setattr(sdk, "_download_archive", broken)
+    with pytest.raises(ValueError, match="Could not download Ren'Py 8.1.2"):
+        sdk.get_or_install_sdk("stable", project_root=project)
