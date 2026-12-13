@@ -1365,6 +1365,7 @@ def _launch_after_project_lock(
 
     game_error: dict[str, Any] | None = None
     game_error_seen = 0.0
+    bridge_published = False
 
     def startup_failure(report: dict[str, Any] | None, output: str | None = None, **details: Any) -> LaunchError:
         details.update(phases=phases, environment=capabilities.to_dict())
@@ -1394,9 +1395,12 @@ def _launch_after_project_lock(
             if game_error is None:
                 game_error = _new_game_error(project.root, stamps)
                 game_error_seen = time.monotonic()
-            elif process.poll() is None and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S:
+            elif (not bridge_published and process.poll() is None
+                  and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S):
                 # Only a game still running waits out the grace here; an exit
-                # is classified by its own output below.
+                # is classified by its own output below. A bridge that has
+                # published is past init (the game's own exception handler may
+                # have taken the error) and answers from its first interaction.
                 raise startup_failure(game_error)
             if process.poll() is not None:
                 stdout_reader.join(timeout=0.2)
@@ -1418,6 +1422,7 @@ def _launch_after_project_lock(
             except Exception:
                 time.sleep(0.3)
                 continue
+            bridge_published = True
             try:
                 client = BridgeClient(
                     BridgeConfig(

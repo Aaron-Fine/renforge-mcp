@@ -169,7 +169,9 @@ at once, the deadline only bounds a game that hangs.
   `AUDIO_INITIALIZATION_FAILED` and its fix. The report is attached as
   `details.file`/`details.report` when one is found. A report left
   by an earlier run does not count, and a report file that is a link is not
-  read.
+  read. Once the game's bridge has published, the game is past init (its own
+  `config.exception_handler` may have handled the error), so a report no
+  longer fails the launch early: it waits for the bridge to answer.
 - The error quotes the report as it ends: it is read again when the error is
   built, since Ren'Py may still have been writing it when it was first seen.
   A report with no text yet (Ren'Py writes its byte-order mark first) does not

@@ -3142,3 +3142,25 @@ def test_a_relaunch_is_suggested_only_for_an_error_raised_while_loading_the_scri
     assert error.code == "GAME_STARTUP_ERROR"
     assert file in error.suggested_fix
     assert ("relaunch" in error.suggested_fix) is relaunch
+
+
+def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, tmp_path: Path) -> None:
+    """A game's own exception handler can take an error after init: Ren'Py writes traceback.txt first.
+
+    The bridge publishes during init but answers pings only from the first
+    interaction, so a published bridge that does not answer yet is a game
+    past init, and the launch keeps waiting for it.
+    """
+    pings = []
+
+    class _AnswersOnThirdPing:
+        def ping(self):
+            pings.append(True)
+            if len(pings) < 3:
+                raise OSError("the main thread has not run an interaction yet")
+            return {"ok": True, "pong": True}
+
+    session = _launch(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: handled by the game\n", bridge=True),
+                      client=_AnswersOnThirdPing)
+    session.close(timeout=0.1)
+    assert len(pings) == 3
