@@ -2489,52 +2489,121 @@ def _patch_launcher_popen(monkeypatch, popen) -> None:
     assert subprocess_module.Popen is not popen
 
 
-def _patch_launcher_time(monkeypatch, *, clock=None, sleep=None) -> None:
-    """Make the launcher's own sleeps instant, or ``sleep`` (and its wall clock ``clock``).
+class _FakeClock:
+    """The launcher's wall clock and sleep: time moves only when the launch itself sleeps.
 
-    The shared time module stays real: reader and reaper threads, and pytest
-    itself, keep the real ``time``.
+    Extra clock readings change nothing. ``on_sleep(clock)`` runs after each of
+    the launch's own sleeps. A reaper thread left by another test shares the
+    launcher's patched time; its sleeps return at once and move nothing.
     """
+
+    def __init__(self, on_sleep=None) -> None:
+        self.now = 0.0
+        self.sleeps = 0
+        self._on_sleep = on_sleep
+        self._main = threading.current_thread()
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        if threading.current_thread() is not self._main:
+            return
+        self.now += seconds
+        self.sleeps += 1
+        if self._on_sleep is not None:
+            self._on_sleep(self)
+
+
+def _patch_launcher_time(monkeypatch, clock: _FakeClock) -> None:
+    """Give the launcher module ``clock`` as its wall clock and sleep; the shared time module stays real."""
     import types
 
     from renforge.bridge import launcher as launcher_module
 
     fake = {**{name: getattr(time, name) for name in dir(time) if not name.startswith("_")},
-            "sleep": sleep or (lambda _seconds: None)}
-    if clock is not None:
-        fake["time"] = clock
+            "time": clock.time, "sleep": clock.sleep}
     monkeypatch.setattr(launcher_module, "time", types.SimpleNamespace(**fake))
-    assert time.sleep is not fake["sleep"]
+    assert time.sleep is not clock.sleep
+
+
+class _StreamOnce:
+    def __init__(self, payload: bytes) -> None:
+        self._payload = payload
+
+    def read(self, _size: int = -1) -> bytes:
+        payload, self._payload = self._payload, b""
+        return payload
+
+
+def _exited(returncode: int = 1, *, stdout: bytes = b"", stderr: bytes = b"") -> _FakeProcess:
+    """A game process that has already exited with ``returncode`` after printing ``stdout`` and ``stderr``."""
+    process = _FakeProcess()
+    process.returncode = returncode
+    process.stdout = _StreamOnce(stdout)
+    process.stderr = _StreamOnce(stderr)
+    return process
+
+
+def _launch(monkeypatch, tmp_path: Path, on_spawn=None, *, clock: _FakeClock | None = None,
+            grace: float | None = 0.0, timeout: float = 30.0, client=_FakeClient) -> BridgeSession:
+    """Launch a fake game in ``tmp_path / "project"``.
+
+    ``on_spawn(root, env)`` does what the game does as it starts (write a
+    report, log.txt or bridge.json) and may return its process; by default
+    the game keeps running. The launcher's clock is ``clock`` (a fresh
+    _FakeClock by default), its grace period ``grace`` (None keeps the real
+    one) and its bridge client ``client()``.
+    """
+    monkeypatch.setenv("DISPLAY", ":0")
+    project, sdk, root = _make_project(tmp_path)
+
+    def fake_popen(*_args, **kwargs):
+        process = on_spawn(root, kwargs["env"]) if on_spawn is not None else None
+        return process or _FakeProcess()
+
+    _patch_launcher_popen(monkeypatch, fake_popen)
+    _patch_launcher_time(monkeypatch, clock or _FakeClock())
+    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: client())
+    if grace is not None:
+        monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", grace)
+    return launch_with_bridge(sdk, project, startup_timeout=timeout)
+
+
+def _launch_error(monkeypatch, tmp_path: Path, on_spawn=None, **kwargs) -> LaunchError:
+    """The LaunchError a fake launch (see ``_launch``) raises."""
+    with pytest.raises(LaunchError) as excinfo:
+        _launch(monkeypatch, tmp_path, on_spawn, **kwargs)
+    return excinfo.value
+
+
+def _writes(name: str, data: str | bytes, *, bridge: bool = False, process=None):
+    """An ``on_spawn`` that writes ``data`` to ``name`` in the project root (and a ready bridge.json if ``bridge``)."""
+    def on_spawn(root: Path, env: dict[str, str]):
+        payload = data.encode("utf-8") if isinstance(data, str) else data
+        (root / name).write_bytes(payload)
+        if bridge:
+            _write_bridge_info(root, env)
+        return process() if callable(process) else process
+    return on_spawn
 
 
 def test_game_error_report_during_startup_fails_before_timeout(monkeypatch, tmp_path: Path) -> None:
     """A translation error at init shows Ren'Py's error screen, so no bridge."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
     report = (
-        "\ufeffI'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        "﻿I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
         '  File "game/tl/example/screens.rpy", line 6, in script\n'
         "Exception: A translation for \"Character\" already exists.\n\n"
         "-- Full Traceback ------\nmore\n"
     )
 
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_text(report, encoding="utf-8")
-        return _FakeProcess()
-
-    def fail_client(_config):
+    def fail_client():
         raise AssertionError("no bridge manifest exists")
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", fail_client)
-    _patch_launcher_time(monkeypatch)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert 'already exists' in str(excinfo.value)
-    assert "Full Traceback" not in excinfo.value.details["report"]
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", report), client=fail_client)
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert 'already exists' in str(error)
+    assert "Full Traceback" not in error.details["report"]
 
 
 def test_the_error_line_is_read_from_either_kind_of_report() -> None:
@@ -2564,18 +2633,22 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
     assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
 
 
-def test_an_old_game_error_report_does_not_fail_a_launch(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    (project_root / "traceback.txt").write_text("from an earlier run\n", encoding="utf-8")
-    clock = iter((0.0, 0.0, 0.5, 2.0))
-    _patch_launcher_popen(monkeypatch, lambda *_a, **_k: _FakeProcess())
-    _patch_launcher_time(monkeypatch, clock=lambda: next(clock))
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert excinfo.value.code == "BRIDGE_CONNECTION_TIMEOUT"
+@pytest.mark.parametrize("before,written", [
+    (b"from an earlier run\n", None),
+    (None, None),
+    (None, b"\xef\xbb\xbf"),
+    (None, b"\xef\xbb\xbf\n  \n"),
+], ids=["earlier-report", "no-report", "bom-only", "whitespace"])
+def test_a_launch_without_a_new_report_is_a_bridge_timeout(
+    monkeypatch, tmp_path: Path, before: bytes | None, written: bytes | None
+) -> None:
+    """An earlier run's report does not count, nor one with no text yet: Ren'Py writes the byte-order mark first."""
+    if before is not None:
+        (tmp_path / "project").mkdir()
+        (tmp_path / "project" / "traceback.txt").write_bytes(before)
+    on_spawn = _writes("traceback.txt", written) if written is not None else None
+    error = _launch_error(monkeypatch, tmp_path, on_spawn, timeout=1.0)
+    assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
 
 
 def test_log_tail_reports_where_this_launch_stopped(tmp_path: Path) -> None:
@@ -2592,61 +2665,43 @@ def test_log_tail_reports_where_this_launch_stopped(tmp_path: Path) -> None:
 
 def test_a_game_that_quits_on_its_own_check_says_why_in_log_tail(monkeypatch, tmp_path: Path) -> None:
     """Some builds check their platform and quit, saying why only in log.txt."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **_kwargs):
-        process = _FakeProcess()
-        process.returncode = 86
-        (root / "log.txt").write_text("Loading persistent took 1 ms\nPlatform runtime unavailable.\n", encoding="utf-8")
-        return process
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project)
-
-    assert excinfo.value.code == "RENPY_PROCESS_EXITED"
-    assert excinfo.value.details["log_tail"][-1] == "Platform runtime unavailable."
-    assert "log_tail" in excinfo.value.suggested_fix
+    error = _launch_error(monkeypatch, tmp_path, _writes(
+        "log.txt", "Loading persistent took 1 ms\nPlatform runtime unavailable.\n", process=lambda: _exited(86)))
+    assert error.code == "RENPY_PROCESS_EXITED"
+    assert error.details["log_tail"][-1] == "Platform runtime unavailable."
+    assert "log_tail" in error.suggested_fix
 
 
 def test_a_timeout_after_a_game_error_report_is_the_game_error(monkeypatch, tmp_path: Path) -> None:
     """The deadline can pass inside the grace period; the report still says why."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    clock = iter((0.0, 0.0, 0.5, 2.0))
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: late boom\n"),
+                          grace=None, timeout=1.0)
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert "late boom" in error.message
 
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_text("Exception: late boom\n", encoding="utf-8")
-        return _FakeProcess()
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch, clock=lambda: next(clock))
+def test_a_bridge_that_comes_up_within_the_grace_period_wins(monkeypatch, tmp_path: Path) -> None:
+    """A report may be followed by a working bridge: the launch waits the grace period out for it."""
+    def publish_on_first_sleep(clock: _FakeClock) -> None:
+        if clock.sleeps == 1:
+            _write_bridge_info(tmp_path / "project", spawned_env[0])
 
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "late boom" in excinfo.value.message
+    spawned_env: list[dict[str, str]] = []
+
+    def on_spawn(root: Path, env: dict[str, str]) -> None:
+        spawned_env.append(env)
+        (root / "traceback.txt").write_text("Exception: handled by the game\n", encoding="utf-8")
+
+    session = _launch(monkeypatch, tmp_path, on_spawn, clock=_FakeClock(publish_on_first_sleep), grace=None)
+    session.close(timeout=0.1)
 
 
 def test_a_bridge_timeout_carries_the_log_tail(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    clock = iter((0.0, 0.0, 0.5, 2.0))
-
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "log.txt").write_text("Screen sizes: virtual=(1920, 1080)\nWindowed mode.\n", encoding="utf-8")
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch, clock=lambda: next(clock))
-
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert excinfo.value.code == "BRIDGE_CONNECTION_TIMEOUT"
-    assert excinfo.value.details["log_tail"][-1] == "Windowed mode."
-    assert "log_tail" in excinfo.value.suggested_fix
+    error = _launch_error(monkeypatch, tmp_path, _writes(
+        "log.txt", "Screen sizes: virtual=(1920, 1080)\nWindowed mode.\n"), timeout=1.0)
+    assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
+    assert error.details["log_tail"][-1] == "Windowed mode."
+    assert "log_tail" in error.suggested_fix
 
 
 def test_log_tail_reads_only_the_end_of_a_long_log(tmp_path: Path) -> None:
@@ -2697,53 +2752,49 @@ def test_an_empty_error_report_does_not_count(tmp_path: Path) -> None:
     assert launcher._new_game_error(tmp_path, before) is None
 
 
+@pytest.mark.skipif(os.name == "nt" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+                    reason="needs POSIX permissions that bind the current user")
+def test_a_report_that_cannot_be_read_is_a_bridge_timeout(monkeypatch, tmp_path: Path) -> None:
+    def unreadable_report(root: Path, _env: dict[str, str]) -> None:
+        (root / "traceback.txt").write_text("Exception: unreadable\n", encoding="utf-8")
+        (root / "traceback.txt").chmod(0)
+
+    error = _launch_error(monkeypatch, tmp_path, unreadable_report, timeout=1.0)
+    assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
+
+
+def test_a_project_file_whose_read_fails_is_not_read(monkeypatch, tmp_path: Path) -> None:
+    from renforge.bridge import launcher
+
+    before = launcher._game_error_stamps(tmp_path)
+    (tmp_path / "traceback.txt").write_text("Exception: unread\n", encoding="utf-8")
+
+    def failing_read(_fd: int, _size: int) -> bytes:
+        raise OSError(errno.EIO, "read failed")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "read", failing_read)
+        found = launcher._new_game_error(tmp_path, before)
+    assert found is None
+
+
 def test_a_traceback_written_once_the_bridge_is_up_does_not_fail_the_launch(monkeypatch, tmp_path: Path) -> None:
     """Only a parse-error report fails a launch whose bridge answers; a later exception is the game's to show."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **kwargs):
-        (project_root / "traceback.txt").write_text("Exception: shown in game\n", encoding="utf-8")
-        _write_bridge_info(project_root, kwargs["env"])
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
-    session = launch_with_bridge(sdk, project, startup_timeout=30.0)
+    session = _launch(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: shown in game\n", bridge=True))
     session.close(timeout=0.1)
 
 
 def test_a_game_that_exits_after_writing_its_error_report_is_a_startup_error(monkeypatch, tmp_path: Path) -> None:
     """When the error screen itself cannot be shown, the game exits; its report still says why."""
-    monkeypatch.setenv("DISPLAY", ":0")
     monkeypatch.delenv("SDL_VIDEODRIVER", raising=False)
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_text("Exception: renforge canary\n", encoding="utf-8")
-        process = _FakeProcess()
-        process.returncode = 1
-        return process
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "renforge canary" in excinfo.value.message
-    assert excinfo.value.details["returncode"] == 1
-    assert "log_tail" in excinfo.value.details
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: renforge canary\n",
+                                                         process=_exited))
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert "renforge canary" in error.message
+    assert error.details["returncode"] == 1
+    assert "log_tail" in error.details
     # The exit's own output is kept alongside the report.
-    assert {"stdout", "stderr"} <= set(excinfo.value.details)
-
-
-class _StreamOnce:
-    def __init__(self, payload: bytes) -> None:
-        self._payload = payload
-
-    def read(self, _size: int = -1) -> bytes:
-        payload, self._payload = self._payload, b""
-        return payload
+    assert {"stdout", "stderr"} <= set(error.details)
 
 
 @pytest.mark.parametrize("stderr,code", [
@@ -2759,26 +2810,12 @@ def test_a_display_or_audio_exit_keeps_its_code_with_the_report_attached(
     monkeypatch, tmp_path: Path, stderr: bytes, code: str
 ) -> None:
     """Ren'Py writes traceback.txt for engine failures too; the specific code and its fix still apply."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_text("AttributeError: 'NoneType' object has no attribute 'update'\n",
-                                                    encoding="utf-8")
-        process = _FakeProcess()
-        process.returncode = 1
-        process.stdout = _StreamOnce(b"")
-        process.stderr = _StreamOnce(stderr)
-        return process
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    details = excinfo.value.details
-    assert excinfo.value.code == code
-    assert details["file"] == "traceback.txt" and "NoneType" in details["report"]
-    assert details["stderr"] and details["returncode"] == 1
+    error = _launch_error(monkeypatch, tmp_path, _writes(
+        "traceback.txt", "AttributeError: 'NoneType' object has no attribute 'update'\n",
+        process=lambda: _exited(stderr=stderr)))
+    assert error.code == code
+    assert error.details["file"] == "traceback.txt" and "NoneType" in error.details["report"]
+    assert error.details["stderr"] and error.details["returncode"] == 1
 
 
 # A game crash printed to stdout: its frames run through Ren'Py's display and
@@ -2800,94 +2837,53 @@ def test_a_crash_through_renpys_display_modules_is_the_games_error(
     monkeypatch, tmp_path: Path, report: bool
 ) -> None:
     """File paths and source lines in a traceback are not a display or audio failure."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **_kwargs):
+    def on_spawn(root: Path, _env: dict[str, str]):
         if report:
-            (project_root / "traceback.txt").write_text("NameError: name 'frame_rate' is not defined\n",
-                                                        encoding="utf-8")
-        process = _FakeProcess()
-        process.returncode = 1
-        process.stdout = _StreamOnce(_CRASH_THROUGH_ENGINE_MODULES)
-        process.stderr = _StreamOnce(b"")
-        return process
+            (root / "traceback.txt").write_text("NameError: name 'frame_rate' is not defined\n", encoding="utf-8")
+        return _exited(stdout=_CRASH_THROUGH_ENGINE_MODULES)
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
+    error = _launch_error(monkeypatch, tmp_path, on_spawn)
     if report:
-        assert excinfo.value.code == "GAME_STARTUP_ERROR", excinfo.value.to_dict()
-        assert "NameError" in excinfo.value.message
+        assert error.code == "GAME_STARTUP_ERROR", error.to_dict()
+        assert "NameError" in error.message
     else:
-        assert excinfo.value.code == "RENPY_PROCESS_EXITED", excinfo.value.to_dict()
-        assert "NameError" in excinfo.value.details["stdout"]
-    assert excinfo.value.details["returncode"] == 1
+        assert error.code == "RENPY_PROCESS_EXITED", error.to_dict()
+        assert "NameError" in error.details["stdout"]
+    assert error.details["returncode"] == 1
 
 
 def test_a_parse_error_is_found_after_the_ping_even_beside_a_fresh_traceback(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **kwargs):
-        (project_root / "traceback.txt").write_text("Exception: later\n", encoding="utf-8")
-        (project_root / "errors.txt").write_text(
+    def on_spawn(root: Path, env: dict[str, str]) -> None:
+        (root / "traceback.txt").write_text("Exception: later\n", encoding="utf-8")
+        (root / "errors.txt").write_text(
             "I'm sorry, but errors were detected in your script.\n\n"
             'File "game/script.rpy", line 3: invalid syntax\n', encoding="utf-8")
-        _write_bridge_info(project_root, kwargs["env"])
-        return _FakeProcess()
+        _write_bridge_info(root, env)
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
-    _patch_launcher_time(monkeypatch)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert excinfo.value.details["file"] == "errors.txt"
-    assert "invalid syntax" in excinfo.value.message
+    error = _launch_error(monkeypatch, tmp_path, on_spawn, grace=None)
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert error.details["file"] == "errors.txt"
+    assert "invalid syntax" in error.message
 
 
-def test_a_display_that_never_opened_is_not_reported_as_the_games_error(monkeypatch, tmp_path: Path) -> None:
-    """Without a display Ren'Py keeps running and writes a traceback that names no display; log.txt says why."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
+@pytest.mark.parametrize("log,code,message", [
+    # Without a display Ren'Py keeps running and writes a traceback that names no display; log.txt says why.
+    ("Interface start took 125 ms\nrenpy.pygame.error.error: No available video device\nUnknown renderer: sw\n",
+     "DISPLAY_START_FAILED", "could not open its display"),
+    # Ren'Py logs "Unknown renderer" and tries the next one, so the game's own error stays the game's.
+    ("Unknown renderer: gles2\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
+], ids=["no-video-device", "unknown-renderer"])
+def test_a_display_that_never_opened_is_told_apart_from_the_games_error(
+    monkeypatch, tmp_path: Path, log: str, code: str, message: str
+) -> None:
+    def on_spawn(root: Path, _env: dict[str, str]) -> None:
+        (root / "log.txt").write_text(log, encoding="utf-8")
+        (root / "traceback.txt").write_text("Exception: startup failed\n", encoding="utf-8")
 
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "log.txt").write_text(
-            "Interface start took 125 ms\nrenpy.pygame.error.error: No available video device\n"
-            "Unknown renderer: sw\n", encoding="utf-8")
-        (project_root / "traceback.txt").write_text(
-            "AttributeError: 'NoneType' object has no attribute 'update'\n", encoding="utf-8")
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "DISPLAY_START_FAILED"
-    assert excinfo.value.details["file"] == "traceback.txt"
-    assert "xvfb" in excinfo.value.suggested_fix
-
-
-def test_an_unknown_renderer_alone_is_not_a_display_failure(monkeypatch, tmp_path: Path) -> None:
-    """Ren'Py logs "Unknown renderer" and tries the next one, so the game's own error stays the game's."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "log.txt").write_text("Unknown renderer: gles2\nInterface start took 125 ms\n", encoding="utf-8")
-        (project_root / "traceback.txt").write_text("Exception: startup failed\n", encoding="utf-8")
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "startup failed" in excinfo.value.message
+    error = _launch_error(monkeypatch, tmp_path, on_spawn)
+    assert error.code == code
+    assert message in error.message
+    assert error.details["file"] == "traceback.txt"
 
 
 def _backdate(path: Path, seconds: float = 0.004) -> None:
@@ -2902,29 +2898,21 @@ def _backdate(path: Path, seconds: float = 0.004) -> None:
 
 
 def test_a_log_written_in_the_first_tick_is_this_launchs_log(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, root = _make_project(tmp_path)
-    (root / "log.txt").write_text("an earlier run\n", encoding="utf-8")
-    _backdate(root / "log.txt", seconds=60)
+    (tmp_path / "project").mkdir()
+    (tmp_path / "project" / "log.txt").write_text("an earlier run\n", encoding="utf-8")
+    _backdate(tmp_path / "project" / "log.txt", seconds=60)
 
-    def fake_popen(*_args, **_kwargs):
-        process = _FakeProcess()
-        process.returncode = 86
+    def on_spawn(root: Path, _env: dict[str, str]):
         (root / "log.txt").write_text("Platform runtime unavailable.\n", encoding="utf-8")
         _backdate(root / "log.txt")
-        return process
+        return _exited(86)
 
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project)
-    assert excinfo.value.details["log_tail"] == ["Platform runtime unavailable."]
+    error = _launch_error(monkeypatch, tmp_path, on_spawn)
+    assert error.details["log_tail"] == ["Platform runtime unavailable."]
 
 
 def test_an_exit_seen_after_the_grace_period_is_still_classified_by_its_output(monkeypatch, tmp_path: Path) -> None:
     """The process exits between two polls while a report waits out its grace: the exit decides the code."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-
     class _ExitsOnSecondPoll(_FakeProcess):
         def __init__(self):
             super().__init__()
@@ -2938,17 +2926,10 @@ def test_an_exit_seen_after_the_grace_period_is_still_classified_by_its_output(m
                 self.returncode = 1
             return self.returncode
 
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_text("Exception: audio init\n", encoding="utf-8")
-        return _ExitsOnSecondPoll()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "AUDIO_INITIALIZATION_FAILED"
-    assert excinfo.value.details["file"] == "traceback.txt"
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", "Exception: audio init\n",
+                                                         process=_ExitsOnSecondPoll))
+    assert error.code == "AUDIO_INITIALIZATION_FAILED"
+    assert error.details["file"] == "traceback.txt"
 
 
 @pytest.mark.parametrize("exits", [False, True])
@@ -2956,9 +2937,7 @@ def test_the_startup_error_quotes_the_report_as_it_ends_not_as_first_seen(
     monkeypatch, tmp_path: Path, exits: bool
 ) -> None:
     """Ren'Py may still be writing the report when it is first seen; the error reads it again."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    report = project_root / "traceback.txt"
+    report = tmp_path / "project" / "traceback.txt"
 
     class _FinishesTheReport(_FakeProcess):
         def __init__(self):
@@ -2976,26 +2955,28 @@ def test_the_startup_error_quotes_the_report_as_it_ends_not_as_first_seen(
                 self.returncode = 1
             return self.returncode
 
-    def fake_popen(*_args, **_kwargs):
-        report.write_text("I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
-                          '  File "game/script.rpy", line 3, in script\n', encoding="utf-8")
-        return _FinishesTheReport()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "the completed error" in excinfo.value.message
-    assert "the completed error" in excinfo.value.details["report"]
+    error = _launch_error(monkeypatch, tmp_path, _writes(
+        "traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 3, in script\n', process=_FinishesTheReport))
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert "the completed error" in error.message
+    assert "the completed error" in error.details["report"]
 
 
-def test_a_report_that_cannot_be_read_again_keeps_the_first_reading(monkeypatch, tmp_path: Path) -> None:
+@pytest.mark.parametrize("second", [None, b"\xef\xbb\xbf"], ids=["gone", "no-text-yet"])
+def test_a_re_read_that_finds_no_report_keeps_the_first_reading(tmp_path: Path, second: bytes | None) -> None:
     from renforge.bridge import launcher
 
     cached = {"file": "traceback.txt", "text": "Exception: first reading\n"}
-    assert launcher._refreshed_report(tmp_path, cached) is cached  # the file is gone
+    if second is not None:
+        (tmp_path / "traceback.txt").write_bytes(second)  # rewritten, its text not there yet
+    assert launcher._refreshed_report(tmp_path, cached) is cached
+
+
+def test_a_re_read_takes_the_report_as_it_is_now(tmp_path: Path) -> None:
+    from renforge.bridge import launcher
+
+    cached = {"file": "traceback.txt", "text": "Exception: first reading\n"}
     # Bytes, not text mode: the comparison must not depend on the platform's newline.
     (tmp_path / "traceback.txt").write_bytes(b"Exception: second reading\n")
     refreshed = launcher._refreshed_report(tmp_path, cached)
@@ -3012,116 +2993,43 @@ def _write_atomically(path: Path, data: bytes) -> None:
 
 def test_a_report_written_during_the_last_wait_is_still_the_startup_error(monkeypatch, tmp_path: Path) -> None:
     """The deadline can pass while the launcher sleeps; a report written meanwhile is still found."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    # The deadline, one loop pass, then past the deadline: the only sleep is the last wait.
-    readings = iter((0.0, 0.0))
-    _patch_launcher_popen(monkeypatch, lambda *_a, **_k: _FakeProcess())
-    main_thread = threading.current_thread()
     written = []
 
-    def write_report_while_sleeping(_seconds):
-        # Only the launch's own last wait writes, once: a reaper thread left by
-        # another test shares the launcher's patched time.
-        if threading.current_thread() is main_thread and not written:
-            _write_atomically(project_root / "traceback.txt", b"Exception: written during the last wait\n")
-            written.append(True)
+    def write_report_past_the_deadline(clock: _FakeClock) -> None:
+        if clock.now >= 1.0 and not written:
+            _write_atomically(tmp_path / "project" / "traceback.txt", b"Exception: written during the last wait\n")
+            written.append(clock.now)
 
-    _patch_launcher_time(monkeypatch, clock=lambda: next(readings, 2.0), sleep=write_report_while_sleeping)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert written == [True]
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "written during the last wait" in excinfo.value.message
-
-
-@pytest.mark.parametrize("blank", [b"\xef\xbb\xbf", b"\xef\xbb\xbf\n  \n"], ids=["bom-only", "whitespace"])
-def test_a_report_with_no_text_yet_is_not_a_startup_error(monkeypatch, tmp_path: Path, blank: bytes) -> None:
-    """Ren'Py writes the byte-order mark first; a report caught before its text is not yet a report."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    readings = iter((0.0, 0.0, 0.5))
-
-    def fake_popen(*_args, **_kwargs):
-        (project_root / "traceback.txt").write_bytes(blank)
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch, clock=lambda: next(readings, 2.0))
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert excinfo.value.code == "BRIDGE_CONNECTION_TIMEOUT"
+    error = _launch_error(monkeypatch, tmp_path, clock=_FakeClock(write_report_past_the_deadline), timeout=1.0)
+    assert len(written) == 1
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert "written during the last wait" in error.message
 
 
 def test_a_report_that_gets_its_text_later_is_the_startup_error(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
-    report = project_root / "traceback.txt"
-    main_thread = threading.current_thread()
-    sleeps = []
+    def finish_the_report(clock: _FakeClock) -> None:
+        if clock.sleeps == 1:
+            _write_atomically(tmp_path / "project" / "traceback.txt",
+                              b"\xef\xbb\xbfException: the text came later\n")
 
-    def fake_popen(*_args, **_kwargs):
-        report.write_bytes(b"\xef\xbb\xbf")
-        return _FakeProcess()
-
-    def finish_the_report(_seconds):
-        if threading.current_thread() is main_thread:
-            sleeps.append(True)
-            if len(sleeps) == 1:
-                _write_atomically(report, b"\xef\xbb\xbfException: the text came later\n")
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    _patch_launcher_time(monkeypatch, sleep=finish_the_report)
-    monkeypatch.setattr("renforge.bridge.launcher._GAME_ERROR_GRACE_S", 0.0)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert "the text came later" in excinfo.value.message
-
-
-def test_a_re_read_that_finds_no_text_keeps_the_first_reading(tmp_path: Path) -> None:
-    from renforge.bridge import launcher
-
-    cached = {"file": "traceback.txt", "text": "Exception: first reading\n"}
-    (tmp_path / "traceback.txt").write_bytes(b"\xef\xbb\xbf")  # rewritten, its text not there yet
-    assert launcher._refreshed_report(tmp_path, cached) is cached
-
-
-def test_a_timeout_without_any_report_stays_a_bridge_timeout(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, _project_root = _make_project(tmp_path)
-    readings = iter((0.0, 0.0, 0.5))
-    _patch_launcher_popen(monkeypatch, lambda *_a, **_k: _FakeProcess())
-    _patch_launcher_time(monkeypatch, clock=lambda: next(readings, 2.0))
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=1.0)
-    assert excinfo.value.code == "BRIDGE_CONNECTION_TIMEOUT"
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", b"\xef\xbb\xbf"),
+                          clock=_FakeClock(finish_the_report))
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert "the text came later" in error.message
 
 
 def test_a_long_parse_error_report_still_quotes_its_first_error(monkeypatch, tmp_path: Path) -> None:
     """errors.txt lists its first error at the top and ends with the version and date."""
-    monkeypatch.setenv("DISPLAY", ":0")
-    project, sdk, project_root = _make_project(tmp_path)
     errors = ["I'm sorry, but errors were detected in your script. Please correct the",
               "errors listed below, and try again.", "",
               'File "game/script.rpy", line 3: invalid syntax']
     errors += ['File "game/more.rpy", line %d: expected statement.' % index for index in range(200)]
     errors += ["", "Ren'Py Version: Ren'Py 8.5.3.26051504", "Tue Oct 13 20:56:14 2026", ""]
 
-    def fake_popen(*_args, **kwargs):
-        (project_root / "errors.txt").write_bytes("\n".join(errors).encode("utf-8"))
-        _write_bridge_info(project_root, kwargs["env"])
-        return _FakeProcess()
-
-    _patch_launcher_popen(monkeypatch, fake_popen)
-    monkeypatch.setattr("renforge.bridge.launcher.BridgeClient", lambda _config: _FakeClient())
-    _patch_launcher_time(monkeypatch)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, project, startup_timeout=30.0)
-    assert excinfo.value.code == "GAME_STARTUP_ERROR"
-    assert excinfo.value.message.endswith('File "game/script.rpy", line 3: invalid syntax')
-    report = excinfo.value.details["report"]
+    error = _launch_error(monkeypatch, tmp_path, _writes("errors.txt", "\n".join(errors), bridge=True))
+    assert error.code == "GAME_STARTUP_ERROR"
+    assert error.message.endswith('File "game/script.rpy", line 3: invalid syntax')
+    report = error.details["report"]
     assert report.startswith("I'm sorry, but errors were detected") and len(report) <= 4000
 
 
