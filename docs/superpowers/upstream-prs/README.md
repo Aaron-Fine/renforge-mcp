@@ -55,8 +55,7 @@ whichever lands second rebases.
 ## Status on 2026-12-17
 
 - Every branch passed Linux (3.11, 3.12), Windows, macOS and the Ren'Py 8.5.3
-  engine job on the fork at its current head (7 to 9 after today's policy-doc
-  commit: see each file's Validation).
+  engine job on the fork at its current head.
 - CodeRabbit: no open threads on any dry run. #37 and #38 have a clean
   review on their latest commits.
 - No fork-only files, personal paths, game names or model names in any branch
