@@ -86,6 +86,8 @@ versioning.
   `matches`, `disabled`, `covered`, `no pointer target`) rather than failing;
   `stale` and `unstable` carry the current `observation`. Text sent with its
   listed `index` picks that entry among entries with the same caption.
+- `renforge_list_choices` returns the `observation_id` of the frame it listed
+  the choices from, to send with a listed index to `renforge_select_choice`.
 - `renforge_click_element` refuses a control listed as `covered` or with
   `clickable: false` with `UI element has no eligible click` instead of
   clicking through to whatever is on top, and returns `unlisted_receiver:
