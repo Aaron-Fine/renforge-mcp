@@ -17,6 +17,22 @@ READOUT_LIMIT = 64
 READOUT_TEXT_LIMIT = 400
 
 
+# Fields only a delivered-image frame descriptor carries. A screenshot hash
+# guard dict holds a digest (frame_id, sha256, hash, id or base64) and at most
+# a width and height, so any of these makes the dict a descriptor.
+FRAME_DESCRIPTOR_KEYS = ("session_id", "original_width", "original_height",
+                         "logical_width", "logical_height", "scaled")
+
+
+def is_frame_descriptor(value: Any) -> bool:
+    """Whether ``value`` is (or claims to be) an observation frame descriptor.
+
+    An incomplete one is still a descriptor, so validate_frame refuses it
+    instead of it passing as a hash guard with the wrong coordinate scale.
+    """
+    return isinstance(value, Mapping) and any(key in value for key in FRAME_DESCRIPTOR_KEYS)
+
+
 def validate_frame(frame: Mapping[str, Any], *, session_id: Any,
                    logical_size: tuple[Any, Any], source_size: tuple[Any, Any]) -> str | None:
     """Validate a delivered-image descriptor before posting coordinate input."""

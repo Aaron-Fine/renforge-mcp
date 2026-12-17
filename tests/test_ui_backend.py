@@ -566,6 +566,24 @@ def test_list_choices_uses_engine_membership_on_custom_screens(monkeypatch, tmp_
     assert result == {"ok": True, "choices": FakeClient().list_menu_choices()}
 
 
+def test_list_choices_returns_the_listing_frame_with_its_indices(monkeypatch, tmp_path) -> None:
+    """An index and the observation_id that guards it come from the same listing."""
+    listing = {"choices": [{"index": 3, "text": "Repeat", "screen": "choice"},
+                           {"index": 4, "text": "Repeat", "screen": "choice"}],
+               "observation_id": "frame-1"}
+
+    class FakeClient:
+        def list_menu_choices_info(self):
+            return dict(listing)
+
+        def list_menu_choices(self):
+            raise AssertionError("the choices and their frame are read in one request")
+
+    monkeypatch.setattr(live_module, "_client", lambda _path: FakeClient())
+    result = live_module.list_choices(str(tmp_path))
+    assert result == {"ok": True, "choices": listing["choices"], "observation_id": "frame-1"}
+
+
 @pytest.mark.skipif(TestClient is None, reason="starlette not installed")
 def test_api_activity_recent_endpoint_returns_tail_events_and_skips_invalid_lines(tmp_path: Path) -> None:
     project_root = _project_root(tmp_path)

@@ -559,8 +559,13 @@ init python:
 
     # --- handlers: all run on the MAIN thread -----------------------------
 
+    # Request guards this bridge enforces. A bridge from before them ignores
+    # the guard fields and acts anyway, so the host sends a guarded request
+    # only to a bridge whose ping names its guard here.
+    _RENFORGE_CAPABILITIES = ("select_choice_guards", "click_at_frame_descriptor")
+
     def _renforge_h_ping(payload):
-        return {"ok": True, "pong": True}
+        return {"ok": True, "pong": True, "capabilities": builtins.list(_RENFORGE_CAPABILITIES)}
 
     def _renforge_h_get_metrics_handler(payload):
         return {"ok": True, "metrics": _renforge_h_get_metrics(payload)}
@@ -2503,6 +2508,55 @@ init python:
             return item_action
         return _renforge_focus_action_value(focus)
 
+    def _renforge_action_fingerprint(value, item, depth=0):
+        """A JSON-ready summary of what an action does, equal for an equal rebuilt action.
+
+        Plain values (``SetVariable("picked", 1)``'s name and value) are kept;
+        ``item`` (the menu item's own action, identified by itself) is
+        ``"item"``; any other object is its class and its fields, a few
+        levels deep, then only its class. A list's object identity never
+        counts, so a redraw that rebuilds an equal list keeps the same
+        fingerprint.
+        """
+        if value is item:
+            return "item"
+        if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
+            return value
+        kind = getattr(type(value), "__module__", "") + "." + getattr(type(value), "__qualname__", "")
+        if depth >= 3:
+            return kind
+        if isinstance(value, builtins.dict):
+            entries = builtins.sorted(value.items(), key=lambda pair: builtins.str(pair[0]))[:32]
+            return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
+                           for key, entry in entries]]
+        if _renforge_observe_is_sequence(value):
+            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
+                           for entry in builtins.list(value)[:32]]]
+        if callable(value) and hasattr(value, "__code__"):
+            # A function (Function(on_choice)): which one, not its globals.
+            return kind + ":" + builtins.str(getattr(value, "__module__", "")) + "." + builtins.str(
+                getattr(value, "__qualname__", ""))
+        fields = getattr(value, "__dict__", None)
+        if not isinstance(fields, builtins.dict):
+            return kind
+        return [kind, _renforge_action_fingerprint(builtins.dict(fields), item, depth + 1)]
+
+    def _renforge_focus_identity_effects(focus):
+        """What a menu entry's click runs beside its item's action, fingerprinted; None otherwise.
+
+        A clipped entry has no widget whose identity changes on a redraw, so
+        a changed action list (``SetVariable("picked", 1)`` become ``2``)
+        must change the observation itself.
+        """
+        run = getattr(focus, "menu_action", None)
+        item = getattr(focus, "menu_item_action", None)
+        if run is None or item is None or run is item:
+            return None
+        try:
+            return _renforge_action_fingerprint(run, item)
+        except Exception:
+            return None
+
     def _renforge_with_focus_screen(focus, fn):
         """Run ``fn`` with the focus's screen pushed, then pop it.
 
@@ -3226,10 +3280,13 @@ init python:
         expected_screenshot = payload.get("expected_screenshot") or payload.get("expected_frame_id")
         screenshot_digest = None
         frame_data = None
-        # Only the delivered-image metadata has original_width; any other dict
-        # (sha256, frame_id, id or base64, with or without a width) is a hash guard.
+        # A dict with any delivered-image field (session_id, original_*,
+        # logical_*, scaled) is a descriptor and is validated whole, even with
+        # a field missing; any other dict (sha256, frame_id, id or base64,
+        # with or without a width) is a hash guard.
         descriptor = (expected_screenshot if isinstance(expected_screenshot, builtins.dict)
-                      and "original_width" in expected_screenshot else None)
+                      and _renforge_runtime.interaction.is_frame_descriptor(expected_screenshot)
+                      else None)
         if expected_screenshot not in (None, ""):
             frame_data = renpy.screenshot_to_bytes(None)
             if descriptor is not None:
@@ -4678,7 +4735,9 @@ init python:
         Ren'Py evaluates any expression between brackets, so substituting
         ``[next_name()]`` again would run game code a second time. A name or
         dotted path, with optional ``!`` conversions and ``:`` format, is a
-        lookup. ``[[`` is an escaped bracket.
+        lookup. ``[[`` is an escaped bracket. The ``!i`` conversion
+        interpolates the value again, and a bracket inside a field nests
+        another one, so either could reach an expression and is refused.
         """
         index = 0
         while True:
@@ -4691,9 +4750,17 @@ init python:
             end = text.find("]", start)
             if end < 0:
                 return True
-            field = re.split(r"[!:]", text[start + 1:end], maxsplit=1)[0].strip()
+            body = text[start + 1:end]
+            if "[" in body:
+                return False
+            parts = re.split(r"([!:])", body, maxsplit=1)
+            field = parts[0].strip()
             if not field or not builtins.all(part.isidentifier() for part in field.split(".")):
                 return False
+            if len(parts) == 3 and parts[1] == "!":
+                conversion = parts[2].split(":", 1)[0]
+                if "i" in conversion:
+                    return False
             index = end + 1
 
     def _renforge_render_say_text(text):
@@ -4913,7 +4980,8 @@ init python:
         """The current line as {"who", "what"}, or None when there is none.
 
         A ``source`` dict gets ``screen``: the say screen the line was read
-        from, None when it came from the stored line. A say screen's scope (or its rendered who/what widgets) wins. Without
+        from, None when it came from the stored line; and ``widgets``: that
+        screen's who/what widgets, which readout leaves out. A say screen's scope (or its rendered who/what widgets) wins. Without
         one, the line the say callbacks stored is used while its statement
         is still this interaction's, which also covers NVL and custom say
         screens; a hard pause shows no dialogue.
@@ -4925,6 +4993,7 @@ init python:
         scoped_what = None
         scoped_rank = None
         scoped_screen = None
+        scoped_widgets = []
         # Text read from a rendered widget has its tags stripped already; a
         # second pass would remove a literal "{b}" an escaped "{{b}}" became.
         who_plain = what_plain = False
@@ -4948,18 +5017,21 @@ init python:
             who_plain = what_plain = False
             widgets = getattr(node, "widgets", None)
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
+            scoped_widgets = []
             if who_widget is not None:
                 rendered_who = _renforge_observe_text_string(who_widget, max_chars=None)
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
                     who_plain = True
+                    scoped_widgets.append(who_widget)
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
                 rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
                     what_plain = True
+                    scoped_widgets.append(what_widget)
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
         showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
@@ -4995,6 +5067,12 @@ init python:
             # same hook without it, while the statement still stores the line
             # on ``_last_say_what``. Prefer the callback copy when it exists.
             what = bridge.last_say if bridge is not None and isinstance(bridge.last_say, builtins.str) else None
+            # The say callback recorded this line's own speaker with it;
+            # _last_say_who can still name the previous line's after a
+            # record_say=False sayer.
+            who = getattr(bridge, "last_who", None) if what else None
+            if not isinstance(who, builtins.str):
+                who = None
             if not isinstance(what, builtins.str) or not what:
                 if getattr(bridge, "say_unknown", False):
                     # A Python-driven say on 8.0-8.2: neither its line nor its
@@ -5007,9 +5085,10 @@ init python:
                     stored = None
                 if isinstance(stored, builtins.str) and stored:
                     what = stored
-            who = speaker_from_store()
+                who = speaker_from_store()
             who_plain = what_plain = False
             scoped_screen = None
+            scoped_widgets = []
         if isinstance(what, builtins.str):
             what = (what if what_plain else _renforge_strip_say_tags(what)) or None
         if isinstance(who, builtins.str):
@@ -5018,6 +5097,7 @@ init python:
             return None
         if source is not None:
             source["screen"] = scoped_screen
+            source["widgets"] = scoped_widgets
         return {"who": who, "what": what}
 
 
@@ -5392,9 +5472,14 @@ init python:
         for owner, index, caption, action in unmatched:
             enabled = _renforge_safe_sensitive(sensitivity, action)
             name = _renforge_observe_screen_node_name(owner)
+            # The same matching as discovery: the button's action list holds
+            # the item's action, or a Function hands it the item
+            # (``Function(on_choice, item=i)``), and then runs the wrapper.
             button = next((node for node in menu_buttons.get(id(owner), ())
                            if _renforge_action_contains(getattr(node, "action", None)
-                                                        or getattr(node, "clicked", None), action)), None)
+                                                        or getattr(node, "clicked", None), action)
+                           or _renforge_action_wraps(getattr(node, "action", None)
+                                                     or getattr(node, "clicked", None), action)), None)
             if button is None:
                 # A choice screen can draw an item as a button with no action
                 # (`textbutton i.caption action None sensitive False` for
@@ -6299,6 +6384,11 @@ init python:
             # blocked on their own.
             if widget is not None and _renforge_observe_normalize_role(record.get("role")) != "viewport":
                 blocked.add(id(widget))
+        # The say window's who/what widgets are the dialogue: leave them out
+        # of readout here, before its text limit shortens a long line past
+        # the host's comparison with the dialogue.
+        if dialogue:
+            blocked.update(id(widget) for widget in dialogue_source.get("widgets") or ())
         readout, readout_truncated = _renforge_observe_readout(blocked, inventory) if include_readout else ([], False)
         overlay = []
         try:
@@ -6371,6 +6461,7 @@ init python:
             "lifecycle": reply["lifecycle"],
             "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
             "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
+            "effects": [_renforge_focus_identity_effects(focus) for focus, _record in pairs],
             "input_values": [getattr(getattr(focus, "widget", None), "content", None)
                              for focus, record in pairs if record.get("role") == "input"],
         }
@@ -7910,17 +8001,14 @@ init python:
         """The sayer of the say statement now running, as written; a lookup that evaluates nothing.
 
         A Say node's ``who``, and None while another statement runs (a
-        Python-driven say). ``_last_say_who`` is a fallback only where the
-        statement cannot be looked up: a sayer with ``record_say=False``
+        Python-driven say) or when the statement cannot be looked up.
+        ``_last_say_who`` is not used: a sayer with ``record_say=False``
         leaves it naming the previous speaker.
         """
         try:
             node = renpy.game.script.lookup(renpy.game.context().current)
         except Exception:
-            try:
-                return getattr(renpy.store, "_last_say_who", None)
-            except Exception:
-                return None
+            return None
         if node.__class__.__name__ == "Say":
             return getattr(node, "who", None)
         return None

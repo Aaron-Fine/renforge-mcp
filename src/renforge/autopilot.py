@@ -60,22 +60,30 @@ def _menu_listing(client) -> tuple[list[dict], str | None]:
 def _select_listed(client, choice: dict, choices: list[dict], observation_id: str | None) -> Any:
     """Select *choice* from the menu listing *choices*.
 
-    The caption goes with the listed index. A caption no other entry shares
-    finds its entry by itself, even after a control that went away shifted
-    the indexes, so it needs no frame guard; many menus (a timed choice's
-    repeating timer, a looping button animation) change their frame on every
-    read and would always be refused as stale. Only when the caption repeats
-    does the index pick, and then the listing's ``observation_id`` goes too,
-    so the bridge refuses an index from a changed frame instead of selecting
-    whatever now holds it.
+    A caption no other menu entry shares goes alone: the bridge finds its
+    entry by text, even after a control that went away shifted the indexes,
+    so it needs no frame guard; many menus (a timed choice's repeating timer,
+    a looping button animation) change their frame on every read and would
+    always be refused as stale. The bridge matches text among every listed
+    control, so a non-menu control with the same caption makes it
+    ambiguous; only then, or when the caption repeats among the entries,
+    does the listed index pick, and the listing's ``observation_id`` goes
+    with it, so the bridge refuses an index from a changed frame instead of
+    selecting whatever now holds it.
     """
-    request: dict[str, Any] = {"text": choice["text"]}
+    text = choice["text"]
     index = choice.get("index")
-    if isinstance(index, int) and not isinstance(index, bool):
-        request["index"] = index
-    caption = str(choice["text"]).casefold()
+    has_index = isinstance(index, int) and not isinstance(index, bool)
+    caption = str(text).casefold()
     repeated = sum(1 for item in choices if str(item.get("text")).casefold() == caption) > 1
-    if repeated and observation_id is not None:
+    if not repeated or not has_index:
+        reply = client.select_choice(text=text)
+        ambiguous = (isinstance(reply, dict) and reply.get("ok") is False
+                     and str(reply.get("error") or "").startswith("ambiguous"))
+        if not (ambiguous and has_index and observation_id is not None):
+            return reply
+    request: dict[str, Any] = {"text": text, "index": index}
+    if observation_id is not None:
         request["observation_id"] = observation_id
     return client.select_choice(**request)
 
@@ -198,7 +206,7 @@ def autopilot(
                     idx = min(idx, len(choices) - 1)
                     # A refused choice (covered, disabled) leaves the menu up,
                     # so the run cannot go further down this branch. A stale
-                    # or unstable frame (only a repeated caption is guarded)
+                    # or unstable frame (only an indexed selection is guarded)
                     # is listed again; a menu that is no longer the one listed
                     # is not this replay's branch point.
                     reply = _select_listed(session.client, choices[idx], choices, observation_id)
