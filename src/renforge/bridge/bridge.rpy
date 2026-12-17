@@ -4654,8 +4654,8 @@ init python:
         if who is None:
             return None
         if isinstance(who, builtins.str):
-            text = _renforge_render_say_text(who).strip()
-            return text or None
+            text = _renforge_render_say_text(who)
+            return (text.strip() or None) if text else None
         name = getattr(who, "name", None)
         try:
             dynamic = bool(getattr(who, "dynamic", False))
@@ -4666,11 +4666,11 @@ init python:
             found, value = _renforge_store_expression(name, characters=False)
             if not found or not isinstance(value, builtins.str):
                 return None
-            text = _renforge_render_say_text(value).strip()
-            return text or None
+            text = _renforge_render_say_text(value)
+            return (text.strip() or None) if text else None
         if isinstance(name, builtins.str):
-            text = _renforge_render_say_text(name).strip()
-            return text or None
+            text = _renforge_render_say_text(name)
+            return (text.strip() or None) if text else None
         if name is not None and name is not who:
             nested = _renforge_display_name(name)
             if nested:
@@ -4680,10 +4680,42 @@ init python:
             return text
         return None
 
+    def _renforge_plain_interpolation(text):
+        """Whether every ``[...]`` in ``text`` names a variable (``[name]``, ``[pc.name!u]``).
+
+        Ren'Py evaluates any expression between brackets, so substituting
+        ``[next_name()]`` again would run game code a second time. A name or
+        dotted path, with optional ``!`` conversions and ``:`` format, is a
+        lookup. ``[[`` is an escaped bracket.
+        """
+        index = 0
+        while True:
+            start = text.find("[", index)
+            if start < 0:
+                return True
+            if text.startswith("[[", start):
+                index = start + 2
+                continue
+            end = text.find("]", start)
+            if end < 0:
+                return True
+            field = re.split(r"[!:]", text[start + 1:end], maxsplit=1)[0].strip()
+            if not field or not builtins.all(part.isidentifier() for part in field.split(".")):
+                return False
+            index = end + 1
+
     def _renforge_render_say_text(text):
-        """``text`` with ``[variables]`` substituted as Ren'Py would, else unchanged."""
+        """``text`` with ``[variables]`` substituted as Ren'Py would, else unchanged.
+
+        None when an interpolation is an expression other than a variable,
+        which substituting would run again.
+        """
+        if not isinstance(text, builtins.str):
+            return text
+        if not _renforge_plain_interpolation(text):
+            return None
         substitute = getattr(renpy, "substitute", None)
-        if isinstance(text, builtins.str) and callable(substitute):
+        if callable(substitute):
             try:
                 return substitute(text)
             except Exception:
@@ -4804,7 +4836,8 @@ init python:
             prompt = scope.get("prompt")
             if isinstance(prompt, builtins.str) and prompt.strip():
                 # As drawn: "[player_name]" substituted, text tags removed.
-                return _renforge_strip_say_tags(_renforge_render_say_text(prompt)).strip() or None
+                rendered = _renforge_render_say_text(prompt)
+                return (_renforge_strip_say_tags(rendered).strip() or None) if rendered else None
         return None
 
 
@@ -6006,11 +6039,16 @@ init python:
             text = _renforge_observe_text_string(node)
             if not text:
                 continue
+            # Text the completed render clips away (a viewport scrolled past it)
+            # is not on screen. Unknown visibility (no geometry) is kept.
+            geometry = _renforge_widget_geometry(node, inventory)
+            if geometry["visible"] is False:
+                continue
             if len(records) >= _RENFORGE_READOUT_LIMIT:
                 truncated = True
                 break
             record = {"screen": screen_name, "text": text}
-            bounds = _renforge_widget_geometry(node, inventory)["bounds"]
+            bounds = geometry["bounds"]
             if bounds is not None:
                 record["bounds"] = bounds
             records.append(record)
@@ -9362,6 +9400,25 @@ init python:
             return recorded + interjection + raw
         return raw
 
+    def _renforge_say_who_expr():
+        """The sayer of the say statement now running, as written; a lookup that evaluates nothing.
+
+        A Say node's ``who``, and None while another statement runs (a
+        Python-driven say). ``_last_say_who`` is a fallback only where the
+        statement cannot be looked up: a sayer with ``record_say=False``
+        leaves it naming the previous speaker.
+        """
+        try:
+            node = renpy.game.script.lookup(renpy.game.context().current)
+        except Exception:
+            try:
+                return getattr(renpy.store, "_last_say_who", None)
+            except Exception:
+                return None
+        if node.__class__.__name__ == "Say":
+            return getattr(node, "who", None)
+        return None
+
     def _renforge_callback_fault(bridge, where, exc):
         """Report a bridge fault in an engine callback as one ``bridge.error`` event.
 
@@ -9458,12 +9515,7 @@ init python:
                 bridge.say_unknown = False
                 previous_say = bridge.last_say
                 bridge.last_say = what
-                who_expr = None
-                try:
-                    who_expr = getattr(renpy.store, "_last_say_who", None)
-                except Exception:
-                    who_expr = None
-                who = _renforge_character_display_name(who_expr)
+                who = _renforge_character_display_name(_renforge_say_who_expr())
                 if not isinstance(who, builtins.str):
                     who = None
                 bridge.last_who = who

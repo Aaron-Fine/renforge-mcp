@@ -6229,6 +6229,24 @@ def test_readout_skips_focus_control_text(running_bridge):
     assert all(item["text"] != "Skip" for item in snapshot["readout"])
 
 
+def test_readout_leaves_out_text_the_render_clips_away(running_bridge):
+    """A viewport scrolled past a line clips it in the completed render; that line is not on screen."""
+    class Text:
+        def __init__(self, text):
+            self.text = text
+
+    shown, clipped, unknown = Text("Find the lantern"), Text("Scrolled away"), Text("No geometry")
+    inventory = {"nodes": [(node, "screens", "journal", None, ()) for node in (shown, clipped, unknown)],
+        "geometry": {"available": True, "modals": [], "occurrences": {
+            id(shown): [{"bounds": {"x": 0, "y": 0, "width": 80, "height": 16}, "visible": True,
+                         "bounds_reason": None, "render_path": [0]}],
+            id(clipped): [{"bounds": None, "visible": False,
+                           "bounds_reason": "clipped", "render_path": [1]}]}}}
+    records, truncated = running_bridge.globs["_renforge_observe_readout"](set(), inventory)
+    assert [record["text"] for record in records] == ["Find the lantern", "No geometry"]
+    assert not truncated
+
+
 def test_viewport_content_is_readout_not_its_label(running_bridge):
     """A scrolling list (a phone task app) is text to read, not a control label."""
     from renforge.interaction import classify
@@ -6599,6 +6617,57 @@ def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_brid
     says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
     assert says[-1]["who"] == "Sam (thinking)"
     assert says[-1]["what"] == "Hello [povname]."
+
+
+def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge, monkeypatch):
+    """record_say=False leaves _last_say_who naming the previous speaker; the running Say node does not."""
+    class Say:
+        def __init__(self, who):
+            self.who = who
+
+    class Python:
+        pass
+
+    renpy = running_bridge.renpy
+    renpy.store.hero = types.SimpleNamespace(name="Hero")
+    renpy.store.aside = types.SimpleNamespace(name="Aside", record_say=False)
+    renpy.store._last_say_who = "hero"
+    current = {"node": Say("aside")}
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lambda name: current["node"])
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+    callback = renpy.config.all_character_callbacks[0]
+    callback("begin", what="An unrecorded line.")
+    callback("end")
+    # A Python-driven say runs outside a Say node: its speaker is unknown.
+    current["node"] = Python()
+    callback("begin", what="A line from Python.")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert [(e["who"], e["what"]) for e in says[-2:]] == [
+        ("Aside", "An unrecorded line."), (None, "A line from Python.")]
+
+
+@pytest.mark.parametrize("name,expected", [
+    ("[next_name()]", None),           # an expression: substituting would run it again
+    ("[names[0]]", None),
+    ("[pc.name!u] [[aside]", "Sam [aside]"),
+])
+def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, name, expected):
+    renpy = running_bridge.renpy
+    renpy.store.speaker = types.SimpleNamespace(name=name)
+    renpy.store._last_say_who = "speaker"
+    calls = []
+
+    def substitute(value):
+        calls.append(value)
+        return value.replace("[pc.name!u]", "Sam").replace("[[", "[")
+
+    renpy.substitute = substitute
+    renpy.config.all_character_callbacks[0]("begin", what="A line.")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert says[-1]["who"] == expected
+    assert calls == ([] if expected is None else [name])
 
 
 def test_delivered_frame_clicks_and_guards(running_bridge):
