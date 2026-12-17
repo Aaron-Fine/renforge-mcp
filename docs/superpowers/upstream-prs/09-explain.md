@@ -1,0 +1,172 @@
+<!--
+title: feat(explain): add renforge_explain, read from the loaded syntax trees
+head: Aaron-Fine:upstream-pr/explain
+base: main (alex-jordan547/renforge-mcp)
+fork dry run: Aaron-Fine/renforge-mcp#42
+-->
+> PR 9 of 9 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: 7 (stacked on it).
+
+## Summary
+
+Adds `renforge_explain`, a read-only tool that says where game content is
+defined and what it does: an index of labels and screens, a label's
+statements, a screen's displayable tree, the screen-language statement behind
+an observed control with the `if`/`for`/`use` conditions around it, a text
+search over every loaded statement, and bounded reads of named store
+variables. It reads the running game's loaded syntax trees, so it also works
+for games that ship only `.rpa`/`.rpyc` files.
+
+This PR is stacked on PR 7 (observe), which is stacked on PR 6, and does not
+depend on PR 8 (act). A cross-fork PR can only target `main`, so it also
+shows PRs 6 and 7's 65 commits. This PR's own commits are the 31 from baf2e2d
+(feat(explain): add renforge_explain, read from the loaded syntax trees) to
+dd12e08 (fix(bridge): explain leaves a screen's locals out of only that
+screen's conditions). They were written on an earlier PR 7 commit. Two merge commits after them,
+50fee50 and 48ecc1d, bring in PR 7's later commits and add nothing of their
+own. The last commit, 2517a2e, adds `renforge_explain` to the covered tools in
+`docs/POLICY.md`. GitHub lists commits by date, so PR 7's later commits may
+appear among this PR's. To see only this PR's changes, compare
+`upstream-pr/observe` with `upstream-pr/explain`.
+
+## Motivation and related issue
+
+`renforge_observe` says what is on screen, not why. When a button is missing,
+a choice is disabled, or a line never appears, an agent needs the condition
+that decides it and the current value of the variables that condition reads.
+For a game that ships only compiled scripts there is no source to read on
+disk. The engine already holds the parsed scripts, with `file:line` on every
+statement.
+
+Refs #115 (item 3, the agent play loop).
+
+## Changes
+
+- **`renforge_explain(project_path, label, screen, id, limit, source, query,
+  search, variables)`** (policy: `observational`), at most one selector:
+  - none: labels and screens with `file:line`, filtered by a
+    case-insensitive `query` name substring, with file counts;
+  - `label`: the label's statements, flattened depth first; `falls_into`
+    names labels a block-less label runs on into;
+  - `screen`: the displayable tree with `if`/`showif`/`for`/`use` branches;
+  - `id` (a control from `renforge_observe` or `renforge_list_ui_elements`)
+    or `source` (a `file:line`): the statement, its keyword arguments, and
+    the enclosing conditions. When several `use` paths lead to an `id`
+    control, `conditions` keeps only their shared leading conditions and
+    `paths` lists each (at most 8; `paths_truncated` when some were left out,
+    and then no condition is claimed). For a script statement, a menu, `if`
+    or `while` lists what each branch does;
+  - `search`: text in every loaded statement (dialogue, Python source,
+    conditions, menu choices, jump targets), with `file:line` and the
+    enclosing label or screen;
+  - `variables`: up to 100 store variables or dotted fields (`player.day`),
+    read as data. Passed alone; never through a module or a `_`-private
+    field.
+- **`values`**: results for a label, screen, id or source carry the current
+  values of the plain variables their conditions read, when any could be
+  read.
+- **Bounded, side-effect-free reads**: values are read from instance and
+  class namespaces, so no function, method, property or `__getattr__` of the
+  game's own classes runs. Limits: 40 entries per container, 3 levels, 200
+  characters per string or dict key, 400 values, an int wider than 1024 bits
+  as `<int: N bits>`, 16 MiB of encoded values per reply; `truncated` and
+  `cut` say what was left out. Reads are cycle-safe, and a name that cannot
+  be read is an error entry of its own.
+- `limit` (1-2000, default 200) bounds statements, nodes or index entries;
+  `renforge_observe`'s description points at `renforge_explain(id=...)`.
+
+## Validation
+
+- `python -m compileall src tests`: CI: pending TODO(fill)
+- `python -m pytest -q`: CI: pending TODO(fill)
+- `npm --prefix ui run build`: Not applicable (no UI change)
+- Manual verification:
+  - a new real-engine test in `test_integration_sdk.py` compiles a game,
+    removes its `.rpy` files, and checks the label index, a label's menu
+    conditions, bounded variable reads, and the conditions traced for a
+    control on a used screen and inside a tuple `for` loop.
+- CI on the fork at 50fee50: TODO(fill). At dd12e08, before the merge of PR
+  7's last commit, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
+  and the engine integration job (Ren'Py 8.5.3) passed.
+- macOS: TODO(fill)
+
+## User-facing changes
+
+- New tool `renforge_explain`; `renforge_observe`'s description mentions it
+  (contract snapshot regenerated).
+
+## Internationalization
+
+- [x] New user-visible copy uses i18n keys, or this PR adds no user-visible copy.
+- [x] `npm --prefix ui run i18n:check` passes, or i18n is not applicable.
+
+## Breaking changes
+
+None
+
+## Documentation
+
+`docs/MCP.md` (new Explain section and the tool rows), `docs/ARCHITECTURE.md`
+(tool count), `docs/POLICY.md` (covered tools), `CHANGELOG.md`, and the tool descriptions.
+
+## Reviewer notes
+
+- The one place game code runs is `id`: it finds the control as
+  `renforge_observe` does, which calls each button action's `get_selected()`
+  and `get_sensitive()`, as Ren'Py itself does on every interaction. The
+  tool description and `docs/MCP.md` say so. Every other selector only reads
+  syntax trees and namespaces.
+- It is classified `observational`, like `renforge_observe`, and annotated
+  read-only and idempotent.
+- `source` has no host screen, so its conditions do not include the `use`
+  that leads to it; `id` traces from the screen the control is shown in.
+
+## Series
+
+#115 first proposed this work as two large PRs (about 20,000 lines, nearly
+half tests) and asked whether smaller pieces would be preferred, and the
+maintainer asked to settle shape and split first. Launch isolation (#125) and
+a first round of fixes (#131 to #137) have since merged. The rest comes here
+as nine PRs, one change each, so that each can be reviewed, merged, or
+declined on its own, and a question about one does not hold up the others.
+PRs 1-5 are launch, engine and contract fixes. PRs 6-9 are the agent play
+loop (item 3 of #115).
+
+| # | PR | Depends on |
+|---|----|------------|
+| 1 | fix: contract fixes (policy for staged validate and wait_until expr, one receipt rule) | none |
+| 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
+| 3 | feat(launch): report a game's startup error at once | none |
+| 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |
+| 5 | fix(launch): finish cleanup after failed launches and stops | none |
+| 6 | feat(bridge): discover controls from Ren'Py's own render and focus data | none |
+| 7 | feat(observe): add renforge_observe; choose and click from an observation | 6 (stacked on it) |
+| 8 | feat(act): add renforge_act with bounded native-skip progression | 7 (stacked on it) |
+| 9 | feat(explain): add renforge_explain, read from the loaded syntax trees | 7 (stacked on it) |
+
+Apart from the stacked play-loop PRs, any order works. Each adds to the
+Unreleased section of CHANGELOG.md. Beyond that, PRs 2 to 5 overlap in
+`docs/MCP.md`, `src/renforge/bridge/launcher.py`, the `renforge_launch`
+description and its contract snapshot, and the launcher tests; PR 1 overlaps
+PR 2 in `docs/MCP.md` and the snapshot; and several PRs add tests at the end
+of the same test files. PRs 8 and 9 each add a tool on top of 7, so they
+overlap in most files they touch, including the tool count in
+`docs/ARCHITECTURE.md`. After each merge the remaining branches will be
+rebased on `main`, so none of these conflicts is left to the maintainer.
+Several also touch files that #130 changes; whichever lands second will be
+rebased.
+
+**macOS CI.** GitHub sometimes does not assign a macOS runner to this
+repository's jobs: the job waits, then is cancelled without running a single
+step. If the macOS job here is cancelled or fails without test output, that
+is most likely the cause, not the change; the Linux and Windows jobs are the
+ones to read. Validation says which commits passed on macOS on the fork.
+
+## Final checklist
+
+- [x] The PR is focused on one coherent change.
+- [x] Tests were added or updated for behavior changes.
+- [x] Generated `src/renforge/ui/static/` assets remain untracked; CI and release builds produce them.
+- [x] No credentials, tokens, personal paths, or other secrets are included.
+- [ ] I understand the submitted code and can explain how it works. (for the submitter)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
