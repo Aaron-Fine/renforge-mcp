@@ -4779,8 +4779,8 @@ init python:
 
         Each step must be a store variable or an instance attribute stored in
         the object's own ``__dict__``: a class attribute may be a property,
-        and a class with its own ``__getattribute__`` or ``__getattr__``
-        computes the value. The value must be a ``str``, ``int``, ``float`` or
+        and a class with its own Python ``__getattribute__`` or
+        ``__getattr__`` computes the value. The value must be a ``str``, ``int``, ``float`` or
         ``bool``, since formatting any other object calls its ``__str__`` or
         ``__format__``.
         """
@@ -4794,11 +4794,16 @@ init python:
         value = scope[names[0]]
         for name in names[1:]:
             kind = builtins.type(value)
-            if kind.__getattribute__ is not builtins.object.__getattribute__:
-                return False
-            if builtins.any(name in builtins.vars(klass) or "__getattr__" in builtins.vars(klass)
-                            for klass in kind.__mro__ if klass is not builtins.object):
-                return False
+            slot = builtins.type(builtins.object.__getattribute__)
+            for klass in kind.__mro__:
+                if klass is builtins.object:
+                    continue
+                own = builtins.vars(klass)
+                # A C type's own slot (types.SimpleNamespace before Python
+                # 3.13) runs no Python; a Python-level one may.
+                if name in own or "__getattr__" in own or (
+                        "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot):
+                    return False
             try:
                 fields = builtins.vars(value)
             except TypeError:
