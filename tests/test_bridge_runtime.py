@@ -5585,6 +5585,7 @@ def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, 
     ("masked_overlay", True),   # focus-masked, and the overlay takes every grid point
     ("masked_reached", False),  # focus-masked: one grid point reaches its opaque part
     ("masked_gaps", False),     # focus-masked: its gaps hit nothing
+    ("masked_mixed", False),    # focus-masked: the overlay takes some grid points, the rest hit nothing
 ])
 def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
         running_bridge, monkeypatch, case, covered):
@@ -5610,6 +5611,7 @@ def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
         "masked_reached": lambda x, y: ("displayable", button) if (22 <= x < 26 and 28 <= y < 32)
                                        else ("displayable", overlay),
         "masked_gaps": lambda x, y: "none",
+        "masked_mixed": lambda x, y: ("displayable", overlay) if x < 20 else "none",
     }[case]
     monkeypatch.setitem(globs, "_renforge_render_hit", hits)
     monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
@@ -5628,6 +5630,34 @@ def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
     globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=button), record)], inventory)
     assert record["covered"] is covered
     assert record["clickable"] is (not covered)
+
+
+def test_coverage_walks_each_subtree_once_per_pass(running_bridge, monkeypatch):
+    """An overlay that takes every probe of many controls is walked once a pass."""
+    globs = running_bridge.globs
+    overlay = types.SimpleNamespace(children=[types.SimpleNamespace() for _ in range(50)])
+    buttons = [types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None)) for _ in range(20)]
+    walks = []
+    subtree = globs["_renforge_subtree_ids"]
+    monkeypatch.setitem(globs, "_renforge_subtree_ids",
+                        lambda outer, limit=2000: walks.append(id(outer)) or subtree(outer, limit))
+    monkeypatch.setitem(globs, "_renforge_render_hit", lambda x, y: ("displayable", overlay))
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
+    inventory = {"nodes": [], "geometry": {"available": True, "occurrences": {}, "modals": ()}}
+
+    def records():
+        return [(types.SimpleNamespace(widget=button),
+                 {"semantic": True, "enabled": True, "operations": ["click"], "visible": True,
+                  "bounds": {"x": 10, "y": 20, "width": 40, "height": 30}}) for button in buttons]
+
+    marked = records()
+    globs["_renforge_mark_coverage"](marked, inventory)
+    assert all(record["covered"] is True for _focus, record in marked)
+    assert walks.count(id(overlay)) == 1
+    assert len(walks) == 1 + len(buttons)
+    # A later pass walks again, so a redraw can change the answer.
+    globs["_renforge_mark_coverage"](records(), inventory)
+    assert walks.count(id(overlay)) == 2
 
 
 def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypatch):

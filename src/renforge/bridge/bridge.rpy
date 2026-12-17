@@ -2016,14 +2016,12 @@ init python:
     _RENFORGE_MASKED_PROBE_POINTS = 100
 
 
-    def _renforge_holds(outer, inner, limit=2000):
-        """Whether ``inner`` is ``outer`` or drawn inside it, whatever order the scene lists them in."""
+    def _renforge_subtree_ids(outer, limit=2000):
+        """The ids of ``outer`` and the displayables drawn inside it, at most ``limit``."""
         stack = [outer]
         seen = builtins.set()
         while stack and len(seen) < limit:
             node = stack.pop()
-            if node is inner:
-                return True
             if node is None or id(node) in seen:
                 continue
             seen.add(id(node))
@@ -2034,20 +2032,34 @@ init python:
                 child = getattr(node, attr, None)
                 if child is not None:
                     stack.append(child)
-        return False
+        return seen
 
 
-    def _renforge_semantic_intercepted(widget, element):
+    def _renforge_holds(outer, inner, cache):
+        """Whether ``inner`` is ``outer`` or drawn inside it, whatever order the scene lists them in.
+
+        ``cache`` keeps each subtree for one coverage pass, so a control that
+        takes many probe points is walked once; a later pass sees a redraw.
+        """
+        key = id(outer)
+        ids = cache.get(key)
+        if ids is None:
+            ids = cache[key] = _renforge_subtree_ids(outer)
+        return id(inner) in ids
+
+
+    def _renforge_semantic_intercepted(widget, element, holds_cache):
         """Whether another control takes the pointer wherever a drawn semantic control is.
 
         Only a control drawn on screen (``visible`` with ``bounds``, the part
         a clip leaves) is probed. A hit on this control, a control inside it
         or one that holds it proves it reachable; no completed render proves
-        nothing. Unmasked, every probe point must hit an unrelated control (a
-        point that hits nothing or a modal screen proves nothing). A
-        focus-masked control is probed over a grid instead, since only its
-        opaque part takes the pointer: no grid point may reach it, and at least
-        one must hit an unrelated control.
+        nothing. Every probe point must hit an unrelated control: a point that
+        hits nothing or a modal screen proves nothing. A focus-masked control is
+        probed over a grid as well, since only its opaque part takes the
+        pointer and a fixed point may fall in a gap; a sparse grid can still
+        miss a small opaque patch, so a point that hits nothing keeps it
+        reachable rather than counting as a gap.
         """
         bounds = element.get("bounds")
         if element.get("visible") is not True or not bounds:
@@ -2068,11 +2080,10 @@ init python:
             if hit == "unavailable":
                 return False
             if not isinstance(hit, tuple):
-                if masked:
-                    continue
                 return False
             other = hit[1]
-            if other is widget or _renforge_holds(widget, other) or _renforge_holds(other, widget):
+            if (other is widget or _renforge_holds(widget, other, holds_cache)
+                    or _renforge_holds(other, widget, holds_cache)):
                 return False
             others = True
         return others
@@ -2087,6 +2098,7 @@ init python:
         """
         focusable = _renforge_engine_focus_ids()
         masked = []
+        holds_cache = {}
         for focus, element in elements:
             widget = getattr(focus, "widget", None)
             enabled = bool(element.get("enabled", True))
@@ -2099,7 +2111,7 @@ init python:
                 element["covered"] = bool(blocked)
                 element["clickable"] = enabled and not blocked
                 if (enabled and not blocked and widget is not None
-                        and _renforge_semantic_intercepted(widget, element)):
+                        and _renforge_semantic_intercepted(widget, element, holds_cache)):
                     # Drawn under another control that takes the pointer
                     # there: refused like a pointer click, which could not
                     # reach it. A clipped entry has no drawn region to probe.
