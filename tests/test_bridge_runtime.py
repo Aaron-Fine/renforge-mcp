@@ -5486,6 +5486,7 @@ def test_a_bar_that_is_not_adjustable_only_shows_a_value(running_bridge):
 def test_input_prompt_is_the_text_as_drawn(running_bridge):
     """A prompt asks "(Leave blank for [hero_nick])"; the player sees the name."""
     renpy = running_bridge.renpy
+    renpy.store.hero_nick = "Sam"
     renpy.substitute = lambda value: value.replace("[hero_nick]", "Sam")
     prompt = running_bridge.globs["_renforge_input_prompt"]
     node = types.SimpleNamespace(scope={"prompt": "{i}Nickname?{/i} (Leave blank for [hero_nick])"})
@@ -5588,6 +5589,44 @@ def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, 
     monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: True)
     globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=object()), blocked)], inventory)
     assert blocked["covered"] is True and blocked["clickable"] is False
+
+
+@pytest.mark.parametrize("case,covered", [
+    ("overlay", True),      # a non-modal control drawn over it takes every point
+    ("itself", False),      # the engine hit test reaches it
+    ("child", False),       # a control inside it (a viewport's button) answers
+    ("nothing", False),     # no control at its points proves nothing
+    ("partly", False),      # the overlay takes some points, not all
+    ("clipped", False),     # clipped out of view: no drawn region to probe
+    ("no_render", False),   # without a completed render nothing is proven
+])
+def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
+        running_bridge, monkeypatch, case, covered):
+    """A semantic action is refused where a pointer click could not reach the control."""
+    globs = running_bridge.globs
+    button, overlay, inner = (types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None))
+                              for _ in range(3))
+    answer = {"overlay": ("displayable", overlay), "itself": ("displayable", button),
+              "child": ("displayable", inner), "nothing": "none", "partly": None, "clipped": ("displayable", overlay),
+              "no_render": "unavailable"}[case]
+    if case == "partly":
+        monkeypatch.setitem(globs, "_renforge_render_hit",
+                            lambda x, y: ("displayable", overlay) if x < 30 else "none")
+    else:
+        monkeypatch.setitem(globs, "_renforge_render_hit", lambda x, y: answer)
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
+    inventory = {"nodes": [(button, "screens", "choice", None, ()),
+                           (inner, "screens", "choice", None, (id(button),)),
+                           (overlay, "overlay", "hud", None, ())],
+                 "geometry": {"available": True, "occurrences": {}, "modals": ()}}
+    record = {"semantic": True, "enabled": True, "operations": ["click"]}
+    if case != "clipped":
+        record.update(visible=True, bounds={"x": 10, "y": 20, "width": 40, "height": 30})
+    else:
+        record.update(visible=False, bounds=None)
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=button), record)], inventory)
+    assert record["covered"] is covered
+    assert record["clickable"] is (not covered)
 
 
 def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypatch):
@@ -6732,6 +6771,7 @@ def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_brid
     """
     renpy = running_bridge.renpy
     renpy.store.hero = types.SimpleNamespace(name="[povname] (thinking)")
+    renpy.store.povname = "Sam"
     _running_say(renpy, monkeypatch, "hero")
     renpy.substitute = lambda value: value.replace("[povname]", "Sam")
     callback = renpy.config.all_character_callbacks[0]
@@ -6802,6 +6842,7 @@ def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(runni
 def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, monkeypatch, name, expected):
     renpy = running_bridge.renpy
     renpy.store.speaker = types.SimpleNamespace(name=name)
+    renpy.store.pc = types.SimpleNamespace(name="Sam")
     _running_say(renpy, monkeypatch, "speaker")
     calls = []
 
@@ -6814,6 +6855,46 @@ def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, mo
     says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
     assert says[-1]["who"] == expected
     assert calls == ([] if expected is None else [name])
+
+
+@pytest.mark.parametrize("through", ["callback", "observe"])
+def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge, monkeypatch, through):
+    """``[pc.name]`` reads data; a property, ``__getattr__`` or a non-data value runs game code."""
+    renpy = running_bridge.renpy
+    ran = []
+
+    class Hero:
+        @property
+        def title(self):
+            ran.append("title")
+            return "Sir"
+
+    class Shapeshifter:
+        def __getattr__(self, name):
+            ran.append(name)
+            return "Who"
+
+    class Loud:
+        def __str__(self):
+            ran.append("str")
+            return "Loud"
+
+    hero = Hero()
+    hero.name = "Sam"
+    renpy.store.pc, renpy.store.shifter, renpy.store.loud = hero, Shapeshifter(), Loud()
+    renpy.substitute = lambda value: value.replace("[pc.name]", "Sam")
+    for name, expected in [("[pc.name]", "Sam"), ("[pc.title]", None), ("[shifter.name]", None),
+                           ("[loud]", None), ("[nobody]", None)]:
+        renpy.store.speaker = types.SimpleNamespace(name=name)
+        if through == "callback":
+            _running_say(renpy, monkeypatch, "speaker")
+            renpy.config.all_character_callbacks[0]("begin", what="A line.")
+            says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+            got = says[-1]["who"]
+        else:
+            got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+        assert got == expected, name
+    assert ran == []
 
 
 def test_delivered_frame_clicks_and_guards(running_bridge):
