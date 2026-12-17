@@ -6633,6 +6633,9 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
 @pytest.mark.parametrize("name,expected", [
     ("[next_name()]", None),           # an expression: substituting would run it again
     ("[names[0]]", None),
+    ("[speaker_name!i]", None),        # !i interpolates the value again
+    ("[speaker_name!ti]", None),
+    ("[pc.name:[width()]]", None),     # a field nested in the format spec
     ("[pc.name!u] [[aside]", "Sam [aside]"),
 ])
 def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, name, expected):

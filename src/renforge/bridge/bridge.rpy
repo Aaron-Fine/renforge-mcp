@@ -4678,7 +4678,9 @@ init python:
         Ren'Py evaluates any expression between brackets, so substituting
         ``[next_name()]`` again would run game code a second time. A name or
         dotted path, with optional ``!`` conversions and ``:`` format, is a
-        lookup. ``[[`` is an escaped bracket.
+        lookup. ``[[`` is an escaped bracket. The ``!i`` conversion
+        interpolates the value again, and a bracket inside a field nests
+        another one, so either could reach an expression and is refused.
         """
         index = 0
         while True:
@@ -4691,9 +4693,17 @@ init python:
             end = text.find("]", start)
             if end < 0:
                 return True
-            field = re.split(r"[!:]", text[start + 1:end], maxsplit=1)[0].strip()
+            body = text[start + 1:end]
+            if "[" in body:
+                return False
+            parts = re.split(r"([!:])", body, maxsplit=1)
+            field = parts[0].strip()
             if not field or not builtins.all(part.isidentifier() for part in field.split(".")):
                 return False
+            if len(parts) == 3 and parts[1] == "!":
+                conversion = parts[2].split(":", 1)[0]
+                if "i" in conversion:
+                    return False
             index = end + 1
 
     def _renforge_render_say_text(text):
