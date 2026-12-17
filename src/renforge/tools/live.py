@@ -3301,6 +3301,10 @@ def run_scenario(
                     raise RuntimeError(reply.get("error") or "click failed")
                 step_result["status"] = "passed"
                 step_result["clicked"] = reply.get("id") or reply.get("text")
+                if reply.get("nested_interaction"):
+                    # As for select_choice: the control's action opened a
+                    # nested interaction and is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click(%s)" % (step_result["clicked"],)
             elif action == "click_at":
                 coords = payload if isinstance(payload, dict) else {}

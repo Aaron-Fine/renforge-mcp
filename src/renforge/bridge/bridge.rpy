@@ -4847,11 +4847,10 @@ init python:
         if isinstance(who, builtins.str):
             text = _renforge_render_say_text(who)
             return (text.strip() or None) if text else None
-        name = getattr(who, "name", None)
-        try:
-            dynamic = bool(getattr(who, "dynamic", False))
-        except Exception:
-            dynamic = False
+        # Read as fields: a game's Character subclass may make either a property.
+        name = _renforge_plain_field(who, "name")[1]
+        found, dynamic = _renforge_plain_field(who, "dynamic")
+        dynamic = found and builtins.type(dynamic) in (bool, builtins.int) and bool(dynamic)
         if dynamic:
             # Character.__call__ py_evals the name in the default store.
             found, value = _renforge_store_expression(name, characters=False)
@@ -4870,6 +4869,38 @@ init python:
         if text and text != getattr(getattr(who, "__class__", None), "__name__", ""):
             return text
         return None
+
+    def _renforge_plain_field(value, name):
+        """``(True, value.name)`` when it is an instance field read without running game code, else ``(False, None)``.
+
+        The field must be stored in the object's own ``__dict__``: a class
+        attribute may be a property, and a class with its own Python
+        ``__getattribute__``, ``__getattr__`` or ``__dict__`` computes the
+        value. ``__dict__`` itself is read only once the class is known not to
+        replace it.
+        """
+        kind = builtins.type(value)
+        slot = builtins.type(builtins.object.__getattribute__)
+        # The C descriptors a class with instance attributes has for
+        # ``__dict__``; a class may replace them with a property.
+        plain_dict = (types.GetSetDescriptorType, types.MemberDescriptorType)
+        for klass in kind.__mro__:
+            if klass is builtins.object:
+                continue
+            own = builtins.vars(klass)
+            # A C type's own slot (types.SimpleNamespace before Python
+            # 3.13) runs no Python; a Python-level one may.
+            if name in own or "__getattr__" in own or (
+                    "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
+                    "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
+                return False, None
+        try:
+            fields = builtins.vars(value)
+        except TypeError:
+            return False, None
+        if not isinstance(fields, builtins.dict) or name not in fields:
+            return False, None
+        return True, fields[name]
 
     def _renforge_interpolation_is_data(field):
         """Whether ``field`` (``name`` or ``pc.name``) reads a plain value without running game code.
@@ -4896,28 +4927,9 @@ init python:
             return False
         value = scope[names[0]]
         for name in names[1:]:
-            kind = builtins.type(value)
-            slot = builtins.type(builtins.object.__getattribute__)
-            # The C descriptors a class with instance attributes has for
-            # ``__dict__``; a class may replace them with a property.
-            plain_dict = (types.GetSetDescriptorType, types.MemberDescriptorType)
-            for klass in kind.__mro__:
-                if klass is builtins.object:
-                    continue
-                own = builtins.vars(klass)
-                # A C type's own slot (types.SimpleNamespace before Python
-                # 3.13) runs no Python; a Python-level one may.
-                if name in own or "__getattr__" in own or (
-                        "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
-                        "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
-                    return False
-            try:
-                fields = builtins.vars(value)
-            except TypeError:
+            found, value = _renforge_plain_field(value, name)
+            if not found:
                 return False
-            if name not in fields:
-                return False
-            value = fields[name]
         return builtins.type(value) in (builtins.str, builtins.int, builtins.float, bool)
 
     def _renforge_plain_interpolation(text):
@@ -5056,12 +5068,15 @@ init python:
                 return False, None
             value = fields[parts[0]]
         for part in parts[1:]:
-            fields = getattr(value, "__dict__", None)
-            if isinstance(value, builtins.dict) and part in value:
-                value = value[part]
-            elif isinstance(fields, builtins.dict) and part in fields:
-                value = fields[part]
-            else:
+            if isinstance(value, builtins.dict):
+                # dict's own methods: a subclass's __contains__ or
+                # __getitem__ could run game code.
+                if not builtins.dict.__contains__(value, part):
+                    return False, None
+                value = builtins.dict.__getitem__(value, part)
+                continue
+            found, value = _renforge_plain_field(value, part)
+            if not found:
                 return False, None
         return True, value
 

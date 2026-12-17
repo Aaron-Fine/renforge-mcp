@@ -1759,6 +1759,7 @@ def test_live_a_game_that_shadows_builtins_still_plays_saves_and_loads(sdk, tmp_
 
     game = _minimal_game(tmp_path / "shadow_game", """
 define id = Character("Id")
+define rf_dyn = DynamicCharacter("rf_who")
 default types = ["sword", "shield"]
 default json = {"save": 1}
 default rf_progress = 0
@@ -1828,6 +1829,9 @@ label start:
         else:
             assert state.get("dialogue") == "First line, [rf_who] [rf_counter.next].", state
         assert client.get_var("rf_counted") == 1
+        # Ren'Py's own Characters keep name and dynamic as plain fields.
+        assert client.eval_expr("_renforge_display_name(id)") == "Id"
+        assert client.eval_expr("_renforge_display_name(rf_dyn)") == "Ada"
         assert client.get_var("types") == ["sword", "shield"]
         assert client.get_var("json") == {"save": 1}
 
