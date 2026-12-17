@@ -94,11 +94,13 @@ versioning.
   (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
 - Say events carry the speaker's display name as `who`, and a line shown
   twice is recorded twice.
-- Autopilot selects a menu entry by its caption and listed index, so entries
-  that share a caption are both explored. For a repeated caption it also
-  sends the `observation_id` of the frame the menu was listed from (now in
-  the bridge's `list_menu_choices` reply), so an index a vanished control
-  shifted is refused as stale instead of selecting another branch; autopilot
+- Autopilot selects a menu entry by its caption, and by its listed index
+  when the caption repeats, so entries that share a caption are both
+  explored. A caption that another listed control (not a menu entry) shares
+  is refused as ambiguous and then selected by its index. An index always
+  goes with the `observation_id` of the frame the menu was listed from (now
+  in the bridge's `list_menu_choices` reply), so an index a vanished control
+  shifted is refused as stale instead of selecting another control; autopilot
   then lists the menu again and retries, up to three attempts. It ends a run
   whose menu choice is refused, or whose menu changed meanwhile, and reports
   it in `choice_errors`.
