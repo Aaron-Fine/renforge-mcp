@@ -7025,6 +7025,62 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
     assert ran == []
 
 
+def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(running_bridge, monkeypatch):
+    """A dynamic name's dotted path and a Character's own fields are read as plain data only."""
+    renpy = running_bridge.renpy
+    display_name = running_bridge.globs["_renforge_display_name"]
+    monkeypatch.setattr(renpy, "substitute", lambda value, **_kw: value, raising=False)
+    ran = []
+
+    class Hidden:
+        @property
+        def __dict__(self):
+            ran.append("__dict__")
+            return {"name": "Sam"}
+
+    class Hero:
+        @property
+        def title(self):
+            ran.append("title")
+            return "Sir"
+
+    class Loud(dict):
+        def __contains__(self, key):
+            ran.append("contains")
+            return True
+
+        def __getitem__(self, key):
+            ran.append("getitem")
+            return "Who"
+
+    class Speaker:
+        def __init__(self):
+            self.dynamic = False
+
+        @property
+        def name(self):
+            ran.append("name")
+            return "Sam"
+
+    class Plain:
+        def __init__(self, name):
+            self.name, self.dynamic = name, True
+
+    hero = Hero()
+    hero.name = "Ada"
+    renpy.store.hidden, renpy.store.hero, renpy.store.loud = Hidden(), hero, Loud(nick="Lou")
+    renpy.store.names = {"first": "Bea"}
+    try:
+        for expr, expected in [("hidden.name", None), ("hero.title", None), ("hero.name", "Ada"),
+                               ("loud.nick", "Lou"), ("loud.other", None), ("names.first", "Bea")]:
+            assert display_name(Plain(expr)) == expected, expr
+        assert display_name(Speaker()) is None
+    finally:
+        for name in ("hidden", "hero", "loud", "names"):
+            delattr(renpy.store, name)
+    assert ran == []
+
+
 @pytest.mark.parametrize("through", ["callback", "observe"])
 @pytest.mark.parametrize("case", ["interpolate_scope", "translation"])
 def test_a_speaker_name_is_checked_as_renpy_would_interpolate_it(running_bridge, monkeypatch, through, case):
