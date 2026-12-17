@@ -2944,6 +2944,23 @@ def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running
     assert len(running_bridge.renpy._clicks) == count
 
 
+def test_click_at_hash_guard_dict_reads_sha256_before_frame_id(running_bridge):
+    """As before observe: a guard object's ``sha256`` governs when it also has a ``frame_id``."""
+    frame_hash = running_bridge.client.screenshot_hash()
+    stale = "0" * 64
+    allowed = running_bridge.client.click_at(
+        123, 77, expected_screenshot={"sha256": frame_hash, "frame_id": stale})
+    assert allowed["ok"] is True, allowed
+    count = len(running_bridge.renpy._clicks)
+    refused = running_bridge.client.click_at(
+        123, 77, expected_screenshot={"sha256": stale, "frame_id": frame_hash})
+    assert refused["ok"] is False, refused
+    assert len(running_bridge.renpy._clicks) == count
+    # A frame descriptor carries frame_id alone, which still guards.
+    framed = running_bridge.client.click_at(123, 77, expected_screenshot={"frame_id": frame_hash})
+    assert framed["ok"] is True, framed
+
+
 def test_click_at_translates_screenshot_pixels_to_logical_coordinates(running_bridge):
     image_module = pytest.importorskip("PIL.Image", reason="Pillow not installed")
     import io
@@ -5603,6 +5620,7 @@ def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, 
     ("masked_overlay", True),   # focus-masked, and the overlay takes every grid point
     ("masked_reached", False),  # focus-masked: one grid point reaches its opaque part
     ("masked_gaps", False),     # focus-masked: its gaps hit nothing
+    ("masked_mixed", False),    # focus-masked: the overlay takes some grid points, the rest hit nothing
 ])
 def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
         running_bridge, monkeypatch, case, covered):
@@ -5628,6 +5646,7 @@ def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
         "masked_reached": lambda x, y: ("displayable", button) if (22 <= x < 26 and 28 <= y < 32)
                                        else ("displayable", overlay),
         "masked_gaps": lambda x, y: "none",
+        "masked_mixed": lambda x, y: ("displayable", overlay) if x < 20 else "none",
     }[case]
     monkeypatch.setitem(globs, "_renforge_render_hit", hits)
     monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
@@ -5646,6 +5665,34 @@ def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
     globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=button), record)], inventory)
     assert record["covered"] is covered
     assert record["clickable"] is (not covered)
+
+
+def test_coverage_walks_each_subtree_once_per_pass(running_bridge, monkeypatch):
+    """An overlay that takes every probe of many controls is walked once a pass."""
+    globs = running_bridge.globs
+    overlay = types.SimpleNamespace(children=[types.SimpleNamespace() for _ in range(50)])
+    buttons = [types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None)) for _ in range(20)]
+    walks = []
+    subtree = globs["_renforge_subtree_ids"]
+    monkeypatch.setitem(globs, "_renforge_subtree_ids",
+                        lambda outer, limit=2000: walks.append(id(outer)) or subtree(outer, limit))
+    monkeypatch.setitem(globs, "_renforge_render_hit", lambda x, y: ("displayable", overlay))
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
+    inventory = {"nodes": [], "geometry": {"available": True, "occurrences": {}, "modals": ()}}
+
+    def records():
+        return [(types.SimpleNamespace(widget=button),
+                 {"semantic": True, "enabled": True, "operations": ["click"], "visible": True,
+                  "bounds": {"x": 10, "y": 20, "width": 40, "height": 30}}) for button in buttons]
+
+    marked = records()
+    globs["_renforge_mark_coverage"](marked, inventory)
+    assert all(record["covered"] is True for _focus, record in marked)
+    assert walks.count(id(overlay)) == 1
+    assert len(walks) == 1 + len(buttons)
+    # A later pass walks again, so a redraw can change the answer.
+    globs["_renforge_mark_coverage"](records(), inventory)
+    assert walks.count(id(overlay)) == 2
 
 
 def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypatch):
@@ -6877,6 +6924,78 @@ def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, mo
     assert calls == ([] if expected is None else [name])
 
 
+@pytest.mark.parametrize("recorded,expected", [
+    ("this_line", "Aside"),   # the callback recorded the line on screen with its speaker
+    ("stale", None),          # the recorded line ended: its speaker is not this one's
+    ("unknown", None),        # a Python-driven say: the line was not recorded
+    ("none", None),           # nothing recorded yet
+])
+def test_a_say_screen_with_only_what_takes_the_recorded_speaker_of_its_own_line(
+        running_bridge, recorded, expected):
+    """_last_say_who still names Hero after Aside speaks with record_say=False."""
+    renpy = running_bridge.renpy
+    bridge = running_bridge.globs["_renforge_runtime"].bridge
+    saved = (bridge.last_say, bridge.last_who, getattr(bridge, "say_unknown", False),
+             getattr(bridge, "say_stale_from", None), getattr(bridge, "observe_generation", 0))
+    bridge.last_say, bridge.last_who, bridge.say_unknown, bridge.say_stale_from = "An aside.", "Aside", False, None
+    bridge.observe_generation = 5
+    if recorded == "stale":
+        bridge.say_stale_from = 5
+    elif recorded == "unknown":
+        bridge.last_say, bridge.say_unknown = None, True
+    elif recorded == "none":
+        bridge.last_say, bridge.last_who = None, None
+    renpy.store._last_say_who = "hero"
+    renpy.store.hero = "Hero"  # a plain string sayer names itself
+    node = types.SimpleNamespace(screen_name=("say", None), layer="screens", hiding=False,
+                                 scope={"what": "An aside."}, widgets={})
+    try:
+        line = running_bridge.globs["_renforge_observe_dialogue"]([node], "dismiss")
+    finally:
+        del renpy.store._last_say_who
+        del renpy.store.hero
+        (bridge.last_say, bridge.last_who, bridge.say_unknown,
+         bridge.say_stale_from, bridge.observe_generation) = saved
+    assert line == {"who": expected, "what": "An aside."}
+
+
+def test_a_rendered_speaker_name_is_not_substituted_again(running_bridge, monkeypatch):
+    """The who widget shows a literal "[hero]": that is the name, not the variable's value."""
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    who_widget, what_widget = object(), object()
+    rendered = {id(who_widget): "[hero]", id(what_widget): "A line."}
+    monkeypatch.setitem(globs, "_renforge_observe_text_string",
+                        lambda node, max_chars=None: rendered.get(id(node)))
+    monkeypatch.setattr(renpy, "substitute", lambda value, **_kw: value.replace("[hero]", "Sam"), raising=False)
+    renpy.store.hero = "Sam"
+    node = types.SimpleNamespace(screen_name=("say", None), layer="screens", hiding=False,
+                                 scope={"who": "[hero]", "what": "A line."},
+                                 widgets={"who": who_widget, "what": what_widget})
+    try:
+        line = globs["_renforge_observe_dialogue"]([node], "dismiss")
+    finally:
+        del renpy.store.hero
+    assert line == {"who": "[hero]", "what": "A line."}
+
+
+def _speaker_through_observe(running_bridge):
+    """The speaker observe reports from the store, with no say screen and no recorded line (8.0-8.2)."""
+    renpy = running_bridge.renpy
+    bridge = running_bridge.globs["_renforge_runtime"].bridge
+    saved = (bridge.last_say, getattr(bridge, "say_unknown", False), getattr(bridge, "say_stale_from", None))
+    bridge.last_say, bridge.say_unknown, bridge.say_stale_from = None, False, None
+    renpy.store._last_say_who = "speaker"
+    renpy.store._last_say_what = "A line."
+    try:
+        line = running_bridge.globs["_renforge_observe_dialogue"]([], "dismiss")
+    finally:
+        del renpy.store._last_say_who
+        del renpy.store._last_say_what
+        bridge.last_say, bridge.say_unknown, bridge.say_stale_from = saved
+    return line["who"]
+
+
 @pytest.mark.parametrize("through", ["callback", "observe"])
 def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge, monkeypatch, through):
     """``[pc.name]`` reads data; a property, ``__getattr__`` or a non-data value runs game code."""
@@ -6899,12 +7018,19 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
             ran.append("str")
             return "Loud"
 
+    class Hidden:
+        @property
+        def __dict__(self):
+            ran.append("__dict__")
+            return {"name": "Sam"}
+
     hero = Hero()
     hero.name = "Sam"
     renpy.store.pc, renpy.store.shifter, renpy.store.loud = hero, Shapeshifter(), Loud()
+    renpy.store.hidden = Hidden()
     renpy.substitute = lambda value, **_kw: value.replace("[pc.name]", "Sam")
     for name, expected in [("[pc.name]", "Sam"), ("[pc.title]", None), ("[shifter.name]", None),
-                           ("[loud]", None), ("[nobody]", None)]:
+                           ("[loud]", None), ("[nobody]", None), ("[hidden.name]", None)]:
         renpy.store.speaker = types.SimpleNamespace(name=name)
         if through == "callback":
             _running_say(renpy, monkeypatch, "speaker")
@@ -6912,7 +7038,7 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
             says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
             got = says[-1]["who"]
         else:
-            got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+            got = _speaker_through_observe(running_bridge)
         assert got == expected, name
     assert ran == []
 
@@ -6955,7 +7081,7 @@ def test_a_speaker_name_is_checked_as_renpy_would_interpolate_it(running_bridge,
         says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
         got = says[-1]["who"]
     else:
-        got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+        got = _speaker_through_observe(running_bridge)
     assert got is None
     assert calls == [] and ran == []
 
