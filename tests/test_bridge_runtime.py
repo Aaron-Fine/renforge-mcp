@@ -2919,6 +2919,11 @@ def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running
         123, 77, expected_screenshot={"sha256": frame_hash, "width": 10, "height": 10})
     assert guarded["ok"] is True, guarded
     assert running_bridge.renpy._clicks[-1] == (1, 123, 77)
+    # An empty guard object names no frame: refused, not an unguarded click.
+    count = len(running_bridge.renpy._clicks)
+    refused = running_bridge.client.click_at(123, 77, expected_frame_id={})
+    assert refused["ok"] is False, refused
+    assert len(running_bridge.renpy._clicks) == count
 
 
 def test_click_at_translates_screenshot_pixels_to_logical_coordinates(running_bridge):
