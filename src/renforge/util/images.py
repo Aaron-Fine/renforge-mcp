@@ -13,17 +13,24 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
     A PNG under the limit comes back unchanged. A larger one is fitted within
     1280x1280 and shrunk until it fits. The metadata gives ``width`` and
     ``height`` (of the returned image), ``original_width``/``original_height``
-    and ``scaled``; it is empty for input under the limit that is not a PNG.
+    and ``scaled``. Data that is not a whole PNG (no image header, a missing
+    or corrupt chunk, no end) raises ValueError, whatever its size.
     """
-    metadata = {}
-    if len(png) >= 24 and png[:8] == b"\x89PNG\r\n\x1a\n":
-        width, height = struct.unpack(">II", png[16:24])
-        metadata = {"width": width, "height": height,
-                    "original_width": width, "original_height": height,
-                    "scaled": False}
-    if len(png) <= MCP_PNG_MAX_BYTES:
-        return png, metadata
     from PIL import Image
+
+    if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
+        raise ValueError("not a PNG image")
+    if len(png) <= MCP_PNG_MAX_BYTES:
+        try:
+            with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+                # Reads every chunk to IEND and checks its CRC, without decoding.
+                image.verify()
+        except Exception as exc:
+            raise ValueError("not a whole PNG image: %s" % exc) from exc
+        width, height = struct.unpack(">II", png[16:24])
+        return png, {"width": width, "height": height,
+                     "original_width": width, "original_height": height,
+                     "scaled": False}
 
     with Image.open(io.BytesIO(png)) as source:
         image = source.convert("RGB")
