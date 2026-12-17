@@ -41,6 +41,7 @@ from .util.files import (
     make_directory_at_nofollow,
     open_regular_at_nofollow,
     receipt_names,
+    receipt_root,
     receipt_target,
     replace_file_at_nofollow,
     scan_directory_nofollow,
@@ -924,8 +925,9 @@ def import_selected_slots(
         Only ``dest`` is resolved: a published file replaced by a link is
         still named as published, never by the link's target.
         """
-        folder = receipt_target(project_root, dest)
-        return receipt_names(project_root, [folder / name for name in names])
+        root = receipt_root(project_root)
+        folder = receipt_target(project_root, dest, root=root)
+        return receipt_names(project_root, [folder / name for name in names], root=root)
 
     def _failed(code: str, error: str) -> dict[str, Any]:
         result: dict[str, Any] = {

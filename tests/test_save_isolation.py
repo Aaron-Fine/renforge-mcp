@@ -1722,7 +1722,7 @@ def test_save_import_and_savedir_receipts_are_posix_paths(
     if windows:
         for module in (save_isolation, live):
             monkeypatch.setattr(module, "receipt_names",
-                                lambda root, targets: [_windows_receipt(root, target) for target in targets])
+                                lambda project_root, targets, **_kwargs: [_windows_receipt(project_root, target) for target in targets])
     project, host_saves = _host_project(tmp_path, host_save_root)
     (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
     (host_saves / "1-1-LT1.save.json").write_text("{}", encoding="utf-8")

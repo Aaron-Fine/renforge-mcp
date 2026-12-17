@@ -50,24 +50,35 @@ def receipt_path(project_root: str | Path, path: str | Path) -> str:
     return _receipt_name(root, _receipt_target_under(root, path))
 
 
-def receipt_names(project_root: str | Path, targets: Iterable[Path]) -> list[str]:
+def receipt_root(project_root: str | Path) -> Path:
+    """Resolve ``project_root`` once, for :func:`receipt_target` and :func:`receipt_names` to share."""
+    return _resolve_or_absolute(Path(project_root).expanduser())
+
+
+def receipt_names(project_root: str | Path, targets: Iterable[Path], *, root: Path | None = None) -> list[str]:
     """Name ``targets`` that :func:`receipt_target` already resolved, without resolving them again.
 
     For a caller that must name exactly what it resolved once: a directory
     it also labels, or files it published under a resolved directory, whose
-    names a later link must not redirect.
+    names a later link must not redirect. ``root``, from :func:`receipt_root`,
+    is the root already resolved for that target, so a link retargeted in
+    between cannot make the two disagree.
     """
-    root = _resolve_or_absolute(Path(project_root).expanduser())
+    if root is None:
+        root = receipt_root(project_root)
     return [_receipt_name(root, Path(target)) for target in targets]
 
 
-def receipt_target(project_root: str | Path, path: str | Path) -> Path:
+def receipt_target(project_root: str | Path, path: str | Path, *, root: Path | None = None) -> Path:
     """Return the native path a receipt for ``path`` names: anchored and resolved alike.
 
     For a reply that labels a written directory beside its receipt, such as
     a save's ``savedir``, so the label and the receipt name the same place.
+    ``root`` is the project root from :func:`receipt_root`, resolved once.
     """
-    return _receipt_target_under(_resolve_or_absolute(Path(project_root).expanduser()), path)
+    if root is None:
+        root = receipt_root(project_root)
+    return _receipt_target_under(root, path)
 
 
 def _receipt_target_under(root: Path, path: str | Path) -> Path:
