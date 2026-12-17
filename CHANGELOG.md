@@ -88,6 +88,10 @@ versioning.
   listed `index` picks that entry among entries with the same caption.
 - `renforge_list_choices` returns the `observation_id` of the frame it listed
   the choices from, to send with a listed index to `renforge_select_choice`.
+- A guarded `renforge_select_choice`, or a `renforge_click_at` with a `frame`
+  descriptor, sent to a game whose bridge predates those guards (a process
+  `renforge_launch` reused) is refused with `GUARD_UNSUPPORTED` before it
+  reaches the game; the bridge's `ping` names the guards it checks.
 - `renforge_click_element` refuses a control listed as `covered` or with
   `clickable: false` with `UI element has no eligible click` instead of
   clicking through to whatever is on top, and returns `unlisted_receiver:

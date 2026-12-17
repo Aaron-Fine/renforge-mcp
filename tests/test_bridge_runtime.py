@@ -7407,3 +7407,10 @@ def test_overlay_input_is_chrome_and_the_line_is_still_dismissed(running_bridge)
     assert snapshot["controls"] == []
     assert len(snapshot["chrome"]) == 1
     assert snapshot["chrome"][0]["role"] == "input"
+
+
+def test_ping_names_the_guards_this_bridge_checks(running_bridge):
+    """The host refuses guarded requests to a bridge whose ping does not name them."""
+    capabilities = running_bridge.client.ping()["capabilities"]
+    assert "select_choice_guards" in capabilities
+    assert "click_at_frame_descriptor" in capabilities

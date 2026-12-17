@@ -677,7 +677,12 @@ coordinates. A string guard must be a source `frame_id`, not a resized image's
 identify the session (it starts again with each launch): pass
 `observation_id` or `session_id` with it. Given them, a choice on a changed
 game is refused with `stale`, and one on an unsettled screen with `unstable`;
-the refusal carries the current `observation`. Without a running game the
+the refusal carries the current `observation`. A game started before an
+upgrade (which `renforge_launch` can reuse) runs a bridge that cannot check
+these guards, or a `frame` descriptor given to `renforge_click_at`: the host
+refuses such a request with `GUARD_UNSUPPORTED` before sending it, and
+unguarded requests still work. Restart the game to load the current bridge.
+Without a running game the
 live tools answer `ok=false` with `code="NO_RUNNING_GAME"` (start one with
 `renforge_launch`), or `GAME_STARTING` while it starts (poll
 `renforge_launch_status`), rather than `bridge metadata failed validation`.

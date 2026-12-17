@@ -559,8 +559,13 @@ init python:
 
     # --- handlers: all run on the MAIN thread -----------------------------
 
+    # Request guards this bridge enforces. A bridge from before them ignores
+    # the guard fields and acts anyway, so the host sends a guarded request
+    # only to a bridge whose ping names its guard here.
+    _RENFORGE_CAPABILITIES = ("select_choice_guards", "click_at_frame_descriptor")
+
     def _renforge_h_ping(payload):
-        return {"ok": True, "pong": True}
+        return {"ok": True, "pong": True, "capabilities": builtins.list(_RENFORGE_CAPABILITIES)}
 
     def _renforge_h_get_metrics_handler(payload):
         return {"ok": True, "metrics": _renforge_h_get_metrics(payload)}
