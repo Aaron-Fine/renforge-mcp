@@ -1048,6 +1048,56 @@ def test_a_clipped_menu_button_that_wraps_its_item_runs_the_wrapper(running_brid
     assert record["enabled"] is True and record["menu_index"] == 0
 
 
+def test_a_clipped_choice_observation_changes_with_its_button_actions(running_bridge, monkeypatch):
+    """A redraw that changes the clipped button's other actions invalidates a guarded choice.
+
+    An equal rebuilt list (new objects, same values) keeps the observation.
+    """
+    import sys
+
+    globs = running_bridge.globs
+    renpy = running_bridge.renpy
+    monkeypatch.setattr(renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
+    ran = []
+
+    class SetVariable:
+        def __init__(self, name, value):
+            self.name, self.value = name, value
+
+        def __call__(self):
+            ran.append((self.name, self.value))
+
+    item_action = SetVariable("chose", "alpha")
+    owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
+    state = {"picked": 1}
+
+    def pairs_now(inventory=None):
+        button = types.SimpleNamespace(action=[SetVariable("picked", state["picked"]), item_action],
+                                       sensitive=None, is_sensitive=lambda: True)
+        pairs = []
+        globs["_renforge_add_unmatched_menu_entries"](
+            pairs, [(owner, 0, "Alpha choice", item_action)],
+            {"nodes": [(button, "screens", "story_menu", owner, ())]})
+        assigned = sys.modules["_renforge_runtime"].interaction.assign_control_ids([pairs[0][1]])
+        pairs[0][1].update(assigned[0])
+        return pairs, False
+
+    monkeypatch.setitem(globs, "_renforge_observe_focus_pairs", pairs_now)
+    renpy.display.behavior.run = lambda action: [each() for each in action][-1] if isinstance(action, list) else action()
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True, scene_lists=types.SimpleNamespace(layers={})))
+    renpy.display.interface.ongoing_transition = {}
+    sys.modules["_renforge_runtime"].bridge.observe_generation = 3
+    client = running_bridge.client
+
+    first = client.observe(screenshot=False)["observation_id"]
+    assert client.observe(screenshot=False)["observation_id"] == first
+    state["picked"] = 2
+    refused = client.select_choice(text="Alpha choice", observation_id=first)
+    assert refused["ok"] is False and refused["error"] == "stale", refused
+    assert ran == []
+
+
 def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
     """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
     renpy = running_bridge.renpy

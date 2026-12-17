@@ -541,7 +541,8 @@ unsettled screen they refuse with `unstable` and the current `observation`.
 A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
 `observation_id`. A matched menu button runs its whole action list, as a click
-on it would. `renforge_click_element` names the control's `action` in its
+on it would, and a clipped entry's `observation_id` changes when that list's
+other actions change (an equal rebuilt list keeps it). `renforge_click_element` names the control's `action` in its
 reply, and a quick save, quick load or rollback run this way emits its
 business event, as a pointer click does.
 When the action opens a nested interaction (a menu screen outside the game

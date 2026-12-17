@@ -2503,6 +2503,55 @@ init python:
             return item_action
         return _renforge_focus_action_value(focus)
 
+    def _renforge_action_fingerprint(value, item, depth=0):
+        """A JSON-ready summary of what an action does, equal for an equal rebuilt action.
+
+        Plain values (``SetVariable("picked", 1)``'s name and value) are kept;
+        ``item`` (the menu item's own action, identified by itself) is
+        ``"item"``; any other object is its class and its fields, a few
+        levels deep, then only its class. A list's object identity never
+        counts, so a redraw that rebuilds an equal list keeps the same
+        fingerprint.
+        """
+        if value is item:
+            return "item"
+        if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
+            return value
+        kind = getattr(type(value), "__module__", "") + "." + getattr(type(value), "__qualname__", "")
+        if depth >= 3:
+            return kind
+        if isinstance(value, builtins.dict):
+            entries = builtins.sorted(value.items(), key=lambda pair: builtins.str(pair[0]))[:32]
+            return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
+                           for key, entry in entries]]
+        if _renforge_observe_is_sequence(value):
+            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
+                           for entry in builtins.list(value)[:32]]]
+        if callable(value) and hasattr(value, "__code__"):
+            # A function (Function(on_choice)): which one, not its globals.
+            return kind + ":" + builtins.str(getattr(value, "__module__", "")) + "." + builtins.str(
+                getattr(value, "__qualname__", ""))
+        fields = getattr(value, "__dict__", None)
+        if not isinstance(fields, builtins.dict):
+            return kind
+        return [kind, _renforge_action_fingerprint(builtins.dict(fields), item, depth + 1)]
+
+    def _renforge_focus_identity_effects(focus):
+        """What a menu entry's click runs beside its item's action, fingerprinted; None otherwise.
+
+        A clipped entry has no widget whose identity changes on a redraw, so
+        a changed action list (``SetVariable("picked", 1)`` become ``2``)
+        must change the observation itself.
+        """
+        run = getattr(focus, "menu_action", None)
+        item = getattr(focus, "menu_item_action", None)
+        if run is None or item is None or run is item:
+            return None
+        try:
+            return _renforge_action_fingerprint(run, item)
+        except Exception:
+            return None
+
     def _renforge_with_focus_screen(focus, fn):
         """Run ``fn`` with the focus's screen pushed, then pop it.
 
@@ -6395,6 +6444,7 @@ init python:
             "lifecycle": reply["lifecycle"],
             "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
             "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
+            "effects": [_renforge_focus_identity_effects(focus) for focus, _record in pairs],
             "input_values": [getattr(getattr(focus, "widget", None), "content", None)
                              for focus, record in pairs if record.get("role") == "input"],
         }
