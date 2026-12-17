@@ -107,9 +107,11 @@ versioning.
   goes with the `observation_id` of the frame the menu was listed from (now
   in the bridge's `list_menu_choices` reply), so an index a vanished control
   shifted is refused as stale instead of selecting another control; autopilot
-  then lists the menu again and retries, up to three attempts. It ends a run
-  whose menu choice is refused, or whose menu changed meanwhile, and reports
-  it in `choice_errors`.
+  then lists the menu again and retries, up to three attempts. A retry
+  compares captions only: a changed caption ends the retries, but an action
+  changed behind an unchanged caption is not detected. It ends a run whose
+  menu choice is refused, or whose menu changed meanwhile, and reports it in
+  `choice_errors`.
 - `renforge_send_input` text replaces the focused input's text (a prefilled
   name included) and applies its allow/exclude/length filters; the reply
   carries `replaced: true`, and `text=""` clears the input. Text the input
