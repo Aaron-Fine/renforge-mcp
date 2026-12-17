@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from renforge.interaction import is_frame_descriptor
 from renforge.util.frames import (
     BRIDGE_REQUEST_MAX_BYTES,
     BRIDGE_RESPONSE_MAX_BYTES,
@@ -670,7 +671,7 @@ class BridgeClient:
         the coordinate space, so the combination is refused rather than one
         guard silently dropped.
         """
-        is_descriptor = isinstance(expected_frame_id, dict) and "original_width" in expected_frame_id
+        is_descriptor = is_frame_descriptor(expected_frame_id)
         if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
             return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
                                           "with expected_screenshot or expected_screenshot_hash"}

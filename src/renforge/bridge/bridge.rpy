@@ -3226,10 +3226,13 @@ init python:
         expected_screenshot = payload.get("expected_screenshot") or payload.get("expected_frame_id")
         screenshot_digest = None
         frame_data = None
-        # Only the delivered-image metadata has original_width; any other dict
-        # (sha256, frame_id, id or base64, with or without a width) is a hash guard.
+        # A dict with any delivered-image field (session_id, original_*,
+        # logical_*, scaled) is a descriptor and is validated whole, even with
+        # a field missing; any other dict (sha256, frame_id, id or base64,
+        # with or without a width) is a hash guard.
         descriptor = (expected_screenshot if isinstance(expected_screenshot, builtins.dict)
-                      and "original_width" in expected_screenshot else None)
+                      and _renforge_runtime.interaction.is_frame_descriptor(expected_screenshot)
+                      else None)
         if expected_screenshot not in (None, ""):
             frame_data = renpy.screenshot_to_bytes(None)
             if descriptor is not None:

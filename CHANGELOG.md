@@ -43,8 +43,8 @@ versioning.
   screens no longer hides an ending.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
-  possibly scaled, image, and a descriptor from another session or of another
-  capture size is refused.
+  possibly scaled, image, and a descriptor from another session, of another
+  capture size, or missing a field is refused.
 
 ### Changed
 

@@ -6706,7 +6706,10 @@ def test_delivered_frame_clicks_and_guards(running_bridge):
     count = len(running_bridge.renpy._clicks)
     for invalid in [dict(frame, session_id='wrong'), dict(frame, frame_id='0' * 64),
                     dict(frame, width=0), dict(frame, logical_width=900),
-                    dict(frame, original_width=200), dict(frame, height=True)]:
+                    dict(frame, original_width=200), dict(frame, height=True),
+                    # A descriptor that lost a field is still a descriptor, not a hash.
+                    {key: value for key, value in frame.items() if key != 'original_width'},
+                    {key: value for key, value in frame.items() if key != 'logical_height'}]:
         refused = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=invalid)
         assert refused['ok'] is False, refused
     for x, y in [(50, 10), (-0.1, 10), (10, float('inf'))]:
