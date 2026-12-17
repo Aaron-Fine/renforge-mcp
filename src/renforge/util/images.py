@@ -38,9 +38,15 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
                      "original_width": width, "original_height": height,
                      "scaled": False}
 
-    with Image.open(io.BytesIO(png)) as source:
-        image = source.convert("RGB")
-        original_width, original_height = image.size
+    try:
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+            # As for a small image: every chunk to IEND, with its CRC.
+            image.verify()
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as source:
+            image = source.convert("RGB")
+    except Exception as exc:
+        raise ValueError("not a whole PNG image: %s" % exc) from exc
+    original_width, original_height = image.size
     image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
     while True:
         output = io.BytesIO()

@@ -5487,7 +5487,7 @@ def test_input_prompt_is_the_text_as_drawn(running_bridge):
     """A prompt asks "(Leave blank for [hero_nick])"; the player sees the name."""
     renpy = running_bridge.renpy
     renpy.store.hero_nick = "Sam"
-    renpy.substitute = lambda value: value.replace("[hero_nick]", "Sam")
+    renpy.substitute = lambda value, **_kw: value.replace("[hero_nick]", "Sam")
     prompt = running_bridge.globs["_renforge_input_prompt"]
     node = types.SimpleNamespace(scope={"prompt": "{i}Nickname?{/i} (Leave blank for [hero_nick])"})
     assert prompt(node, None) == "Nickname? (Leave blank for Sam)"
@@ -5592,33 +5592,52 @@ def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, 
 
 
 @pytest.mark.parametrize("case,covered", [
-    ("overlay", True),      # a non-modal control drawn over it takes every point
-    ("itself", False),      # the engine hit test reaches it
-    ("child", False),       # a control inside it (a viewport's button) answers
-    ("nothing", False),     # no control at its points proves nothing
-    ("partly", False),      # the overlay takes some points, not all
-    ("clipped", False),     # clipped out of view: no drawn region to probe
-    ("no_render", False),   # without a completed render nothing is proven
+    ("overlay", True),          # a non-modal control drawn over it takes every point
+    ("itself", False),          # the engine hit test reaches it
+    ("child", False),           # a control inside it (a viewport's button) answers
+    ("child_listed_first", False),  # the same, with the child met first in the scene
+    ("nothing", False),         # no control at its points proves nothing
+    ("partly", False),          # the overlay takes some points, not all
+    ("clipped", False),         # clipped out of view: no drawn region to probe
+    ("no_render", False),       # without a completed render nothing is proven
+    ("masked_overlay", True),   # focus-masked, and the overlay takes every grid point
+    ("masked_reached", False),  # focus-masked: one grid point reaches its opaque part
+    ("masked_gaps", False),     # focus-masked: its gaps hit nothing
 ])
 def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
         running_bridge, monkeypatch, case, covered):
     """A semantic action is refused where a pointer click could not reach the control."""
     globs = running_bridge.globs
+    masked = case.startswith("masked")
     button, overlay, inner = (types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None))
                               for _ in range(3))
-    answer = {"overlay": ("displayable", overlay), "itself": ("displayable", button),
-              "child": ("displayable", inner), "nothing": "none", "partly": None, "clipped": ("displayable", overlay),
-              "no_render": "unavailable"}[case]
-    if case == "partly":
-        monkeypatch.setitem(globs, "_renforge_render_hit",
-                            lambda x, y: ("displayable", overlay) if x < 30 else "none")
-    else:
-        monkeypatch.setitem(globs, "_renforge_render_hit", lambda x, y: answer)
+    if masked:
+        button.style.focus_mask = True
+    button.child = inner
+    hits = {
+        "overlay": lambda x, y: ("displayable", overlay),
+        "itself": lambda x, y: ("displayable", button),
+        "child": lambda x, y: ("displayable", inner),
+        "child_listed_first": lambda x, y: ("displayable", inner),
+        "nothing": lambda x, y: "none",
+        "partly": lambda x, y: ("displayable", overlay) if x < 30 else "none",
+        "clipped": lambda x, y: ("displayable", overlay),
+        "no_render": lambda x, y: "unavailable",
+        "masked_overlay": lambda x, y: ("displayable", overlay),
+        # A small opaque patch between the fixed probe points.
+        "masked_reached": lambda x, y: ("displayable", button) if (22 <= x < 26 and 28 <= y < 32)
+                                       else ("displayable", overlay),
+        "masked_gaps": lambda x, y: "none",
+    }[case]
+    monkeypatch.setitem(globs, "_renforge_render_hit", hits)
     monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
-    inventory = {"nodes": [(button, "screens", "choice", None, ()),
-                           (inner, "screens", "choice", None, (id(button),)),
-                           (overlay, "overlay", "hud", None, ())],
-                 "geometry": {"available": True, "occurrences": {}, "modals": ()}}
+    nodes = [(button, "screens", "choice", None, ()), (inner, "screens", "choice", None, (id(button),)),
+             (overlay, "overlay", "hud", None, ())]
+    if case == "child_listed_first":
+        # A displayable shared with the screen's top level, met before its parent.
+        nodes = [(inner, "screens", "choice", None, ()), (button, "screens", "choice", None, ()),
+                 (overlay, "overlay", "hud", None, ())]
+    inventory = {"nodes": nodes, "geometry": {"available": True, "occurrences": {}, "modals": ()}}
     record = {"semantic": True, "enabled": True, "operations": ["click"]}
     if case != "clipped":
         record.update(visible=True, bounds={"x": 10, "y": 20, "width": 40, "height": 30})
@@ -6773,7 +6792,7 @@ def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_brid
     renpy.store.hero = types.SimpleNamespace(name="[povname] (thinking)")
     renpy.store.povname = "Sam"
     _running_say(renpy, monkeypatch, "hero")
-    renpy.substitute = lambda value: value.replace("[povname]", "Sam")
+    renpy.substitute = lambda value, **_kw: value.replace("[povname]", "Sam")
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="Hello [povname].")
     says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
@@ -6846,7 +6865,8 @@ def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, mo
     _running_say(renpy, monkeypatch, "speaker")
     calls = []
 
-    def substitute(value):
+    def substitute(value, translate=True):
+        assert translate is False  # the bridge checked the translated text
         calls.append(value)
         return value.replace("[pc.name!u]", "Sam").replace("[[", "[")
 
@@ -6882,7 +6902,7 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
     hero = Hero()
     hero.name = "Sam"
     renpy.store.pc, renpy.store.shifter, renpy.store.loud = hero, Shapeshifter(), Loud()
-    renpy.substitute = lambda value: value.replace("[pc.name]", "Sam")
+    renpy.substitute = lambda value, **_kw: value.replace("[pc.name]", "Sam")
     for name, expected in [("[pc.name]", "Sam"), ("[pc.title]", None), ("[shifter.name]", None),
                            ("[loud]", None), ("[nobody]", None)]:
         renpy.store.speaker = types.SimpleNamespace(name=name)
@@ -6895,6 +6915,49 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
             got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
         assert got == expected, name
     assert ran == []
+
+
+@pytest.mark.parametrize("through", ["callback", "observe"])
+@pytest.mark.parametrize("case", ["interpolate_scope", "translation"])
+def test_a_speaker_name_is_checked_as_renpy_would_interpolate_it(running_bridge, monkeypatch, through, case):
+    """The check reads ``store.interpolate`` first and the translated text, as Ren'Py does."""
+    renpy = running_bridge.renpy
+    ran = []
+
+    class Hero:
+        @property
+        def name(self):
+            ran.append("name")
+            return "Sir"
+
+    safe = types.SimpleNamespace(name="Sam")
+    renpy.store.pc = safe
+    store_dicts = dict(getattr(getattr(renpy, "python", None), "store_dicts", None) or {})
+    if case == "interpolate_scope":
+        # A store.interpolate pc shadows the store's, and its name is a property.
+        store_dicts["store.interpolate"] = {"pc": Hero()}
+        name = "[pc.name]"
+    else:
+        # The translation brings an expression the original text does not have.
+        store_dicts.pop("store.interpolate", None)
+        name = "[pc.name]"
+        monkeypatch.setattr(renpy, "translation", types.SimpleNamespace(
+            translate_string=lambda text, *_a, **_kw: "[next_name()]" if text == name else text), raising=False)
+    python = getattr(renpy, "python", None) or types.SimpleNamespace()
+    monkeypatch.setattr(python, "store_dicts", store_dicts, raising=False)
+    monkeypatch.setattr(renpy, "python", python, raising=False)
+    calls = []
+    renpy.substitute = lambda value, **_kw: calls.append(value) or value
+    renpy.store.speaker = types.SimpleNamespace(name=name)
+    if through == "callback":
+        _running_say(renpy, monkeypatch, "speaker")
+        renpy.config.all_character_callbacks[0]("begin", what="A line.")
+        says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+        got = says[-1]["who"]
+    else:
+        got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+    assert got is None
+    assert calls == [] and ran == []
 
 
 def test_delivered_frame_clicks_and_guards(running_bridge):

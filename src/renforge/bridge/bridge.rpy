@@ -2011,30 +2011,68 @@ init python:
             known[key] = {name: element[name] for name in ("bounds", "click_point", "covered", "clickable")}
 
 
-    def _renforge_semantic_intercepted(widget, element, inventory):
-        """Whether another control takes every probed point of a drawn semantic control.
+    # Hit tests over a focus-masked semantic control, whose opaque part the
+    # fixed probes can miss.
+    _RENFORGE_MASKED_PROBE_POINTS = 100
+
+
+    def _renforge_holds(outer, inner, limit=2000):
+        """Whether ``inner`` is ``outer`` or drawn inside it, whatever order the scene lists them in."""
+        stack = [outer]
+        seen = builtins.set()
+        while stack and len(seen) < limit:
+            node = stack.pop()
+            if node is inner:
+                return True
+            if node is None or id(node) in seen:
+                continue
+            seen.add(id(node))
+            sequence = getattr(node, "children", None)
+            if _renforge_observe_is_sequence(sequence):
+                stack.extend(sequence)
+            for attr in ("child", "raw_child", "target"):
+                child = getattr(node, attr, None)
+                if child is not None:
+                    stack.append(child)
+        return False
+
+
+    def _renforge_semantic_intercepted(widget, element):
+        """Whether another control takes the pointer wherever a drawn semantic control is.
 
         Only a control drawn on screen (``visible`` with ``bounds``, the part
-        a clip leaves) is probed, and a focus-masked one is not (its open
-        points are not the probe points). Every probe point must hit an
-        unrelated control: a hit on this control, a control inside it or one
-        that holds it, or a point that hits nothing (a custom control the hit
-        test does not answer for), a modal screen or no completed render,
-        proves nothing.
+        a clip leaves) is probed. A hit on this control, a control inside it
+        or one that holds it proves it reachable; no completed render proves
+        nothing. Unmasked, every probe point must hit an unrelated control (a
+        point that hits nothing or a modal screen proves nothing). A
+        focus-masked control is probed over a grid instead, since only its
+        opaque part takes the pointer: no grid point may reach it, and at least
+        one must hit an unrelated control.
         """
-        if element.get("visible") is not True or not element.get("bounds") or _renforge_has_focus_mask(widget):
+        bounds = element.get("bounds")
+        if element.get("visible") is not True or not bounds:
             return False
-        lineage = {}
-        for node, _layer, _name, _screen, parents in (inventory or {}).get("nodes", ()) or ():
-            lineage[id(node)] = parents
-        own = id(widget)
+        masked = _renforge_has_focus_mask(widget)
+        if masked:
+            x, y, w, h = (builtins.int(bounds[key]) for key in ("x", "y", "width", "height"))
+            if w <= 0 or h <= 0:
+                return False
+            step = max(4, int((w * h / float(_RENFORGE_MASKED_PROBE_POINTS)) ** 0.5) + 1)
+            points = [(px, py) for py in range(y + step // 2, y + h, step) for px in range(x + step // 2, x + w, step)]
+            points = _renforge_point_candidates(bounds) + points
+        else:
+            points = _renforge_point_candidates(bounds)
         others = False
-        for candidate in _renforge_point_candidates(element["bounds"]):
-            hit = _renforge_render_hit(*candidate)
+        for point in points:
+            hit = _renforge_render_hit(*point)
+            if hit == "unavailable":
+                return False
             if not isinstance(hit, tuple):
+                if masked:
+                    continue
                 return False
             other = hit[1]
-            if other is widget or own in lineage.get(id(other), ()) or id(other) in lineage.get(own, ()):
+            if other is widget or _renforge_holds(widget, other) or _renforge_holds(other, widget):
                 return False
             others = True
         return others
@@ -2061,7 +2099,7 @@ init python:
                 element["covered"] = bool(blocked)
                 element["clickable"] = enabled and not blocked
                 if (enabled and not blocked and widget is not None
-                        and _renforge_semantic_intercepted(widget, element, inventory)):
+                        and _renforge_semantic_intercepted(widget, element)):
                     # Drawn under another control that takes the pointer
                     # there: refused like a pointer click, which could not
                     # reach it. A clipped entry has no drawn region to probe.
@@ -4785,11 +4823,17 @@ init python:
         ``__format__``.
         """
         names = field.split(".")
+        # Ren'Py's own scope, in its order: store.interpolate, then the store.
+        scopes = []
+        store_dicts = getattr(getattr(renpy, "python", None), "store_dicts", None)
+        if isinstance(store_dicts, builtins.dict) and isinstance(store_dicts.get("store.interpolate"), builtins.dict):
+            scopes.append(store_dicts["store.interpolate"])
         try:
-            scope = builtins.vars(renpy.store)
+            scopes.append(builtins.vars(renpy.store))
         except Exception:
             return False
-        if names[0] not in scope:
+        scope = next((scope for scope in scopes if names[0] in scope), None)
+        if scope is None:
             return False
         value = scope[names[0]]
         for name in names[1:]:
@@ -4859,12 +4903,26 @@ init python:
         """
         if not isinstance(text, builtins.str):
             return text
+        # Ren'Py translates before it interpolates, and a translation can
+        # bring its own interpolations: check the translated text, then
+        # substitute it untranslated.
+        translate = getattr(getattr(renpy, "translation", None), "translate_string", None)
+        if callable(translate):
+            try:
+                translated = translate(text)
+            except Exception:
+                translated = None
+            if isinstance(translated, builtins.str):
+                text = translated
         if not _renforge_plain_interpolation(text):
             return None
         substitute = getattr(renpy, "substitute", None)
         if callable(substitute):
             try:
-                return substitute(text)
+                return substitute(text, translate=False)
+            except TypeError:
+                # A Ren'Py without translate=False would translate again.
+                return None
             except Exception:
                 pass
         return text
