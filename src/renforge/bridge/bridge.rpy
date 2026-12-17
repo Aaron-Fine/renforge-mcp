@@ -4809,8 +4809,8 @@ init python:
 
         Each step must be a store variable or an instance attribute stored in
         the object's own ``__dict__``: a class attribute may be a property,
-        and a class with its own Python ``__getattribute__`` or
-        ``__getattr__`` computes the value. The value must be a ``str``, ``int``, ``float`` or
+        and a class with its own Python ``__getattribute__``, ``__getattr__``
+        or ``__dict__`` computes the value. The value must be a ``str``, ``int``, ``float`` or
         ``bool``, since formatting any other object calls its ``__str__`` or
         ``__format__``.
         """
@@ -4831,6 +4831,9 @@ init python:
         for name in names[1:]:
             kind = builtins.type(value)
             slot = builtins.type(builtins.object.__getattribute__)
+            # The C descriptors a class with instance attributes has for
+            # ``__dict__``; a class may replace them with a property.
+            plain_dict = (types.GetSetDescriptorType, types.MemberDescriptorType)
             for klass in kind.__mro__:
                 if klass is builtins.object:
                     continue
@@ -4838,7 +4841,8 @@ init python:
                 # A C type's own slot (types.SimpleNamespace before Python
                 # 3.13) runs no Python; a Python-level one may.
                 if name in own or "__getattr__" in own or (
-                        "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot):
+                        "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
+                        "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
                     return False
             try:
                 fields = builtins.vars(value)

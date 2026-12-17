@@ -6859,6 +6859,19 @@ def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, mo
     assert calls == ([] if expected is None else [name])
 
 
+def _speaker_through_observe(running_bridge):
+    """The speaker observe reports for a say screen that passes only ``what``: its store fallback."""
+    renpy = running_bridge.renpy
+    renpy.store._last_say_who = "speaker"
+    node = types.SimpleNamespace(screen_name=("say", None), layer="screens", hiding=False,
+                                 scope={"what": "A line."}, widgets={})
+    try:
+        line = running_bridge.globs["_renforge_observe_dialogue"]([node], "dismiss")
+    finally:
+        del renpy.store._last_say_who
+    return line["who"]
+
+
 @pytest.mark.parametrize("through", ["callback", "observe"])
 def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge, monkeypatch, through):
     """``[pc.name]`` reads data; a property, ``__getattr__`` or a non-data value runs game code."""
@@ -6881,12 +6894,19 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
             ran.append("str")
             return "Loud"
 
+    class Hidden:
+        @property
+        def __dict__(self):
+            ran.append("__dict__")
+            return {"name": "Sam"}
+
     hero = Hero()
     hero.name = "Sam"
     renpy.store.pc, renpy.store.shifter, renpy.store.loud = hero, Shapeshifter(), Loud()
+    renpy.store.hidden = Hidden()
     renpy.substitute = lambda value, **_kw: value.replace("[pc.name]", "Sam")
     for name, expected in [("[pc.name]", "Sam"), ("[pc.title]", None), ("[shifter.name]", None),
-                           ("[loud]", None), ("[nobody]", None)]:
+                           ("[loud]", None), ("[nobody]", None), ("[hidden.name]", None)]:
         renpy.store.speaker = types.SimpleNamespace(name=name)
         if through == "callback":
             _running_say(renpy, monkeypatch, "speaker")
@@ -6894,7 +6914,7 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
             says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
             got = says[-1]["who"]
         else:
-            got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+            got = _speaker_through_observe(running_bridge)
         assert got == expected, name
     assert ran == []
 
@@ -6937,7 +6957,7 @@ def test_a_speaker_name_is_checked_as_renpy_would_interpolate_it(running_bridge,
         says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
         got = says[-1]["who"]
     else:
-        got = running_bridge.globs["_renforge_character_display_name"](renpy.store.speaker)
+        got = _speaker_through_observe(running_bridge)
     assert got is None
     assert calls == [] and ran == []
 
