@@ -3266,16 +3266,17 @@ init python:
     def _renforge_screenshot_guard_matches(expected, data):
         """Whether ``expected`` names the capture ``data``, and the capture's SHA-256.
 
-        ``expected`` is a hash, base64 PNG or bytes, or a dict holding one; an
-        observation frame descriptor's ``frame_id`` comes first.
+        ``expected`` is a hash, base64 PNG or bytes, or a dict holding one:
+        ``sha256`` first, then ``hash``, ``frame_id`` (an observation frame
+        descriptor, which carries no ``sha256``), ``id`` and ``base64``.
         """
         digest = hashlib.sha256(data).hexdigest()
         if isinstance(expected, builtins.dict):
             expected = expected.get(
-                "frame_id",
+                "sha256",
                 expected.get(
-                    "sha256",
-                    expected.get("hash", expected.get("id", expected.get("base64"))),
+                    "hash",
+                    expected.get("frame_id", expected.get("id", expected.get("base64"))),
                 ),
             )
         if isinstance(expected, bytes):

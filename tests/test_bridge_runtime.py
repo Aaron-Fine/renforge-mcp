@@ -2926,6 +2926,23 @@ def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running
     assert len(running_bridge.renpy._clicks) == count
 
 
+def test_click_at_hash_guard_dict_reads_sha256_before_frame_id(running_bridge):
+    """As before observe: a guard object's ``sha256`` governs when it also has a ``frame_id``."""
+    frame_hash = running_bridge.client.screenshot_hash()
+    stale = "0" * 64
+    allowed = running_bridge.client.click_at(
+        123, 77, expected_screenshot={"sha256": frame_hash, "frame_id": stale})
+    assert allowed["ok"] is True, allowed
+    count = len(running_bridge.renpy._clicks)
+    refused = running_bridge.client.click_at(
+        123, 77, expected_screenshot={"sha256": stale, "frame_id": frame_hash})
+    assert refused["ok"] is False, refused
+    assert len(running_bridge.renpy._clicks) == count
+    # A frame descriptor carries frame_id alone, which still guards.
+    framed = running_bridge.client.click_at(123, 77, expected_screenshot={"frame_id": frame_hash})
+    assert framed["ok"] is True, framed
+
+
 def test_click_at_translates_screenshot_pixels_to_logical_coordinates(running_bridge):
     image_module = pytest.importorskip("PIL.Image", reason="Pillow not installed")
     import io
