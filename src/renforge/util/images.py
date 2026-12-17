@@ -3,11 +3,36 @@ from __future__ import annotations
 
 import io
 import struct
+import zlib
 
 MCP_PNG_MAX_BYTES = 384 * 1024
 
-# IEND has no data, so its whole chunk is fixed: length 0, type, CRC-32 of "IEND".
-_PNG_IEND = b"\x00\x00\x00\x00IEND\xaeB`\x82"
+
+def _check_png_chunks(png: bytes) -> None:
+    """Raise ValueError unless every chunk is whole with a correct CRC, and the
+    first IEND is empty and ends the data.
+
+    Pillow stops at the IEND type without reading its CRC, so a cut or damaged
+    end chunk passes verify(), load() and convert().
+    """
+    offset = 8
+    while True:
+        if offset + 12 > len(png):
+            raise ValueError("not a whole PNG image: data ends inside a chunk, before IEND")
+        length, kind = struct.unpack(">I4s", png[offset:offset + 8])
+        end = offset + 12 + length
+        if end > len(png):
+            raise ValueError("not a whole PNG image: chunk %r is cut short" % kind)
+        (crc,) = struct.unpack(">I", png[end - 4:end])
+        if zlib.crc32(png[offset + 4:end - 4]) != crc:
+            raise ValueError("not a whole PNG image: chunk %r has a bad CRC" % kind)
+        if kind == b"IEND":
+            if length:
+                raise ValueError("not a whole PNG image: IEND has data")
+            if end != len(png):
+                raise ValueError("not a whole PNG image: %d bytes after IEND" % (len(png) - end))
+            return
+        offset = end
 
 
 def bounded_png(png: bytes) -> tuple[bytes, dict]:
@@ -25,10 +50,7 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
 
     if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
         raise ValueError("not a PNG image")
-    if not png.endswith(_PNG_IEND):
-        # Pillow stops at the IEND type and does not read its CRC, so a cut or
-        # damaged end chunk passes verify(), load() and convert().
-        raise ValueError("not a whole PNG image: no intact IEND chunk at its end")
+    _check_png_chunks(png)
     if len(png) <= MCP_PNG_MAX_BYTES:
         try:
             with Image.open(io.BytesIO(png), formats=["PNG"]) as image:

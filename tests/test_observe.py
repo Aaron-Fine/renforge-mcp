@@ -587,7 +587,8 @@ def test_apply_screenshot_rejects_a_large_png_cut_before_its_end():
 
 
 @pytest.mark.parametrize("size", ["small", "large"])
-@pytest.mark.parametrize("damage", ["crc_cut", "crc_flipped", "trailing_bytes"])
+@pytest.mark.parametrize("damage", ["crc_cut", "crc_flipped", "trailing_bytes",
+                                    "bad_iend_then_good", "second_iend"])
 def test_bounded_png_refuses_a_damaged_end_chunk(size, damage):
     """Pillow does not check IEND's CRC, so a cut or damaged end is caught first."""
     import io
@@ -601,10 +602,14 @@ def test_bounded_png_refuses_a_damaged_end_chunk(size, damage):
     Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(output, format="PNG")
     png = output.getvalue()
     assert (len(png) > MCP_PNG_MAX_BYTES) == (size == "large")
+    iend = png[-12:]
     damaged = {"crc_cut": png[:-4],
                "crc_flipped": png[:-1] + bytes([png[-1] ^ 1]),
-               "trailing_bytes": png + b"\x00"}[damage]
-    with pytest.raises(ValueError, match="IEND"):
+               "trailing_bytes": png + b"\x00",
+               # A corrupt IEND hidden before an intact one: the first IEND counts.
+               "bad_iend_then_good": png[:-1] + bytes([png[-1] ^ 1]) + iend,
+               "second_iend": png + iend}[damage]
+    with pytest.raises(ValueError, match="IEND|CRC|cut"):
         bounded_png(damaged)
     data, meta = bounded_png(png)
     if size == "small":
