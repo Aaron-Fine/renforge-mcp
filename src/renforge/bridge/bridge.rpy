@@ -2612,19 +2612,25 @@ init python:
         kind = getattr(type(value), "__module__", "") + "." + getattr(type(value), "__qualname__", "")
         if depth >= 3:
             return kind
+        # dict's, list's and tuple's own methods, and fields read only from
+        # a plain __dict__: a game class's overrides or properties could run
+        # game code while observing.
         if isinstance(value, builtins.dict):
-            entries = builtins.sorted(value.items(), key=lambda pair: builtins.str(pair[0]))[:32]
+            entries = builtins.sorted(builtins.dict.items(value), key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
-        if _renforge_observe_is_sequence(value):
+        if isinstance(value, builtins.list):
             return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
-                           for entry in builtins.list(value)[:32]]]
-        if callable(value) and hasattr(value, "__code__"):
+                           for entry in builtins.list.__getitem__(value, builtins.slice(0, 32))]]
+        if isinstance(value, builtins.tuple):
+            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
+                           for entry in builtins.tuple.__getitem__(value, builtins.slice(0, 32))]]
+        if isinstance(value, (types.FunctionType, types.MethodType)):
             # A function (Function(on_choice)): which one, not its globals.
             return kind + ":" + builtins.str(getattr(value, "__module__", "")) + "." + builtins.str(
                 getattr(value, "__qualname__", ""))
-        fields = getattr(value, "__dict__", None)
-        if not isinstance(fields, builtins.dict):
+        fields = _renforge_plain_vars(value)
+        if fields is None:
             return kind
         return [kind, _renforge_action_fingerprint(builtins.dict(fields), item, depth + 1)]
 
@@ -4824,14 +4830,12 @@ init python:
             return text
         return None
 
-    def _renforge_plain_field(value, name):
-        """``(True, value.name)`` when it is an instance field read without running game code, else ``(False, None)``.
+    def _renforge_plain_vars(value, name=None):
+        """``value``'s own ``__dict__``, read without running game code, or None.
 
-        The field must be stored in the object's own ``__dict__``: a class
-        attribute may be a property, and a class with its own Python
-        ``__getattribute__``, ``__getattr__`` or ``__dict__`` computes the
-        value. ``__dict__`` itself is read only once the class is known not to
-        replace it.
+        None when its class (or a base) has its own Python
+        ``__getattribute__`` or ``__getattr__``, replaces ``__dict__``, or
+        defines ``name`` (which may be a property).
         """
         kind = builtins.type(value)
         slot = builtins.type(builtins.object.__getattribute__)
@@ -4844,15 +4848,27 @@ init python:
             own = builtins.vars(klass)
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
-            if name in own or "__getattr__" in own or (
+            if (name is not None and name in own) or "__getattr__" in own or (
                     "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
                     "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
-                return False, None
+                return None
         try:
             fields = builtins.vars(value)
         except TypeError:
-            return False, None
-        if not isinstance(fields, builtins.dict) or name not in fields:
+            return None
+        return fields if isinstance(fields, builtins.dict) else None
+
+
+    def _renforge_plain_field(value, name):
+        """``(True, value.name)`` when it is an instance field read without running game code, else ``(False, None)``.
+
+        The field must be stored in the object's own ``__dict__``: a class
+        attribute may be a property, and a class with its own Python
+        ``__getattribute__``, ``__getattr__`` or ``__dict__`` computes the
+        value (``_renforge_plain_vars``).
+        """
+        fields = _renforge_plain_vars(value, name)
+        if fields is None or name not in fields:
             return False, None
         return True, fields[name]
 
