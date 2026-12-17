@@ -542,7 +542,11 @@ A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
 `observation_id`. A matched menu button runs its whole action list, as a click
 on it would, and a clipped entry's `observation_id` changes when that list's
-other actions change (an equal rebuilt list keeps it). `renforge_click_element` names the control's `action` in its
+other actions change in a way their fingerprint records (an equal rebuilt list
+keeps it). The fingerprint keeps plain values and object fields a few levels
+deep, then only the class, so a change deeper than that (a list-valued field
+of a sibling action going from `[1]` to `[2]`) can leave the
+`observation_id` unchanged. `renforge_click_element` names the control's `action` in its
 reply, and a quick save, quick load or rollback run this way emits its
 business event, as a pointer click does.
 When the action opens a nested interaction (a menu screen outside the game
