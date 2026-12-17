@@ -84,8 +84,8 @@ Refs #115 (item 3, the agent play loop).
 
 ## Validation
 
-- `python -m compileall src tests`: CI: pending TODO(fill)
-- `python -m pytest -q`: CI: pending TODO(fill)
+- `python -m compileall src tests`: passed
+- `python -m pytest -q`: 2035 passed, 79 skipped (fork CI, Python 3.12 on Linux)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - five new real-engine tests in `test_integration_sdk.py`: act edits an
@@ -94,10 +94,11 @@ Refs #115 (item 3, the agent play loop).
     and returns the next stable line; terminal boundaries (a custom screen, a
     clean exit, a non-zero exit) do not count as story endings; the play loop
     reaches a gate, refuses a stale choice, marks repeated lines, and chooses.
-- CI on the fork at e14c614: TODO(fill). At c8412f9, before the merge of PR
-  7's last commit, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
+- CI on the fork at 236fb9d: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+  engine integration job (Ren'Py 8.5.3) passed. At c8412f9, before the merges of PR
+  7's later commits, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
   and the engine integration job (Ren'Py 8.5.3) passed.
-- macOS: TODO(fill)
+- macOS: passed at 236fb9d.
 
 ## User-facing changes
 

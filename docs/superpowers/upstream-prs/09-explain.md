@@ -76,18 +76,19 @@ Refs #115 (item 3, the agent play loop).
 
 ## Validation
 
-- `python -m compileall src tests`: CI: pending TODO(fill)
-- `python -m pytest -q`: CI: pending TODO(fill)
+- `python -m compileall src tests`: passed
+- `python -m pytest -q`: 1945 passed, 73 skipped (fork CI, Python 3.12 on Linux)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - a new real-engine test in `test_integration_sdk.py` compiles a game,
     removes its `.rpy` files, and checks the label index, a label's menu
     conditions, bounded variable reads, and the conditions traced for a
     control on a used screen and inside a tuple `for` loop.
-- CI on the fork at 50fee50: TODO(fill). At dd12e08, before the merge of PR
-  7's last commit, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
+- CI on the fork at 2517a2e: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+  engine integration job (Ren'Py 8.5.3) passed. At dd12e08, before the merges of PR
+  7's later commits, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
   and the engine integration job (Ren'Py 8.5.3) passed.
-- macOS: TODO(fill)
+- macOS: passed at 2517a2e.
 
 ## User-facing changes
 
