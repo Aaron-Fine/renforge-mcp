@@ -6889,16 +6889,75 @@ def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, mo
     assert calls == ([] if expected is None else [name])
 
 
-def _speaker_through_observe(running_bridge):
-    """The speaker observe reports for a say screen that passes only ``what``: its store fallback."""
+@pytest.mark.parametrize("recorded,expected", [
+    ("this_line", "Aside"),   # the callback recorded the line on screen with its speaker
+    ("stale", None),          # the recorded line ended: its speaker is not this one's
+    ("unknown", None),        # a Python-driven say: the line was not recorded
+    ("none", None),           # nothing recorded yet
+])
+def test_a_say_screen_with_only_what_takes_the_recorded_speaker_of_its_own_line(
+        running_bridge, recorded, expected):
+    """_last_say_who still names Hero after Aside speaks with record_say=False."""
     renpy = running_bridge.renpy
-    renpy.store._last_say_who = "speaker"
+    bridge = running_bridge.globs["_renforge_runtime"].bridge
+    saved = (bridge.last_say, bridge.last_who, getattr(bridge, "say_unknown", False),
+             getattr(bridge, "say_stale_from", None), getattr(bridge, "observe_generation", 0))
+    bridge.last_say, bridge.last_who, bridge.say_unknown, bridge.say_stale_from = "An aside.", "Aside", False, None
+    bridge.observe_generation = 5
+    if recorded == "stale":
+        bridge.say_stale_from = 5
+    elif recorded == "unknown":
+        bridge.last_say, bridge.say_unknown = None, True
+    elif recorded == "none":
+        bridge.last_say, bridge.last_who = None, None
+    renpy.store._last_say_who = "hero"
+    renpy.store.hero = "Hero"  # a plain string sayer names itself
     node = types.SimpleNamespace(screen_name=("say", None), layer="screens", hiding=False,
-                                 scope={"what": "A line."}, widgets={})
+                                 scope={"what": "An aside."}, widgets={})
     try:
         line = running_bridge.globs["_renforge_observe_dialogue"]([node], "dismiss")
     finally:
         del renpy.store._last_say_who
+        del renpy.store.hero
+        (bridge.last_say, bridge.last_who, bridge.say_unknown,
+         bridge.say_stale_from, bridge.observe_generation) = saved
+    assert line == {"who": expected, "what": "An aside."}
+
+
+def test_a_rendered_speaker_name_is_not_substituted_again(running_bridge, monkeypatch):
+    """The who widget shows a literal "[hero]": that is the name, not the variable's value."""
+    renpy = running_bridge.renpy
+    globs = running_bridge.globs
+    who_widget, what_widget = object(), object()
+    rendered = {id(who_widget): "[hero]", id(what_widget): "A line."}
+    monkeypatch.setitem(globs, "_renforge_observe_text_string",
+                        lambda node, max_chars=None: rendered.get(id(node)))
+    monkeypatch.setattr(renpy, "substitute", lambda value, **_kw: value.replace("[hero]", "Sam"), raising=False)
+    renpy.store.hero = "Sam"
+    node = types.SimpleNamespace(screen_name=("say", None), layer="screens", hiding=False,
+                                 scope={"who": "[hero]", "what": "A line."},
+                                 widgets={"who": who_widget, "what": what_widget})
+    try:
+        line = globs["_renforge_observe_dialogue"]([node], "dismiss")
+    finally:
+        del renpy.store.hero
+    assert line == {"who": "[hero]", "what": "A line."}
+
+
+def _speaker_through_observe(running_bridge):
+    """The speaker observe reports from the store, with no say screen and no recorded line (8.0-8.2)."""
+    renpy = running_bridge.renpy
+    bridge = running_bridge.globs["_renforge_runtime"].bridge
+    saved = (bridge.last_say, getattr(bridge, "say_unknown", False), getattr(bridge, "say_stale_from", None))
+    bridge.last_say, bridge.say_unknown, bridge.say_stale_from = None, False, None
+    renpy.store._last_say_who = "speaker"
+    renpy.store._last_say_what = "A line."
+    try:
+        line = running_bridge.globs["_renforge_observe_dialogue"]([], "dismiss")
+    finally:
+        del renpy.store._last_say_who
+        del renpy.store._last_say_what
+        bridge.last_say, bridge.say_unknown, bridge.say_stale_from = saved
     return line["who"]
 
 

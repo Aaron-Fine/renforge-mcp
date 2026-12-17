@@ -5206,9 +5206,23 @@ init python:
             return _renforge_display_name(getattr(bridge, "last_who", None))
 
         if scoped_who_set or scoped_what is not None:
-            # A say screen that passes who=None is the narrator. Do not reuse
-            # the previous speaker. A screen with only `what` still can.
-            who = _renforge_display_name(scoped_who) if scoped_who_set else speaker_from_store()
+            if scoped_who_set:
+                # A say screen that passes who=None is the narrator. A name
+                # read from the rendered who widget is already what the
+                # player sees: substituting it again would turn a literal
+                # "[hero]" into the variable's value.
+                who = scoped_who if who_plain else _renforge_display_name(scoped_who)
+            elif (bridge is not None and isinstance(getattr(bridge, "last_say", None), builtins.str)
+                    and not getattr(bridge, "say_unknown", False) and not _renforge_say_is_stale(bridge)):
+                # A screen with only `what`: the say callback recorded this
+                # line's own speaker with it. _last_say_who can still name the
+                # previous line's after a record_say=False sayer.
+                who = getattr(bridge, "last_who", None)
+                if not isinstance(who, builtins.str):
+                    who = None
+            else:
+                # The recorded line is not this one: the speaker is unknown.
+                who = None
             who_plain = who_plain and scoped_who_set
             what = scoped_what
         else:
