@@ -1035,17 +1035,19 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
 # SDL's "No available video device" and "Couldn't open X11 display" are in
 # the SDL that Ren'Py 8.0 to 8.6 bundle (librenpython); the first is what
 # log.txt shows with an unreachable DISPLAY.
+# SDL says "<driver> not available" when SDL_VIDEODRIVER pins a driver that
+# cannot start, and Ren'Py logs that too.
 # "open display" must end the phrase: a game's own log line such as
 # "Couldn't open display settings file" is not a display failure.
 _DISPLAY_FAILURE: Final = re.compile(
-    r"no available video device|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display")
+    r"no available video device|(?:x11|wayland|kmsdrm) not available"
+    r"|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display")
 # What a game that exits for that reason prints, matched as phrases: a
 # traceback through renpy/display/ names those words in its frames whatever
-# the game's own error was. SDL says "<driver> not available" for a requested
-# video driver it lacks; Ren'Py raises "Could not set video mode." once every
-# renderer has failed (renpy/display/core.py).
+# the game's own error was. Ren'Py raises "Could not set video mode." once
+# every renderer has failed (renpy/display/core.py).
 _DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + (
-    r"|could not set video mode|(?:x11|wayland) not available|connect to (?:the )?wayland display"))
+    r"|could not set video mode|connect to (?:the )?wayland display"))
 
 
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:

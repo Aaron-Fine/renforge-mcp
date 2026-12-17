@@ -2884,7 +2884,9 @@ def test_a_parse_error_is_found_after_the_ping_even_beside_a_fresh_traceback(mon
     # A game's own log line about its display settings is not a display that failed to open.
     ("Couldn't open display settings file\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
     ("renpy.pygame.error.error: Couldn't open X11 display\n", "DISPLAY_START_FAILED", "could not open its display"),
-], ids=["no-video-device", "unknown-renderer", "display-settings-message", "x11-display"])
+    # SDL's wording when SDL_VIDEODRIVER pins a driver that cannot start.
+    ("pygame.error: x11 not available\n", "DISPLAY_START_FAILED", "could not open its display"),
+], ids=["no-video-device", "unknown-renderer", "display-settings-message", "x11-display", "pinned-driver"])
 def test_a_display_that_never_opened_is_told_apart_from_the_games_error(
     monkeypatch, tmp_path: Path, log: str, code: str, message: str
 ) -> None:
