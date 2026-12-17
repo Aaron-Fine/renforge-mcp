@@ -7036,6 +7036,50 @@ def test_a_speaker_name_never_runs_a_getter_to_read_its_variable(running_bridge,
     assert ran == []
 
 
+def test_an_action_fingerprint_runs_no_game_code(running_bridge):
+    """A menu entry's action list is fingerprinted from plain fields only."""
+    fingerprint = running_bridge.globs["_renforge_action_fingerprint"]
+    ran = []
+
+    class SetVariable:
+        def __init__(self, name, value):
+            self.name, self.value = name, value
+
+    class Hidden:
+        @property
+        def __dict__(self):
+            ran.append("__dict__")
+            return {}
+
+    class Shapeshifter:
+        def __getattr__(self, name):
+            ran.append(name)
+            return "x"
+
+    class LoudDict(dict):
+        def items(self):
+            ran.append("items")
+            return []
+
+    class LoudList(list):
+        def __iter__(self):
+            ran.append("iter")
+            return iter([])
+
+        def __getitem__(self, index):
+            ran.append("getitem")
+            return []
+
+    item = object()
+    plain = fingerprint([SetVariable("picked", 1), item], item)
+    assert plain == fingerprint([SetVariable("picked", 1), item], item)
+    assert plain != fingerprint([SetVariable("picked", 2), item], item)
+    loud = LoudList([LoudDict(a=1), Hidden(), Shapeshifter(), item])
+    shown = fingerprint(loud, item)
+    assert ran == []
+    assert shown[1][0][1] == [["a", 1]] and shown[1][3] == "item"
+
+
 def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(running_bridge, monkeypatch):
     """A dynamic name's dotted path and a Character's own fields are read as plain data only."""
     renpy = running_bridge.renpy
