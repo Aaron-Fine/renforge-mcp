@@ -497,11 +497,13 @@ def _acting_hotspot(running_bridge, monkeypatch):
 
 
 def _semantic_hotspot_under(running_bridge, monkeypatch, focus_at_point):
-    """A custom semantic control at (0, 100, 60x40) and the engine hit test given."""
-    _acting_hotspot(running_bridge, monkeypatch)
+    """A custom semantic control at (0, 100, 60x40) and the engine hit test given; its action's runs go in ``runs``."""
+    runs = _acting_hotspot(running_bridge, monkeypatch)
     running_bridge.renpy.display.render.screen_render.focus_at_point = focus_at_point
     running_bridge.renpy._moves[:] = []
-    return running_bridge.client.list_ui_elements()[0]
+    element = running_bridge.client.list_ui_elements()[0]
+    element["runs"] = runs
+    return element
 
 
 def test_hovering_a_semantic_control_avoids_a_point_another_control_takes(running_bridge, monkeypatch):
@@ -515,13 +517,19 @@ def test_hovering_a_semantic_control_avoids_a_point_another_control_takes(runnin
 
 
 def test_hovering_a_semantic_control_another_control_covers_is_refused(running_bridge, monkeypatch):
-    """Another control takes every probe point: the hover is refused and the pointer stays put."""
+    """Another control takes every probe point: the control is covered, the hover refused, the pointer stays put.
+
+    Its action is not run either: a pointer click there would reach the other control.
+    """
     upper = object()
     element = _semantic_hotspot_under(running_bridge, monkeypatch, lambda x, y, _screen: (upper, None, None))
-    assert element["clickable"] is True  # its action can still run
+    assert element["covered"] is True and element["clickable"] is False
     hovered = running_bridge.client.hover_element(id=element["id"])
-    assert hovered.get("ok") is False and hovered["error"] == "UI element has no pointer target", hovered
+    assert hovered.get("ok") is False, hovered
     assert running_bridge.renpy._moves == []
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked.get("ok") is False, clicked
+    assert element["runs"] == []
 
 
 def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, monkeypatch):

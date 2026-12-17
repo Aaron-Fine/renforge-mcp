@@ -538,6 +538,10 @@ current menu action whose button viewport clipping hides is still listed by
 `renforge_click_element` run such a semantic control's action rather than
 moving the pointer (`via="action"`), once the screen is settled; on an
 unsettled screen they refuse with `unstable` and the current `observation`.
+A drawn semantic control that another control takes the pointer over (a
+non-modal overlay) is refused as covered, as a pointer click there would not
+reach it; an entry clipped out of view has no drawn region to check and still
+runs.
 A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
 `observation_id`. A matched menu button runs its whole action list, as a click

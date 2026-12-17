@@ -2011,6 +2011,35 @@ init python:
             known[key] = {name: element[name] for name in ("bounds", "click_point", "covered", "clickable")}
 
 
+    def _renforge_semantic_intercepted(widget, element, inventory):
+        """Whether another control takes every probed point of a drawn semantic control.
+
+        Only a control drawn on screen (``visible`` with ``bounds``, the part
+        a clip leaves) is probed, and a focus-masked one is not (its open
+        points are not the probe points). Every probe point must hit an
+        unrelated control: a hit on this control, a control inside it or one
+        that holds it, or a point that hits nothing (a custom control the hit
+        test does not answer for), a modal screen or no completed render,
+        proves nothing.
+        """
+        if element.get("visible") is not True or not element.get("bounds") or _renforge_has_focus_mask(widget):
+            return False
+        lineage = {}
+        for node, _layer, _name, _screen, parents in (inventory or {}).get("nodes", ()) or ():
+            lineage[id(node)] = parents
+        own = id(widget)
+        others = False
+        for candidate in _renforge_point_candidates(element["bounds"]):
+            hit = _renforge_render_hit(*candidate)
+            if not isinstance(hit, tuple):
+                return False
+            other = hit[1]
+            if other is widget or own in lineage.get(id(other), ()) or id(other) in lineage.get(own, ()):
+                return False
+            others = True
+        return others
+
+
     def _renforge_mark_coverage(elements, inventory=None):
         """Ask the engine's click hit test which controls a click would reach.
 
@@ -2031,6 +2060,14 @@ init python:
                            if inventory is not None and owner is not None else None)
                 element["covered"] = bool(blocked)
                 element["clickable"] = enabled and not blocked
+                if (enabled and not blocked and widget is not None
+                        and _renforge_semantic_intercepted(widget, element, inventory)):
+                    # Drawn under another control that takes the pointer
+                    # there: refused like a pointer click, which could not
+                    # reach it. A clipped entry has no drawn region to probe.
+                    element["covered"] = True
+                    element["clickable"] = False
+                    element["coverage_reason"] = "another control takes the pointer over this one"
                 continue
             hits = []
             point = None

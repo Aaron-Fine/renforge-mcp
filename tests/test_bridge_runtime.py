@@ -5573,6 +5573,44 @@ def test_a_masked_button_on_its_own_modal_screen_is_not_covered(running_bridge, 
     assert blocked["covered"] is True and blocked["clickable"] is False
 
 
+@pytest.mark.parametrize("case,covered", [
+    ("overlay", True),      # a non-modal control drawn over it takes every point
+    ("itself", False),      # the engine hit test reaches it
+    ("child", False),       # a control inside it (a viewport's button) answers
+    ("nothing", False),     # no control at its points proves nothing
+    ("partly", False),      # the overlay takes some points, not all
+    ("clipped", False),     # clipped out of view: no drawn region to probe
+    ("no_render", False),   # without a completed render nothing is proven
+])
+def test_a_semantic_control_under_a_control_that_takes_the_pointer_is_covered(
+        running_bridge, monkeypatch, case, covered):
+    """A semantic action is refused where a pointer click could not reach the control."""
+    globs = running_bridge.globs
+    button, overlay, inner = (types.SimpleNamespace(style=types.SimpleNamespace(focus_mask=None))
+                              for _ in range(3))
+    answer = {"overlay": ("displayable", overlay), "itself": ("displayable", button),
+              "child": ("displayable", inner), "nothing": "none", "partly": None, "clipped": ("displayable", overlay),
+              "no_render": "unavailable"}[case]
+    if case == "partly":
+        monkeypatch.setitem(globs, "_renforge_render_hit",
+                            lambda x, y: ("displayable", overlay) if x < 30 else "none")
+    else:
+        monkeypatch.setitem(globs, "_renforge_render_hit", lambda x, y: answer)
+    monkeypatch.setitem(globs, "_renforge_engine_modal_blocked", lambda widget, inv: False)
+    inventory = {"nodes": [(button, "screens", "choice", None, ()),
+                           (inner, "screens", "choice", None, (id(button),)),
+                           (overlay, "overlay", "hud", None, ())],
+                 "geometry": {"available": True, "occurrences": {}, "modals": ()}}
+    record = {"semantic": True, "enabled": True, "operations": ["click"]}
+    if case != "clipped":
+        record.update(visible=True, bounds={"x": 10, "y": 20, "width": 40, "height": 30})
+    else:
+        record.update(visible=False, bounds=None)
+    globs["_renforge_mark_coverage"]([(types.SimpleNamespace(widget=button), record)], inventory)
+    assert record["covered"] is covered
+    assert record["clickable"] is (not covered)
+
+
 def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypatch):
     """Menu buttons hold a hover card whose text is at alpha 0."""
     renpy = running_bridge.renpy
