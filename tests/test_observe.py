@@ -568,6 +568,24 @@ def test_apply_screenshot_rejects_a_small_image_that_is_not_a_whole_png(data):
         apply_screenshot(_raw(screenshot_base64=base64.b64encode(data).decode("ascii")))
 
 
+def test_apply_screenshot_rejects_a_large_png_cut_before_its_end():
+    """Over the size limit, a PNG missing its last chunk is refused, not converted."""
+    import io
+    import os
+
+    from PIL import Image
+    from renforge.util.images import MCP_PNG_MAX_BYTES
+
+    output = io.BytesIO()
+    Image.frombytes("RGB", (400, 400), os.urandom(400 * 400 * 3)).save(output, format="PNG")
+    png = output.getvalue()
+    assert len(png) > MCP_PNG_MAX_BYTES
+    with pytest.raises(ValueError):
+        apply_screenshot(_raw(screenshot_base64=base64.b64encode(png[:-12]).decode("ascii")))
+    raw, attached = apply_screenshot(_raw(screenshot_base64=base64.b64encode(png).decode("ascii")))
+    assert len(attached) <= MCP_PNG_MAX_BYTES
+
+
 def test_custom_overlay_hub_and_input_remain_decisions():
     for role in ("button", "input"):
         snapshot = classify(_raw(
