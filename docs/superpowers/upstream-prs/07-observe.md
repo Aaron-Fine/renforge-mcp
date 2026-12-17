@@ -17,7 +17,7 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 23 commits. Review the 61 commits
+target `main`, so it also shows PR 6's 23 commits. Review the 67 commits
 after 7ea8d86 (fix(interaction): scan for escaped closing braces once through
 the text), starting at 733fa1a (feat(observe): add renforge_observe and act
 on observed controls), or compare `upstream-pr/collector` with
@@ -48,7 +48,8 @@ Refs #115 (item 3, the agent play loop).
   Defaults and repeats are left out (`compact.py`); the bridge returns raw
   records and the host classifies them (`interaction.classify`).
 - **Screenshot**: scaled down to at most 384 KiB of PNG
-  (`util/images.bounded_png`), whose pixels must decode, with `frame_hash` and a `frame` descriptor.
+  (`util/images.bounded_png`), whose pixels must decode and whose IEND chunk must be intact,
+  with `frame_hash` and a `frame` descriptor. A guard object is read by `sha256` before `frame_id`, as before.
   `renforge_click_at` accepts that descriptor as `expected_frame_id`, so
   screenshot coordinates refer to the delivered image; a descriptor from
   another session or of another capture size is refused.
@@ -97,16 +98,16 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1889 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1903 passed, 72 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at edccc49: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at eff79c9: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at edccc49.
+- macOS: passed at eff79c9.
 
 ## User-facing changes
 
@@ -139,7 +140,7 @@ Refs #115 (item 3, the agent play loop).
 ## Documentation
 
 `docs/MCP.md` (new Observe section, the tool rows, the observation click
-path), `docs/POLICY.md` (covered tools), `docs/ARCHITECTURE.md` (how observe reads and classifies the
+path), `docs/POLICY.md` (covered tools; a click or choice runs the game's own action), `docs/ARCHITECTURE.md` (how observe reads and classifies the
 collector's records), `CHANGELOG.md`, and the tool descriptions.
 
 ## Reviewer notes
