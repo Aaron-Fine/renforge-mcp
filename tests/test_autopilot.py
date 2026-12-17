@@ -311,4 +311,54 @@ def test_a_unique_caption_is_selected_on_a_frame_that_changes_every_read(tmp_pat
 
     assert report["choice_errors"] == []
     assert report["choices_explored"] == 1
-    assert sent == [{"text": "Left", "index": 0}]
+    assert sent == [{"text": "Left"}]
+
+
+def test_a_unique_menu_caption_another_control_shares_is_selected_with_its_frame(tmp_path, monkeypatch) -> None:
+    """The bridge matches text among every listed control, not only menu entries.
+
+    A unique menu caption goes alone; a non-menu control with the same caption
+    makes it ambiguous, and only then does the listed index go, with the
+    listing's frame, so an index that now names the other control is refused.
+    """
+    import shutil
+
+    from renforge.project import RenpyProject
+
+    project_root = tmp_path / "demo"
+    shutil.copytree(_DEMO / "game", project_root / "game")
+    sent = []
+
+    class _SharedCaptionClient:
+        def __init__(self):
+            self.chosen = False
+
+        def poll_events(self, since=0):
+            return {"events": [], "cursor": since}
+
+        def list_menu_choices_info(self):
+            if self.chosen:
+                return {"choices": [], "observation_id": "after"}
+            # Index 0 is a non-menu "Continue" the listing leaves out.
+            return {"choices": [{"index": 1, "text": "Continue"}, {"index": 2, "text": "Stop"}],
+                    "observation_id": "frame"}
+
+        def select_choice(self, **kwargs):
+            sent.append(kwargs)
+            if "index" not in kwargs:
+                return {"ok": False, "error": "ambiguous choice; provide its listed index",
+                        "matches": ["Continue", "Continue"]}
+            if kwargs.get("observation_id") != "frame":
+                raise AssertionError("an index must go with the listing's frame")
+            self.chosen = True
+            return {"ok": True}
+
+        def advance(self):
+            return {"ok": True}
+
+    autopilot_module = _scripted_session(monkeypatch, _SharedCaptionClient())
+    report = autopilot_module.autopilot(object(), RenpyProject(project_root), max_runs=1, max_steps=3, settle=0)
+
+    assert report["choice_errors"] == []
+    assert report["choices_explored"] == 1
+    assert sent == [{"text": "Continue"}, {"text": "Continue", "index": 1, "observation_id": "frame"}]

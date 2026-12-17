@@ -199,3 +199,14 @@ def test_run_scenario_set_writes_nothing_when_a_later_name_is_refused(monkeypatc
     assert result["failed"] == 1
     assert "a.b" in result["steps"][0]["error"]
     assert written == []
+
+
+def test_a_choice_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
+    """The early reply means the choice's action is still running, not that it finished."""
+    monkeypatch.setattr(live, "select_choice", lambda path, **kwargs: {
+        "ok": True, "nested_interaction": True, "command": "select_choice"})
+    result = live.run_scenario(str(tmp_path), steps=[{"select_choice": "Open the map"}],
+                               capture_on_failure=False)
+    step = result["steps"][0]
+    assert step["status"] == "passed"
+    assert step["nested_interaction"] is True

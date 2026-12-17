@@ -1767,9 +1767,24 @@ def list_choices(project_path: str) -> dict:
 
     They are the visible controls backed by the active Ren'Py menu's
     ``items``, whatever the menu screen is called (custom and NVL included).
+    ``observation_id`` names the frame they were listed from: sent to
+    select_choice with a listed ``index``, it refuses that index as stale
+    once the frame changed.
     """
-    return _with_client(project_path, lambda client: {
-        "ok": True, "choices": client.list_menu_choices()})
+
+    def _handler(client: BridgeClient) -> dict:
+        info_method = getattr(client, "list_menu_choices_info", None)
+        if not callable(info_method):
+            # Dashboard and older test fakes list the choices alone.
+            return {"ok": True, "choices": client.list_menu_choices()}
+        info = info_method()
+        result: dict[str, Any] = {"ok": True, "choices": info.get("choices") or []}
+        observation_id = info.get("observation_id")
+        if isinstance(observation_id, str) and observation_id:
+            result["observation_id"] = observation_id
+        return result
+
+    return _with_client(project_path, _handler)
 
 
 def _classified_observation(reply: Any) -> Any:
@@ -2882,6 +2897,11 @@ def run_scenario(
                 if not reply.get("ok", True) and reply.get("error"):
                     raise RuntimeError(reply.get("error"))
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # The choice's action opened a nested interaction and is
+                    # still running: the next steps act on that interaction,
+                    # and the choice completes only when it ends.
+                    step_result["nested_interaction"] = True
                 last_action = "select_choice"
             elif action == "capture":
                 label = "scenario-capture"

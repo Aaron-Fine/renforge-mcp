@@ -88,13 +88,17 @@ def test_dynamic_name_the_bridge_cannot_read_is_not_reported_as_its_source(runni
     assert calls == []
 
 
-def test_say_event_carries_a_character_namespace_speaker(running_bridge):
+def test_say_event_carries_a_character_namespace_speaker(running_bridge, monkeypatch):
     renpy = running_bridge.renpy
     renpy.python = types.SimpleNamespace(store_dicts={
         "store.character": {"e": _Character("Eileen")},
         "store": vars(renpy.store),
     })
-    renpy.store._last_say_who = "e"
+    say = type("Say", (), {"who": "e"})()
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lambda name: say)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
     on_say = renpy.config.all_character_callbacks[-1]
 
     on_say("begin", what="Hello.")

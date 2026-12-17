@@ -541,13 +541,16 @@ unsettled screen they refuse with `unstable` and the current `observation`.
 A pointer click is not held back on an unsettled screen, except by
 `renforge_select_choice` when the caller passes `interaction`, `session_id` or
 `observation_id`. A matched menu button runs its whole action list, as a click
-on it would. `renforge_click_element` names the control's `action` in its
+on it would, and a clipped entry's `observation_id` changes when that list's
+other actions change (an equal rebuilt list keeps it). `renforge_click_element` names the control's `action` in its
 reply, and a quick save, quick load or rollback run this way emits its
 business event, as a pointer click does.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe
-to see the new interaction.
+to see the new interaction. The action has not finished: it ends when that
+interaction does. A `renforge_run_scenario` `select_choice` step answered this
+way is marked `nested_interaction: true`.
 Other controls are clicked through the pointer (`via="pointer"` for
 `select_choice`), at their proven `click_point` when they have one. A control
 with neither an action to run nor a point to click is refused with
@@ -621,8 +624,8 @@ The snapshot carries:
   `text`, `value`, `drop`) and `source` (the `file:line` of the
   screen-language statement that built it); `chrome`, the game's interface
   reduced to id and text; input controls report what is typed so far as
-  `value`; `readout`, other text on screen (text that a viewport has scrolled
-  out of view is left out); `keys`, the key
+  `value`; `readout`, other text on screen (the say window's name and line,
+  and text that a viewport has scrolled out of view, are left out); `keys`, the key
   bindings of the screens shown; `input_candidates`, custom displayables that
   handle input themselves; and `omitted`, the discovery limits that were hit;
 - `seen`, true when the current statement (a line, menu, or hub) already
@@ -665,7 +668,7 @@ capture), `session_id`, the delivered `width`/`height`, the capture's
 `logical_height`. Pass `frame` to `renforge_click_at` as `expected_frame_id`
 with `coordinate_space="screenshot"` to click a pixel of the delivered image:
 the bridge refuses a descriptor from another session or a capture of another
-size, and a frame that changed since. Bare screenshot-coordinate calls retain
+size, one missing any of these fields, and a frame that changed since. Bare screenshot-coordinate calls retain
 their legacy meaning: pixels in the engine's full capture. Resized, cropped, or
 annotated legacy captures do not carry the gameplay descriptor; their delivered
 PNG hash and pixels cannot be substituted for a full-capture guard and
@@ -677,7 +680,12 @@ coordinates. A string guard must be a source `frame_id`, not a resized image's
 identify the session (it starts again with each launch): pass
 `observation_id` or `session_id` with it. Given them, a choice on a changed
 game is refused with `stale`, and one on an unsettled screen with `unstable`;
-the refusal carries the current `observation`. Without a running game the
+the refusal carries the current `observation`. A game started before an
+upgrade (which `renforge_launch` can reuse) runs a bridge that cannot check
+these guards, or a `frame` descriptor given to `renforge_click_at`: the host
+refuses such a request with `GUARD_UNSUPPORTED` before sending it, and
+unguarded requests still work. Restart the game to load the current bridge.
+Without a running game the
 live tools answer `ok=false` with `code="NO_RUNNING_GAME"` (start one with
 `renforge_launch`), or `GAME_STARTING` while it starts (poll
 `renforge_launch_status`), rather than `bridge metadata failed validation`.
@@ -831,7 +839,7 @@ never steps into a module or a private (`_`) field after its first name, so
 | Tool | Purpose |
 | --- | --- |
 | `renforge_observe` | Read one interaction: identities, stability, dialogue, label, `seen`, lifecycle and ending evidence, controls, chrome, readout, key bindings, uncertain input candidates, completeness flags, `game_error`, and an optional bounded PNG with its frame descriptor. Compact; see [Observe](#observe). `renforge_explain(id=...)` has the full record and source. |
-| `renforge_list_choices` | Current engine menu entries across layers, entries clipped out of view included. Use the returned indices; they retain legacy textual-control ordering. Sensitivity is checked when selecting. |
+| `renforge_list_choices` | Current engine menu entries across layers, entries clipped out of view included. Use the returned indices; they retain legacy textual-control ordering. The reply's `observation_id`, sent to `renforge_select_choice` with an index, refuses the index as `stale` once the menu changed. Sensitivity is checked when selecting. |
 | `renforge_select_choice` | Select a choice by text, preferably, or index. Text that matches more than one choice is refused; pass the index. A menu entry runs its action, another control is clicked; a disabled or covered choice is refused. Optional `interaction`, `session_id`, and `observation_id` from `renforge_observe` refuse a stale (`stale`) or unsettled (`unstable`) choice. |
 | `renforge_list_ui_elements` | Supported controls and engine menu actions with canonical IDs, operations, visibility/coverage, logical bounds when available, and a source `frame_id`. A clipped menu action is listed with `semantic=true` and no bounds; `renforge_click_element` and `renforge_select_choice` run its action, and hover refuses it with `UI element has no pointer target`. Coordinates are logical Ren'Py space. |
 | `renforge_hover_element` | Move the pointer over a control by ID or text without clicking, at the point a click would use. Supports `exact`, `screen`, and `expected_frame_id`. Refused with `UI element has no eligible click` when other controls take every point of it (`UI element has no pointer target` for a menu entry or other control whose action runs without the pointer). |

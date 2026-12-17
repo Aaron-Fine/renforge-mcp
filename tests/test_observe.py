@@ -501,8 +501,18 @@ def test_dismiss_wins_when_both_say_events_are_present():
     assert snapshot["forward"] == "dismiss"
 
 
+def _real_png(width=64, height=32):
+    import io
+
+    from PIL import Image
+
+    output = io.BytesIO()
+    Image.new("RGB", (width, height)).save(output, format="PNG")
+    return output.getvalue()
+
+
 def test_screenshot_hash_matches_the_attached_bytes():
-    png = b"\x89PNG\r\n\x1a\n" + b"frame"
+    png = _real_png()
     raw, attached = apply_screenshot(
         _raw(screenshot_base64=base64.b64encode(png).decode("ascii"), sha256="stale")
     )
@@ -523,6 +533,18 @@ def test_screen_or_label_names_do_not_establish_ending():
 def test_apply_screenshot_rejects_invalid_payload():
     with pytest.raises(ValueError):
         apply_screenshot(_raw(screenshot_base64="not-base64"))
+
+
+@pytest.mark.parametrize("data", [
+    b"\x89PNG\r\n\x1a\n",                                        # a signature and no chunks
+    b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (64).to_bytes(4, "big") + (32).to_bytes(4, "big") + b"rest",
+    _real_png()[:-20],                                                # cut before IEND
+    b"GIF89a not a png at all",
+])
+def test_apply_screenshot_rejects_a_small_image_that_is_not_a_whole_png(data):
+    """Valid base64 under the size limit is still checked as a PNG."""
+    with pytest.raises(ValueError):
+        apply_screenshot(_raw(screenshot_base64=base64.b64encode(data).decode("ascii")))
 
 
 def test_custom_overlay_hub_and_input_remain_decisions():
@@ -703,7 +725,7 @@ def test_observe_passes_its_deadline_to_the_bridge(monkeypatch) -> None:
 def test_observe_returns_the_classified_snapshot_and_its_png(monkeypatch) -> None:
     from renforge.tools import live
 
-    png = b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (64).to_bytes(4, "big") + (32).to_bytes(4, "big") + b"rest"
+    png = _real_png(64, 32)
     digest = hashlib.sha256(png).hexdigest()
     reply = _raw(session_id="s1", screenshot_base64=base64.b64encode(png).decode("ascii"), sha256=digest,
                  frame={"frame_id": digest, "session_id": "s1", "width": 64, "height": 32,
@@ -744,12 +766,13 @@ def test_observe_while_the_game_starts_says_so(tmp_path) -> None:
     assert "renforge_launch_status" in reply["error"]
 
 
-def test_observe_reports_a_screenshot_that_does_not_decode(monkeypatch) -> None:
+@pytest.mark.parametrize("encoded", ["not base64!", base64.b64encode(b"\x89PNG\r\n\x1a\n").decode("ascii")])
+def test_observe_reports_a_screenshot_that_does_not_decode(monkeypatch, encoded) -> None:
     from renforge.tools import live
 
     class _Client:
         def observe(self, **_kwargs):
-            return _raw(screenshot_base64="not base64!")
+            return _raw(screenshot_base64=encoded)
 
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     reply = live.observe("/tmp/renforge-observe-bad-png")

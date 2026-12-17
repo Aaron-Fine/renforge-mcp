@@ -1031,6 +1031,73 @@ def test_a_clipped_menu_button_the_game_made_insensitive_is_listed_disabled(runn
     assert enabled["enabled"] is True and enabled["clickable"] is True
 
 
+def test_a_clipped_menu_button_that_wraps_its_item_runs_the_wrapper(running_bridge, monkeypatch):
+    """``action Function(on_choice, item=i)``: the clipped entry runs the callback, as a click would."""
+    globs = running_bridge.globs
+    monkeypatch.setattr(running_bridge.renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
+    item = types.SimpleNamespace(caption="Alpha choice", action=object())
+    owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
+    wrapper = types.SimpleNamespace(args=(), kwargs={"item": item})
+    button = types.SimpleNamespace(action=wrapper, sensitive=None, is_sensitive=lambda: True)
+    pairs = []
+    globs["_renforge_add_unmatched_menu_entries"](
+        pairs, [(owner, 0, "Alpha choice", item.action)],
+        {"nodes": [(button, "screens", "story_menu", owner, ())]})
+    [(focus, record)] = pairs
+    assert globs["_renforge_focus_action_value"](focus) is wrapper
+    assert record["enabled"] is True and record["menu_index"] == 0
+
+
+def test_a_clipped_choice_observation_changes_with_its_button_actions(running_bridge, monkeypatch):
+    """A redraw that changes the clipped button's other actions invalidates a guarded choice.
+
+    An equal rebuilt list (new objects, same values) keeps the observation.
+    """
+    import sys
+
+    globs = running_bridge.globs
+    renpy = running_bridge.renpy
+    monkeypatch.setattr(renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
+    ran = []
+
+    class SetVariable:
+        def __init__(self, name, value):
+            self.name, self.value = name, value
+
+        def __call__(self):
+            ran.append((self.name, self.value))
+
+    item_action = SetVariable("chose", "alpha")
+    owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
+    state = {"picked": 1}
+
+    def pairs_now(inventory=None):
+        button = types.SimpleNamespace(action=[SetVariable("picked", state["picked"]), item_action],
+                                       sensitive=None, is_sensitive=lambda: True)
+        pairs = []
+        globs["_renforge_add_unmatched_menu_entries"](
+            pairs, [(owner, 0, "Alpha choice", item_action)],
+            {"nodes": [(button, "screens", "story_menu", owner, ())]})
+        assigned = sys.modules["_renforge_runtime"].interaction.assign_control_ids([pairs[0][1]])
+        pairs[0][1].update(assigned[0])
+        return pairs, False
+
+    monkeypatch.setitem(globs, "_renforge_observe_focus_pairs", pairs_now)
+    renpy.display.behavior.run = lambda action: [each() for each in action][-1] if isinstance(action, list) else action()
+    renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
+        interacting=True, scene_lists=types.SimpleNamespace(layers={})))
+    renpy.display.interface.ongoing_transition = {}
+    sys.modules["_renforge_runtime"].bridge.observe_generation = 3
+    client = running_bridge.client
+
+    first = client.observe(screenshot=False)["observation_id"]
+    assert client.observe(screenshot=False)["observation_id"] == first
+    state["picked"] = 2
+    refused = client.select_choice(text="Alpha choice", observation_id=first)
+    assert refused["ok"] is False and refused["error"] == "stale", refused
+    assert ran == []
+
+
 def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
     """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
     renpy = running_bridge.renpy
@@ -2870,6 +2937,11 @@ def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running
         123, 77, expected_screenshot={"sha256": frame_hash, "width": 10, "height": 10})
     assert guarded["ok"] is True, guarded
     assert running_bridge.renpy._clicks[-1] == (1, 123, 77)
+    # An empty guard object names no frame: refused, not an unguarded click.
+    count = len(running_bridge.renpy._clicks)
+    refused = running_bridge.client.click_at(123, 77, expected_frame_id={})
+    assert refused["ok"] is False, refused
+    assert len(running_bridge.renpy._clicks) == count
 
 
 def test_click_at_translates_screenshot_pixels_to_logical_coordinates(running_bridge):
@@ -6092,6 +6164,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
         )
     )
     bridge.last_say = "Don't slip."
+    bridge.last_who = "Tess"
     paused = classify(running_bridge.client.observe(screenshot=False))
     assert paused["forward"] == "dismiss"
     assert paused["dialogue"] == {"who": "Tess", "what": "Don't slip."}
@@ -6227,6 +6300,44 @@ def test_readout_skips_focus_control_text(running_bridge):
     assert snapshot["readout"][0]["screen"] == "sandbox"
     assert snapshot["controls"]
     assert all(item["text"] != "Skip" for item in snapshot["readout"])
+
+
+def test_readout_leaves_out_the_say_widgets_even_past_the_text_limit(running_bridge):
+    """The say screen's who/what widgets are the dialogue, not readout; other text on it is readout.
+
+    A line past the readout's text limit is shortened there, so the host
+    cannot drop it by comparing it with the full line.
+    """
+    from renforge.interaction import READOUT_TEXT_LIMIT, classify
+
+    renpy = running_bridge.renpy
+
+    class Text:
+        def __init__(self, text):
+            self.text = [text]
+
+    class ScreenDisplayable:
+        def __init__(self, scope, widgets, children):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = scope
+            self.widgets = widgets
+            self.children = children
+            self.child = children[0]
+
+    line = "word " * (READOUT_TEXT_LIMIT // 4)
+    who, what, aside = Text("Tess"), Text(line), Text("Day 1")
+    say = ScreenDisplayable({"who": "Tess", "what": line}, {"who": who, "what": what}, [who, what, aside])
+    _showing(renpy, say)
+    renpy.get_filename_line = lambda: ("game/script.rpy", 4)
+    renpy.config.overlay_screens = []
+
+    raw = running_bridge.client.observe(screenshot=False)
+    assert raw["dialogue_screen"] == "say"
+    assert [item["text"] for item in raw["readout"]] == ["Day 1"]
+    assert [item["text"] for item in classify(raw)["readout"]] == ["Day 1"]
 
 
 def test_readout_leaves_out_text_the_render_clips_away(running_bridge):
@@ -6602,7 +6713,18 @@ def test_script_control_flow_in_the_interaction_callback_passes_through(running_
         renpy.config.start_interact_callbacks[0]()
 
 
-def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge):
+def _running_say(renpy, monkeypatch, who):
+    """Make the statement the engine is running a Say whose sayer is ``who``."""
+    Say = type("Say", (), {})
+    node = Say()
+    node.who = who
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lambda name: node)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+
+
+def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge, monkeypatch):
     """The speaker's name is substituted as Ren'Py would; the line is not.
 
     Ren'Py 8.3+ substitutes ``what`` before it calls the character
@@ -6610,7 +6732,7 @@ def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_brid
     """
     renpy = running_bridge.renpy
     renpy.store.hero = types.SimpleNamespace(name="[povname] (thinking)")
-    renpy.store._last_say_who = "hero"
+    _running_say(renpy, monkeypatch, "hero")
     renpy.substitute = lambda value: value.replace("[povname]", "Sam")
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="Hello [povname].")
@@ -6639,6 +6761,9 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
     monkeypatch.setattr(renpy, "game", game, raising=False)
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="An unrecorded line.")
+    # With no say screen, observe reads the stored line and its own speaker.
+    observe_dialogue = running_bridge.globs["_renforge_observe_dialogue"]
+    assert observe_dialogue([], "dismiss") == {"who": "Aside", "what": "An unrecorded line."}
     callback("end")
     # A Python-driven say runs outside a Say node: its speaker is unknown.
     current["node"] = Python()
@@ -6648,15 +6773,36 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
         ("Aside", "An unrecorded line."), (None, "A line from Python.")]
 
 
+def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(running_bridge, monkeypatch):
+    """_last_say_who may name the previous speaker, so a failed lookup names none."""
+    renpy = running_bridge.renpy
+    renpy.store.hero = types.SimpleNamespace(name="Hero")
+    renpy.store._last_say_who = "hero"
+
+    def lookup(_name):
+        raise KeyError("no such node")
+
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lookup)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+    renpy.config.all_character_callbacks[0]("begin", what="Whose line?")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert (says[-1]["who"], says[-1]["what"]) == (None, "Whose line?")
+
+
 @pytest.mark.parametrize("name,expected", [
     ("[next_name()]", None),           # an expression: substituting would run it again
     ("[names[0]]", None),
+    ("[speaker_name!i]", None),        # !i interpolates the value again
+    ("[speaker_name!ti]", None),
+    ("[pc.name:[width()]]", None),     # a field nested in the format spec
     ("[pc.name!u] [[aside]", "Sam [aside]"),
 ])
-def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, name, expected):
+def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, monkeypatch, name, expected):
     renpy = running_bridge.renpy
     renpy.store.speaker = types.SimpleNamespace(name=name)
-    renpy.store._last_say_who = "speaker"
+    _running_say(renpy, monkeypatch, "speaker")
     calls = []
 
     def substitute(value):
@@ -6688,7 +6834,10 @@ def test_delivered_frame_clicks_and_guards(running_bridge):
     count = len(running_bridge.renpy._clicks)
     for invalid in [dict(frame, session_id='wrong'), dict(frame, frame_id='0' * 64),
                     dict(frame, width=0), dict(frame, logical_width=900),
-                    dict(frame, original_width=200), dict(frame, height=True)]:
+                    dict(frame, original_width=200), dict(frame, height=True),
+                    # A descriptor that lost a field is still a descriptor, not a hash.
+                    {key: value for key, value in frame.items() if key != 'original_width'},
+                    {key: value for key, value in frame.items() if key != 'logical_height'}]:
         refused = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=invalid)
         assert refused['ok'] is False, refused
     for x, y in [(50, 10), (-0.1, 10), (10, float('inf'))]:
@@ -7348,3 +7497,10 @@ def test_explain_reads_state_as_data_without_running_game_code(running_bridge):
         "_bound": ["member"],
         "_conditions": ["member.day_count == 3", "day == Day.MONDAY"]})
     assert loop == {"day": "Day.MONDAY"}
+
+
+def test_ping_names_the_guards_this_bridge_checks(running_bridge):
+    """The host refuses guarded requests to a bridge whose ping does not name them."""
+    capabilities = running_bridge.client.ping()["capabilities"]
+    assert "select_choice_guards" in capabilities
+    assert "click_at_frame_descriptor" in capabilities
