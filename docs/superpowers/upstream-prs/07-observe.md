@@ -17,7 +17,7 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 23 commits. Review the 42 commits
+target `main`, so it also shows PR 6's 23 commits. Review the 54 commits
 after 7ea8d86 (fix(interaction): scan for escaped closing braces once through
 the text), starting at 733fa1a (feat(observe): add renforge_observe and act
 on observed controls), or compare `upstream-pr/collector` with
@@ -63,7 +63,11 @@ Refs #115 (item 3, the agent play loop).
   "action"`), so clipped entries can be chosen. Text matching more than one
   choice is refused (`ambiguous choice; provide its listed index`, with
   `matches`); text with its listed `index` picks among equal captions.
-  Refusals are `ok: false` with an `error`.
+  Refusals are `ok: false` with an `error`. `renforge_list_choices` returns
+  the listing's `observation_id`, so a listed index can be sent with its
+  guard. A guarded selection, or a `frame` descriptor click, sent to a game
+  whose running bridge predates the guards is refused with
+  `GUARD_UNSUPPORTED` (the bridge's `ping` now names the guards it checks).
 - **Clicks** (`renforge_click_element`): accepts ids from
   `renforge_observe`; runs a semantic control's action once the screen is
   settled (else `unstable`); refuses a control listed as `covered` or not
@@ -72,7 +76,8 @@ Refs #115 (item 3, the agent play loop).
   its business event, so `wait_for_effect` resolves.
 - **Nested interactions**: an action that opens a nested interaction (a menu
   screen outside the game menu) replies early with `nested_interaction: true`
-  and the caller's `interaction_id`; observe to see it.
+  and the caller's `interaction_id`; observe to see it. A scenario step
+  answered this way is marked `nested_interaction: true`.
 - **Bridge faults**: a fault in the bridge's per-interaction callback no
   longer reaches the game. It is reported once as a `bridge.error` event,
   which `renforge_get_errors` also returns.
@@ -83,21 +88,23 @@ Refs #115 (item 3, the agent play loop).
   that share a caption are both explored, and reports refused choices in
   `choice_errors`.
 - **Say events** carry the speaker's display name as `who`; a line shown
-  twice is recorded twice.
+  twice is recorded twice. A speaker name is substituted only through plain
+  variables, never by running game code again, and is reported unknown
+  otherwise.
 
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1846 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1870 passed, 72 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at 39acfba: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 612e8e6: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at 39acfba.
+- macOS: passed at 612e8e6.
 
 ## User-facing changes
 
@@ -105,7 +112,8 @@ Refs #115 (item 3, the agent play loop).
 - `renforge_select_choice` gains `interaction`, `session_id` and
   `observation_id`; `renforge_click_at` `expected_frame_id` also takes an
   object (the `frame` descriptor). Contract snapshot regenerated.
-- New error codes `NO_RUNNING_GAME` and `GAME_STARTING`; new events `ending`
+- `renforge_list_choices` returns `observation_id`.
+- New error codes `NO_RUNNING_GAME`, `GAME_STARTING` and `GUARD_UNSUPPORTED`; new events `ending`
   and `bridge.error`; new reply fields `nested_interaction`, `via`,
   `unlisted_receiver`, `choice_errors`.
 

@@ -15,13 +15,14 @@ preferences that progression changes are restored when it stops, on every
 exit path. It never selects a control on its own.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6. A cross-fork
-PR can only target `main`, so it also shows those PRs' 65 commits. This PR's
+PR can only target `main`, so it also shows those PRs' 77 commits. This PR's
 own commits are the 32 from ea56ec1 (feat(act): add renforge_act with bounded
 native-skip progression) to c8412f9 (fix(play): settle looks again when less
-than one poll is left). They were written on an earlier PR 7 commit. Two merge commits after them,
-e14c614 and 236fb9d, bring in PR 7's later commits; they add nothing of their
-own, and the second only keeps both new lines where `docs/POLICY.md` lists
-`renforge_observe` and `renforge_act`. GitHub lists commits by date, so PR 7's
+than one poll is left). They were written on an earlier PR 7 commit. Three merge commits after them,
+e14c614, 236fb9d and 31fd876, bring in PR 7's later commits. They add nothing
+of their own beyond keeping both sides where the two PRs add lines to the same
+place (the covered tools in `docs/POLICY.md`, the tool table in `docs/MCP.md`,
+and the end of `tests/test_bridge_runtime.py`). GitHub lists commits by date, so PR 7's
 later commits may appear among this PR's. To see only this PR's changes, compare
 `upstream-pr/observe` with `upstream-pr/act`.
 

@@ -18,13 +18,15 @@ for games that ship only `.rpa`/`.rpyc` files.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6, and does not
 depend on PR 8 (act). A cross-fork PR can only target `main`, so it also
-shows PRs 6 and 7's 65 commits. This PR's own commits are the 31 from baf2e2d
+shows PRs 6 and 7's 77 commits. This PR's own commits are the 31 from baf2e2d
 (feat(explain): add renforge_explain, read from the loaded syntax trees) to
 dd12e08 (fix(bridge): explain leaves a screen's locals out of only that
-screen's conditions). They were written on an earlier PR 7 commit. Two merge commits after them,
-50fee50 and 48ecc1d, bring in PR 7's later commits and add nothing of their
-own. The last commit, 2517a2e, adds `renforge_explain` to the covered tools in
-`docs/POLICY.md`. GitHub lists commits by date, so PR 7's later commits may
+screen's conditions). They were written on an earlier PR 7 commit. Three merge commits after them,
+50fee50, 48ecc1d and bf3de6e, bring in PR 7's later commits. They add nothing
+of their own beyond keeping both sides where the two PRs add lines to the same
+place (the tool table in `docs/MCP.md` and the end of
+`tests/test_bridge_runtime.py`). Commit 2517a2e adds `renforge_explain` to the
+covered tools in `docs/POLICY.md`. GitHub lists commits by date, so PR 7's later commits may
 appear among this PR's. To see only this PR's changes, compare
 `upstream-pr/observe` with `upstream-pr/explain`.
 
