@@ -6074,6 +6074,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
         )
     )
     bridge.last_say = "Don't slip."
+    bridge.last_who = "Tess"
     paused = classify(running_bridge.client.observe(screenshot=False))
     assert paused["forward"] == "dismiss"
     assert paused["dialogue"] == {"who": "Tess", "what": "Don't slip."}
@@ -6584,7 +6585,18 @@ def test_script_control_flow_in_the_interaction_callback_passes_through(running_
         renpy.config.start_interact_callbacks[0]()
 
 
-def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge):
+def _running_say(renpy, monkeypatch, who):
+    """Make the statement the engine is running a Say whose sayer is ``who``."""
+    Say = type("Say", (), {})
+    node = Say()
+    node.who = who
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lambda name: node)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+
+
+def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge, monkeypatch):
     """The speaker's name is substituted as Ren'Py would; the line is not.
 
     Ren'Py 8.3+ substitutes ``what`` before it calls the character
@@ -6592,7 +6604,7 @@ def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_brid
     """
     renpy = running_bridge.renpy
     renpy.store.hero = types.SimpleNamespace(name="[povname] (thinking)")
-    renpy.store._last_say_who = "hero"
+    _running_say(renpy, monkeypatch, "hero")
     renpy.substitute = lambda value: value.replace("[povname]", "Sam")
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="Hello [povname].")
@@ -6621,6 +6633,9 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
     monkeypatch.setattr(renpy, "game", game, raising=False)
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="An unrecorded line.")
+    # With no say screen, observe reads the stored line and its own speaker.
+    observe_dialogue = running_bridge.globs["_renforge_observe_dialogue"]
+    assert observe_dialogue([], "dismiss") == {"who": "Aside", "what": "An unrecorded line."}
     callback("end")
     # A Python-driven say runs outside a Say node: its speaker is unknown.
     current["node"] = Python()
@@ -6628,6 +6643,24 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
     says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
     assert [(e["who"], e["what"]) for e in says[-2:]] == [
         ("Aside", "An unrecorded line."), (None, "A line from Python.")]
+
+
+def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(running_bridge, monkeypatch):
+    """_last_say_who may name the previous speaker, so a failed lookup names none."""
+    renpy = running_bridge.renpy
+    renpy.store.hero = types.SimpleNamespace(name="Hero")
+    renpy.store._last_say_who = "hero"
+
+    def lookup(_name):
+        raise KeyError("no such node")
+
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lookup)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+    renpy.config.all_character_callbacks[0]("begin", what="Whose line?")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert (says[-1]["who"], says[-1]["what"]) == (None, "Whose line?")
 
 
 @pytest.mark.parametrize("name,expected", [
@@ -6638,10 +6671,10 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
     ("[pc.name:[width()]]", None),     # a field nested in the format spec
     ("[pc.name!u] [[aside]", "Sam [aside]"),
 ])
-def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, name, expected):
+def test_a_speaker_name_is_substituted_only_through_variables(running_bridge, monkeypatch, name, expected):
     renpy = running_bridge.renpy
     renpy.store.speaker = types.SimpleNamespace(name=name)
-    renpy.store._last_say_who = "speaker"
+    _running_say(renpy, monkeypatch, "speaker")
     calls = []
 
     def substitute(value):

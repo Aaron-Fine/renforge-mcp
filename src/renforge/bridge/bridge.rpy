@@ -5005,6 +5005,12 @@ init python:
             # same hook without it, while the statement still stores the line
             # on ``_last_say_what``. Prefer the callback copy when it exists.
             what = bridge.last_say if bridge is not None and isinstance(bridge.last_say, builtins.str) else None
+            # The say callback recorded this line's own speaker with it;
+            # _last_say_who can still name the previous line's after a
+            # record_say=False sayer.
+            who = getattr(bridge, "last_who", None) if what else None
+            if not isinstance(who, builtins.str):
+                who = None
             if not isinstance(what, builtins.str) or not what:
                 if getattr(bridge, "say_unknown", False):
                     # A Python-driven say on 8.0-8.2: neither its line nor its
@@ -5017,7 +5023,7 @@ init python:
                     stored = None
                 if isinstance(stored, builtins.str) and stored:
                     what = stored
-            who = speaker_from_store()
+                who = speaker_from_store()
             who_plain = what_plain = False
             scoped_screen = None
         if isinstance(what, builtins.str):
@@ -7920,17 +7926,14 @@ init python:
         """The sayer of the say statement now running, as written; a lookup that evaluates nothing.
 
         A Say node's ``who``, and None while another statement runs (a
-        Python-driven say). ``_last_say_who`` is a fallback only where the
-        statement cannot be looked up: a sayer with ``record_say=False``
+        Python-driven say) or when the statement cannot be looked up.
+        ``_last_say_who`` is not used: a sayer with ``record_say=False``
         leaves it naming the previous speaker.
         """
         try:
             node = renpy.game.script.lookup(renpy.game.context().current)
         except Exception:
-            try:
-                return getattr(renpy.store, "_last_say_who", None)
-            except Exception:
-                return None
+            return None
         if node.__class__.__name__ == "Say":
             return getattr(node, "who", None)
         return None
