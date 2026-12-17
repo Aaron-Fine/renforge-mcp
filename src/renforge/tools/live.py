@@ -2878,6 +2878,11 @@ def run_scenario(
                 if not reply.get("ok", True) and reply.get("error"):
                     raise RuntimeError(reply.get("error"))
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # The choice's action opened a nested interaction and is
+                    # still running: the next steps act on that interaction,
+                    # and the choice completes only when it ends.
+                    step_result["nested_interaction"] = True
                 last_action = "select_choice"
             elif action == "capture":
                 label = "scenario-capture"
