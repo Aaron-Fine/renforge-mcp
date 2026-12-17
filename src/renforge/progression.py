@@ -62,6 +62,7 @@ def settle(fetch: Fetch, deadline: float, *,
     previous = None
     last = None
     streak = 0
+    hurried = False
     while time.monotonic() < deadline:
         raw = fetch(False)
         if raw.get("ok") is False:
@@ -93,7 +94,13 @@ def settle(fetch: Fetch, deadline: float, *,
             streak = 0
         else:
             previous = identity if last["stable"] else None
-        time.sleep(min(POLL_SECONDS, max(0, deadline - time.monotonic())))
+        remaining = deadline - time.monotonic()
+        if remaining < POLL_SECONDS and last["stable"] and not hurried:
+            # Less than one poll is left: look once more at once, so a short
+            # budget can still see the second matching observation.
+            hurried = True
+            continue
+        time.sleep(min(POLL_SECONDS, max(0, remaining)))
     if last is not None and not last["stable"] and last.get("unstable_reason") in ("pause", "transition"):
         # The budget ended inside a pause or transition: that is the current
         # state, and its unstable_reason says so. Continuing waits it out.

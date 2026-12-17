@@ -1180,6 +1180,22 @@ def test_settle_rejects_departing_stable_frame(monkeypatch):
     assert result["interaction"] == 2
 
 
+def test_settle_with_less_than_one_poll_left_still_sees_the_second_frame():
+    """With under POLL_SECONDS left after the first stable frame, settle looks again instead of sleeping out the budget."""
+    from renforge.progression import POLL_SECONDS, settle
+    import time
+    calls = []
+
+    def fetch(shot):
+        calls.append(shot)
+        return _raw(interaction=7, observation_id="same")
+
+    result, status, error = settle(fetch, time.monotonic() + POLL_SECONDS / 2, screenshot=False)
+    assert status == "ready" and error is None
+    assert result["interaction"] == 7
+    assert len(calls) == 2
+
+
 def test_settle_accepts_a_screen_that_keeps_changing_within_one_interaction():
     """A music room: a timer rebuilds its buttons every frame."""
     from renforge.progression import settle
