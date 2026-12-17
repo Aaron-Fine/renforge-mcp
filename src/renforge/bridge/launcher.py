@@ -1003,11 +1003,16 @@ def _game_error_line(summary: str) -> str:
         rest = [line for line in lines[1:] if "errors listed below" not in line]
         return rest[0] if rest else lines[0]
     # A named exception (ValueError, renpy.game.FullRestartException) or a bare
-    # Exception/Error, whose message may continue on the lines after it.
-    exceptions = [line for line in lines
+    # Exception/Error, whose message may continue on the lines after it. The
+    # exception is the first such line after the last traceback frame: a
+    # message's own later lines can look like one too ("Bad setting\n
+    # FileNotFoundError: optional file").
+    frames = [i for i, line in enumerate(lines) if line.startswith('File "')]
+    start = frames[-1] + 1 if frames else 0
+    exceptions = [line for line in lines[start:]
                   if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
-        return exceptions[-1]
+        return exceptions[0] if frames else exceptions[-1]
     return lines[-1] if lines else ""
 
 
@@ -1030,8 +1035,10 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
 # SDL's "No available video device" and "Couldn't open X11 display" are in
 # the SDL that Ren'Py 8.0 to 8.6 bundle (librenpython); the first is what
 # log.txt shows with an unreachable DISPLAY.
+# "open display" must end the phrase: a game's own log line such as
+# "Couldn't open display settings file" is not a display failure.
 _DISPLAY_FAILURE: Final = re.compile(
-    r"no available video device|open (?:x11 )?display\b|could not initialize display")
+    r"no available video device|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display")
 # What a game that exits for that reason prints, matched as phrases: a
 # traceback through renpy/display/ names those words in its frames whatever
 # the game's own error was. SDL says "<driver> not available" for a requested
@@ -1091,6 +1098,15 @@ def _startup_failure(
             "Read details.log_tail (a game can quit on its own checks and say why only there), "
             "then traceback.txt / errors.txt in the project root.")
     return LaunchError(code, message, phase="starting_renpy", suggested_fix=fix, details=details)
+
+
+def _bridge_ready(project_root: Path, session_id: str | None) -> bool:
+    """Whether this session's bridge has published a ready manifest."""
+    try:
+        read_bridge_info(project_root, require_ready=True, expected_session_id=session_id)
+    except Exception:
+        return False
+    return True
 
 
 def _raise_bridge_startup_error(code: str) -> None:
@@ -1384,7 +1400,8 @@ def _launch_after_project_lock(
                 game_error = _new_game_error(project.root, stamps)
                 game_error_seen = time.monotonic()
             elif (not bridge_published and process.poll() is None
-                  and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S):
+                  and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S
+                  and not _bridge_ready(project.root, session_id)):
                 # A report, a running game and no published bridge for the
                 # grace period: the game stopped before the bridge's init block,
                 # so stop it. Known limit: a game whose own exception handler
@@ -1393,7 +1410,9 @@ def _launch_after_project_lock(
                 # has published, a report stops nothing: an error after that
                 # (a later init block, the splashscreen) leaves the game on its
                 # error screen with a bridge that answers, as on main. An exit
-                # is classified by its own output below.
+                # is classified by its own output below. A bridge that
+                # published since the loop's last look is checked first, so it
+                # is pinged below rather than stopped.
                 raise startup_failure(game_error)
             if process.poll() is not None:
                 stdout_reader.join(timeout=0.2)

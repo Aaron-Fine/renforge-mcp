@@ -35,7 +35,8 @@ versioning.
     `Could not set video mode.`), or when the `log.txt` this launch wrote says
     the display never opened, also without a report (before,
     `RENPY_PROCESS_EXITED`). A bare mention of display, X11 or Wayland, such
-    as a traceback through Ren'Py's display code, no longer counts.
+    as a traceback through Ren'Py's display code or a game's own
+    "open display settings" log line, no longer counts.
   - With a report it is `GAME_STARTUP_ERROR`, whatever its output says about
     audio. Without one, the audio check is as before, and the display check
     still comes first.

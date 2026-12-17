@@ -2470,9 +2470,10 @@ class _FakeClock:
     launcher's patched time; its sleeps return at once and move nothing.
     """
 
-    def __init__(self, on_sleep=None) -> None:
+    def __init__(self, on_sleep=None, *, monotonic: bool = False) -> None:
         self.now = 0.0
         self.sleeps = 0
+        self.monotonic = monotonic  # also the launcher's monotonic clock (grace period)
         self._on_sleep = on_sleep
         self._main = threading.current_thread()
 
@@ -2496,6 +2497,8 @@ def _patch_launcher_time(monkeypatch, clock: _FakeClock) -> None:
 
     fake = {**{name: getattr(time, name) for name in dir(time) if not name.startswith("_")},
             "time": clock.time, "sleep": clock.sleep}
+    if clock.monotonic:
+        fake["monotonic"] = clock.time
     monkeypatch.setattr(launcher_module, "time", types.SimpleNamespace(**fake))
     assert time.sleep is not clock.sleep
 
@@ -2573,10 +2576,16 @@ def test_game_error_report_during_startup_fails_before_timeout(monkeypatch, tmp_
     def fail_client():
         raise AssertionError("no bridge manifest exists")
 
-    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", report), client=fail_client)
+    from renforge.bridge.launcher import _GAME_ERROR_GRACE_S
+
+    clock = _FakeClock(monotonic=True)
+    error = _launch_error(monkeypatch, tmp_path, _writes("traceback.txt", report), client=fail_client,
+                          clock=clock, grace=None, timeout=30.0)
     assert error.code == "GAME_STARTUP_ERROR"
     assert 'already exists' in str(error)
     assert "Full Traceback" not in error.details["report"]
+    # The grace period stopped it, not the deadline.
+    assert _GAME_ERROR_GRACE_S <= clock.now < 30.0
 
 
 def test_the_error_line_is_read_from_either_kind_of_report() -> None:
@@ -2602,6 +2611,13 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         "Exception: startup failed\nadditional context\n"
     )
     assert _game_error_line(multiline) == "Exception: startup failed"
+    continued = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 4, in <module>\n'
+        '    raise ValueError("Bad setting\\nFileNotFoundError: optional file")\n'
+        "ValueError: Bad setting\nFileNotFoundError: optional file\n"
+    )
+    assert _game_error_line(continued) == "ValueError: Bad setting"
     assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
     assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
 
@@ -2665,6 +2681,30 @@ def test_a_bridge_that_comes_up_within_the_grace_period_wins(monkeypatch, tmp_pa
         (root / "traceback.txt").write_text("Exception: handled by the game\n", encoding="utf-8")
 
     session = _launch(monkeypatch, tmp_path, on_spawn, clock=_FakeClock(publish_on_first_sleep), grace=None)
+    session.close(timeout=0.1)
+
+
+def test_a_bridge_that_publishes_just_before_the_grace_check_wins(monkeypatch, tmp_path: Path) -> None:
+    """The bridge publishes after the loop's last look but before the grace runs out: it is pinged, not stopped."""
+    from renforge.bridge.launcher import _GAME_ERROR_GRACE_S
+
+    spawned_env: list[dict[str, str]] = []
+    published: list[float] = []
+
+    def publish_as_grace_ends(clock: _FakeClock) -> None:
+        # The sleep that carries the clock past the grace period, so the
+        # next look is the grace check.
+        if clock.now >= _GAME_ERROR_GRACE_S and not published:
+            published.append(clock.now)
+            _write_bridge_info(tmp_path / "project", spawned_env[0])
+
+    def on_spawn(root: Path, env: dict[str, str]) -> None:
+        spawned_env.append(env)
+        (root / "traceback.txt").write_text("Exception: handled by the game\n", encoding="utf-8")
+
+    clock = _FakeClock(publish_as_grace_ends, monotonic=True)
+    session = _launch(monkeypatch, tmp_path, on_spawn, clock=clock, grace=None)
+    assert published
     session.close(timeout=0.1)
 
 
@@ -2841,7 +2881,10 @@ def test_a_parse_error_is_found_after_the_ping_even_beside_a_fresh_traceback(mon
      "DISPLAY_START_FAILED", "could not open its display"),
     # Ren'Py logs "Unknown renderer" and tries the next one, so the game's own error stays the game's.
     ("Unknown renderer: gles2\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
-], ids=["no-video-device", "unknown-renderer"])
+    # A game's own log line about its display settings is not a display that failed to open.
+    ("Couldn't open display settings file\nInterface start took 125 ms\n", "GAME_STARTUP_ERROR", "startup failed"),
+    ("renpy.pygame.error.error: Couldn't open X11 display\n", "DISPLAY_START_FAILED", "could not open its display"),
+], ids=["no-video-device", "unknown-renderer", "display-settings-message", "x11-display"])
 def test_a_display_that_never_opened_is_told_apart_from_the_games_error(
     monkeypatch, tmp_path: Path, log: str, code: str, message: str
 ) -> None:

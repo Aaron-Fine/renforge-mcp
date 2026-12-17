@@ -162,7 +162,9 @@ at once, the deadline only bounds a game that hangs.
   `game/zzrenforge_bridge_*.rpy`). Duplicate labels, reported after init, fail
   the launch once the bridge answers. An error raised after the bridge has
   published (a later init block, the splashscreen, the main menu) still gives
-  a ready launch with the game on its error screen, as before.
+  a ready launch with the game on its error screen, as before, once the bridge
+  answers its ping; a bridge that publishes but never answers leaves the launch
+  to its deadline, where that report makes it a `GAME_STARTUP_ERROR`.
   `details.report` holds the short part of its `traceback.txt` or `errors.txt`,
   `details.file` names which, and the message quotes the error line. Players
   see the same error. A game that cannot show its error screen and exits gets
@@ -182,8 +184,10 @@ at once, the deadline only bounds a game that hangs.
   `config.exception_handler` handles an error raised before the bridge's init
   block, and which then needs longer than that to reach the block, is stopped
   with `GAME_STARTUP_ERROR` although it would have run.
-- The error quotes the report as it ends: it is read again when the error is
-  built, since Ren'Py may still have been writing it when it was first seen.
+- The error quotes the report as it stands when the error is built: it is
+  read again then, since Ren'Py may still have been writing it when it was
+  first seen. A game stopped after its grace period may still have been
+  writing, so text written after that read is not included.
   A report with no text yet (Ren'Py writes its byte-order mark first) does not
   count until the text arrives; at the deadline, a launch with no readable
   report is a `BRIDGE_CONNECTION_TIMEOUT`.
@@ -194,8 +198,12 @@ at once, the deadline only bounds a game that hangs.
   wrote, with `phase="starting_renpy"` (`"waiting_for_bridge"` for the
   timeout), `details.phases` and `details.environment`. Where the log stops
   says how far startup got; some games quit on their own checks and say why
-  only there. Errors before the game starts, a cancelled launch and a bridge
-  that fails to publish carry no `log_tail`.
+  only there. Errors before the game starts, a cancelled launch, and a bridge
+  that reports it could not publish its manifest
+  (`BRIDGE_MANIFEST_PUBLICATION_FAILED`, `BRIDGE_INFO_CONFLICT`,
+  `BRIDGE_MANIFEST_IDENTITY_MISMATCH`) carry no `log_tail`; a bridge that
+  simply never publishes ends in the `BRIDGE_CONNECTION_TIMEOUT` above, which
+  does.
 
 Launch results therefore carry text the game wrote: the short part of its
 error report (at most 4,000 characters: the start of `errors.txt`, the end of

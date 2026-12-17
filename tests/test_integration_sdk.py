@@ -1672,7 +1672,15 @@ label start:
     "Never shown."
     return
 """)
-    with pytest.raises(LaunchError) as excinfo:
-        launch_with_bridge(sdk, RenpyProject(game), startup_timeout=60, editor=False,
-                           display="external", extra_env={"DISPLAY": ":987", "WAYLAND_DISPLAY": ""})
+    # X11 only, at a host that never resolves (.invalid, RFC 2606), so no
+    # local X server can answer it.
+    env = {"DISPLAY": "renforge-no-display.invalid:0", "WAYLAND_DISPLAY": "", "SDL_VIDEODRIVER": "x11"}
+    session = None
+    try:
+        with pytest.raises(LaunchError) as excinfo:
+            session = launch_with_bridge(sdk, RenpyProject(game), startup_timeout=60, editor=False,
+                                         display="external", extra_env=env)
+    finally:
+        if session is not None:
+            session.close(timeout=5.0)
     assert excinfo.value.code == "DISPLAY_START_FAILED", excinfo.value.to_dict()
