@@ -4729,15 +4729,51 @@ init python:
             return text
         return None
 
+    def _renforge_interpolation_is_data(field):
+        """Whether ``field`` (``name`` or ``pc.name``) reads a plain value without running game code.
+
+        Each step must be a store variable or an instance attribute stored in
+        the object's own ``__dict__``: a class attribute may be a property,
+        and a class with its own ``__getattribute__`` or ``__getattr__``
+        computes the value. The value must be a ``str``, ``int``, ``float`` or
+        ``bool``, since formatting any other object calls its ``__str__`` or
+        ``__format__``.
+        """
+        names = field.split(".")
+        try:
+            scope = builtins.vars(renpy.store)
+        except Exception:
+            return False
+        if names[0] not in scope:
+            return False
+        value = scope[names[0]]
+        for name in names[1:]:
+            kind = builtins.type(value)
+            if kind.__getattribute__ is not builtins.object.__getattribute__:
+                return False
+            if builtins.any(name in builtins.vars(klass) or "__getattr__" in builtins.vars(klass)
+                            for klass in kind.__mro__ if klass is not builtins.object):
+                return False
+            try:
+                fields = builtins.vars(value)
+            except TypeError:
+                return False
+            if name not in fields:
+                return False
+            value = fields[name]
+        return builtins.type(value) in (builtins.str, builtins.int, builtins.float, bool)
+
     def _renforge_plain_interpolation(text):
-        """Whether every ``[...]`` in ``text`` names a variable (``[name]``, ``[pc.name!u]``).
+        """Whether every ``[...]`` in ``text`` reads plain data (``[name]``, ``[pc.name!u]``).
 
         Ren'Py evaluates any expression between brackets, so substituting
         ``[next_name()]`` again would run game code a second time. A name or
         dotted path, with optional ``!`` conversions and ``:`` format, is a
-        lookup. ``[[`` is an escaped bracket. The ``!i`` conversion
-        interpolates the value again, and a bracket inside a field nests
-        another one, so either could reach an expression and is refused.
+        lookup, and is accepted only when the lookup itself runs no game code
+        (``_renforge_interpolation_is_data``). ``[[`` is an escaped bracket.
+        The ``!i`` conversion interpolates the value again, and a bracket
+        inside a field nests another one, so either could reach an
+        expression and is refused.
         """
         index = 0
         while True:
@@ -4756,6 +4792,8 @@ init python:
             parts = re.split(r"([!:])", body, maxsplit=1)
             field = parts[0].strip()
             if not field or not builtins.all(part.isidentifier() for part in field.split(".")):
+                return False
+            if not _renforge_interpolation_is_data(field):
                 return False
             if len(parts) == 3 and parts[1] == "!":
                 conversion = parts[2].split(":", 1)[0]
