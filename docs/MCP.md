@@ -622,8 +622,8 @@ The snapshot carries:
   `text`, `value`, `drop`) and `source` (the `file:line` of the
   screen-language statement that built it); `chrome`, the game's interface
   reduced to id and text; input controls report what is typed so far as
-  `value`; `readout`, other text on screen (text that a viewport has scrolled
-  out of view is left out); `keys`, the key
+  `value`; `readout`, other text on screen (the say window's name and line,
+  and text that a viewport has scrolled out of view, are left out); `keys`, the key
   bindings of the screens shown; `input_candidates`, custom displayables that
   handle input themselves; and `omitted`, the discovery limits that were hit;
 - `seen`, true when the current statement (a line, menu, or hub) already

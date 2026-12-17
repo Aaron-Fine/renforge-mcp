@@ -4975,7 +4975,8 @@ init python:
         """The current line as {"who", "what"}, or None when there is none.
 
         A ``source`` dict gets ``screen``: the say screen the line was read
-        from, None when it came from the stored line. A say screen's scope (or its rendered who/what widgets) wins. Without
+        from, None when it came from the stored line; and ``widgets``: that
+        screen's who/what widgets, which readout leaves out. A say screen's scope (or its rendered who/what widgets) wins. Without
         one, the line the say callbacks stored is used while its statement
         is still this interaction's, which also covers NVL and custom say
         screens; a hard pause shows no dialogue.
@@ -4987,6 +4988,7 @@ init python:
         scoped_what = None
         scoped_rank = None
         scoped_screen = None
+        scoped_widgets = []
         # Text read from a rendered widget has its tags stripped already; a
         # second pass would remove a literal "{b}" an escaped "{{b}}" became.
         who_plain = what_plain = False
@@ -5010,18 +5012,21 @@ init python:
             who_plain = what_plain = False
             widgets = getattr(node, "widgets", None)
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
+            scoped_widgets = []
             if who_widget is not None:
                 rendered_who = _renforge_observe_text_string(who_widget, max_chars=None)
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
                     who_plain = True
+                    scoped_widgets.append(who_widget)
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
                 rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
                     what_plain = True
+                    scoped_widgets.append(what_widget)
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
         showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
@@ -5078,6 +5083,7 @@ init python:
                 who = speaker_from_store()
             who_plain = what_plain = False
             scoped_screen = None
+            scoped_widgets = []
         if isinstance(what, builtins.str):
             what = (what if what_plain else _renforge_strip_say_tags(what)) or None
         if isinstance(who, builtins.str):
@@ -5086,6 +5092,7 @@ init python:
             return None
         if source is not None:
             source["screen"] = scoped_screen
+            source["widgets"] = scoped_widgets
         return {"who": who, "what": what}
 
 
@@ -6372,6 +6379,11 @@ init python:
             # blocked on their own.
             if widget is not None and _renforge_observe_normalize_role(record.get("role")) != "viewport":
                 blocked.add(id(widget))
+        # The say window's who/what widgets are the dialogue: leave them out
+        # of readout here, before its text limit shortens a long line past
+        # the host's comparison with the dialogue.
+        if dialogue:
+            blocked.update(id(widget) for widget in dialogue_source.get("widgets") or ())
         readout, readout_truncated = _renforge_observe_readout(blocked, inventory) if include_readout else ([], False)
         overlay = []
         try:

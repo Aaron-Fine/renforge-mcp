@@ -6279,6 +6279,44 @@ def test_readout_skips_focus_control_text(running_bridge):
     assert all(item["text"] != "Skip" for item in snapshot["readout"])
 
 
+def test_readout_leaves_out_the_say_widgets_even_past_the_text_limit(running_bridge):
+    """The say screen's who/what widgets are the dialogue, not readout; other text on it is readout.
+
+    A line past the readout's text limit is shortened there, so the host
+    cannot drop it by comparing it with the full line.
+    """
+    from renforge.interaction import READOUT_TEXT_LIMIT, classify
+
+    renpy = running_bridge.renpy
+
+    class Text:
+        def __init__(self, text):
+            self.text = [text]
+
+    class ScreenDisplayable:
+        def __init__(self, scope, widgets, children):
+            self.screen_name = ("say", None)
+            self.layer = "screens"
+            self.modal = False
+            self.hiding = False
+            self.scope = scope
+            self.widgets = widgets
+            self.children = children
+            self.child = children[0]
+
+    line = "word " * (READOUT_TEXT_LIMIT // 4)
+    who, what, aside = Text("Tess"), Text(line), Text("Day 1")
+    say = ScreenDisplayable({"who": "Tess", "what": line}, {"who": who, "what": what}, [who, what, aside])
+    _showing(renpy, say)
+    renpy.get_filename_line = lambda: ("game/script.rpy", 4)
+    renpy.config.overlay_screens = []
+
+    raw = running_bridge.client.observe(screenshot=False)
+    assert raw["dialogue_screen"] == "say"
+    assert [item["text"] for item in raw["readout"]] == ["Day 1"]
+    assert [item["text"] for item in classify(raw)["readout"]] == ["Day 1"]
+
+
 def test_readout_leaves_out_text_the_render_clips_away(running_bridge):
     """A viewport scrolled past a line clips it in the completed render; that line is not on screen."""
     class Text:
