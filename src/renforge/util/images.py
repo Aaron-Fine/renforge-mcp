@@ -14,7 +14,8 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
     1280x1280 and shrunk until it fits. The metadata gives ``width`` and
     ``height`` (of the returned image), ``original_width``/``original_height``
     and ``scaled``. Data that is not a whole PNG (no image header, a missing
-    or corrupt chunk, no end) raises ValueError, whatever its size.
+    or corrupt chunk, pixel data that does not decode, no end) raises
+    ValueError, whatever its size.
     """
     from PIL import Image
 
@@ -25,6 +26,11 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
             with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
                 # Reads every chunk to IEND and checks its CRC, without decoding.
                 image.verify()
+            with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
+                # verify() leaves the image unusable and does not inflate the
+                # pixels; decoding them catches image data that is corrupt
+                # under correct CRCs.
+                image.load()
         except Exception as exc:
             raise ValueError("not a whole PNG image: %s" % exc) from exc
         width, height = struct.unpack(">II", png[16:24])
