@@ -17,7 +17,7 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 23 commits. Review the 59 commits
+target `main`, so it also shows PR 6's 23 commits. Review the 61 commits
 after 7ea8d86 (fix(interaction): scan for escaped closing braces once through
 the text), starting at 733fa1a (feat(observe): add renforge_observe and act
 on observed controls), or compare `upstream-pr/collector` with
@@ -97,16 +97,16 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1880 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1889 passed, 72 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at e460d8f: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at edccc49: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at e460d8f.
+- macOS: passed at edccc49.
 
 ## User-facing changes
 
