@@ -17,7 +17,7 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 23 commits. Review the 54 commits
+target `main`, so it also shows PR 6's 23 commits. Review the 59 commits
 after 7ea8d86 (fix(interaction): scan for escaped closing braces once through
 the text), starting at 733fa1a (feat(observe): add renforge_observe and act
 on observed controls), or compare `upstream-pr/collector` with
@@ -48,7 +48,7 @@ Refs #115 (item 3, the agent play loop).
   Defaults and repeats are left out (`compact.py`); the bridge returns raw
   records and the host classifies them (`interaction.classify`).
 - **Screenshot**: scaled down to at most 384 KiB of PNG
-  (`util/images.bounded_png`), with `frame_hash` and a `frame` descriptor.
+  (`util/images.bounded_png`), whose pixels must decode, with `frame_hash` and a `frame` descriptor.
   `renforge_click_at` accepts that descriptor as `expected_frame_id`, so
   screenshot coordinates refer to the delivered image; a descriptor from
   another session or of another capture size is refused.
@@ -72,7 +72,9 @@ Refs #115 (item 3, the agent play loop).
   `renforge_observe`; runs a semantic control's action once the screen is
   settled (else `unstable`); refuses a control listed as `covered` or not
   `clickable` with `UI element has no eligible click` instead of clicking
-  whatever is on top. A quick save, quick load or rollback run this way emits
+  whatever is on top. A drawn semantic control that another control takes
+  the pointer over is `covered` too, so its action does not run; an entry
+  clipped out of view has nothing drawn to check and still runs. A quick save, quick load or rollback run this way emits
   its business event, so `wait_for_effect` resolves.
 - **Nested interactions**: an action that opens a nested interaction (a menu
   screen outside the game menu) replies early with `nested_interaction: true`
@@ -89,22 +91,22 @@ Refs #115 (item 3, the agent play loop).
   `choice_errors`.
 - **Say events** carry the speaker's display name as `who`; a line shown
   twice is recorded twice. A speaker name is substituted only through plain
-  variables, never by running game code again, and is reported unknown
-  otherwise.
+  variables, never by running game code again (a property, `__getattr__`
+  or `__getattribute__` is not read), and is reported unknown otherwise.
 
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1870 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1880 passed, 72 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at 612e8e6: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at e460d8f: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at 612e8e6.
+- macOS: passed at e460d8f.
 
 ## User-facing changes
 

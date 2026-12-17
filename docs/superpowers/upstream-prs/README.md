@@ -56,8 +56,9 @@ whichever lands second rebases.
 
 - Every branch passed Linux (3.11, 3.12), Windows, macOS and the Ren'Py 8.5.3
   engine job on the fork at its current head.
-- CodeRabbit: no open threads on any dry run. #37 and #38 have a clean
-  review on their latest commits.
+- CodeRabbit: #40 (observe) has fixes for its follow-up review waiting for
+  CodeRabbit to confirm them; no other dry run has open threads. #37 and #38
+  have a clean review on their latest commits.
 - No fork-only files, personal paths, game names or model names in any branch
   diff.
 
