@@ -543,10 +543,23 @@ def test_apply_screenshot_rejects_invalid_payload():
         apply_screenshot(_raw(screenshot_base64="not-base64"))
 
 
+def _png_with_bad_pixels():
+    """A whole PNG whose chunk CRCs are right but whose image data does not inflate."""
+    import zlib
+
+    png = _real_png()
+    start = png.index(b"IDAT") - 4
+    length = int.from_bytes(png[start:start + 4], "big")
+    body = b"\x78\x9c" + b"\xff" * (length - 2)  # a zlib header, then a broken stream
+    chunk = length.to_bytes(4, "big") + b"IDAT" + body + zlib.crc32(b"IDAT" + body).to_bytes(4, "big")
+    return png[:start] + chunk + png[start + 12 + length:]
+
+
 @pytest.mark.parametrize("data", [
     b"\x89PNG\r\n\x1a\n",                                        # a signature and no chunks
     b"\x89PNG\r\n\x1a\n" + b"\0\0\0\rIHDR" + (64).to_bytes(4, "big") + (32).to_bytes(4, "big") + b"rest",
     _real_png()[:-20],                                                # cut before IEND
+    _png_with_bad_pixels(),                                           # right CRCs, broken pixels
     b"GIF89a not a png at all",
 ])
 def test_apply_screenshot_rejects_a_small_image_that_is_not_a_whole_png(data):
