@@ -5411,9 +5411,14 @@ init python:
         for owner, index, caption, action in unmatched:
             enabled = _renforge_safe_sensitive(sensitivity, action)
             name = _renforge_observe_screen_node_name(owner)
+            # The same matching as discovery: the button's action list holds
+            # the item's action, or a Function hands it the item
+            # (``Function(on_choice, item=i)``), and then runs the wrapper.
             button = next((node for node in menu_buttons.get(id(owner), ())
                            if _renforge_action_contains(getattr(node, "action", None)
-                                                        or getattr(node, "clicked", None), action)), None)
+                                                        or getattr(node, "clicked", None), action)
+                           or _renforge_action_wraps(getattr(node, "action", None)
+                                                     or getattr(node, "clicked", None), action)), None)
             if button is None:
                 # A choice screen can draw an item as a button with no action
                 # (`textbutton i.caption action None sensitive False` for

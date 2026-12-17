@@ -1031,6 +1031,23 @@ def test_a_clipped_menu_button_the_game_made_insensitive_is_listed_disabled(runn
     assert enabled["enabled"] is True and enabled["clickable"] is True
 
 
+def test_a_clipped_menu_button_that_wraps_its_item_runs_the_wrapper(running_bridge, monkeypatch):
+    """``action Function(on_choice, item=i)``: the clipped entry runs the callback, as a click would."""
+    globs = running_bridge.globs
+    monkeypatch.setattr(running_bridge.renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
+    item = types.SimpleNamespace(caption="Alpha choice", action=object())
+    owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
+    wrapper = types.SimpleNamespace(args=(), kwargs={"item": item})
+    button = types.SimpleNamespace(action=wrapper, sensitive=None, is_sensitive=lambda: True)
+    pairs = []
+    globs["_renforge_add_unmatched_menu_entries"](
+        pairs, [(owner, 0, "Alpha choice", item.action)],
+        {"nodes": [(button, "screens", "story_menu", owner, ())]})
+    [(focus, record)] = pairs
+    assert globs["_renforge_focus_action_value"](focus) is wrapper
+    assert record["enabled"] is True and record["menu_index"] == 0
+
+
 def test_a_control_with_no_action_and_no_point_is_refused_by_the_click_tools(running_bridge, monkeypatch):
     """Neither an action the bridge runs nor a point to click: refused by name, never an internal error."""
     renpy = running_bridge.renpy
