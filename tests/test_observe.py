@@ -586,6 +586,33 @@ def test_apply_screenshot_rejects_a_large_png_cut_before_its_end():
     assert len(attached) <= MCP_PNG_MAX_BYTES
 
 
+@pytest.mark.parametrize("size", ["small", "large"])
+@pytest.mark.parametrize("damage", ["crc_cut", "crc_flipped", "trailing_bytes"])
+def test_bounded_png_refuses_a_damaged_end_chunk(size, damage):
+    """Pillow does not check IEND's CRC, so a cut or damaged end is caught first."""
+    import io
+    import os
+
+    from PIL import Image
+    from renforge.util.images import MCP_PNG_MAX_BYTES, bounded_png
+
+    side = 20 if size == "small" else 400
+    output = io.BytesIO()
+    Image.frombytes("RGB", (side, side), os.urandom(side * side * 3)).save(output, format="PNG")
+    png = output.getvalue()
+    assert (len(png) > MCP_PNG_MAX_BYTES) == (size == "large")
+    damaged = {"crc_cut": png[:-4],
+               "crc_flipped": png[:-1] + bytes([png[-1] ^ 1]),
+               "trailing_bytes": png + b"\x00"}[damage]
+    with pytest.raises(ValueError, match="IEND"):
+        bounded_png(damaged)
+    data, meta = bounded_png(png)
+    if size == "small":
+        assert data == png and meta["scaled"] is False
+    else:
+        assert len(data) <= MCP_PNG_MAX_BYTES
+
+
 def test_custom_overlay_hub_and_input_remain_decisions():
     for role in ("button", "input"):
         snapshot = classify(_raw(
