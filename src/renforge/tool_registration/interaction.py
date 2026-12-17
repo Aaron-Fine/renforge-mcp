@@ -485,7 +485,9 @@ def build_wrappers(context):
             fn=live.click_at,
             args=(project_path, x, y),
             kwargs={
-                "expected_frame_id": expected_frame_id or None,
+                # Only the default "" means no guard; an empty object is a
+                # guard that names no frame, which the bridge refuses.
+                "expected_frame_id": None if expected_frame_id == "" else expected_frame_id,
                 "expected_state": expected_state,
                 "coordinate_space": coordinate_space,
             },

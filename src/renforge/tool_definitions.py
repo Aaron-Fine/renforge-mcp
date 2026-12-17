@@ -723,7 +723,8 @@ TOOL_DEFINITIONS: dict[str, ToolDefinition] = {
         description=(
             "List current engine menu entries across runtime layers, including entries clipped out of view. Use the returned "
             "indices with renforge_select_choice; they retain legacy textual-control ordering and need not be contiguous. "
-            "Duplicate captions remain distinct; sensitivity is checked when selecting."
+            "Duplicate captions remain distinct; sensitivity is checked when selecting. Send the returned observation_id "
+            "with an index so the selection is refused as stale if the menu changed since this listing."
         ),
         annotations=_ann(
             readOnlyHint=True,

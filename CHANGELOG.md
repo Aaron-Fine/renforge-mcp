@@ -67,6 +67,8 @@ versioning.
 - `RENFORGE_VSYNC=on` keeps vsync for launched games, and
   `RENFORGE_TRANSITIONS=on` keeps transitions in sessions with isolated
   preferences.
+  possibly scaled, image, and a descriptor from another session, of another
+  capture size, or missing a field is refused.
 
 ### Changed
 
@@ -126,6 +128,12 @@ versioning.
   `matches`, `disabled`, `covered`, `no pointer target`) rather than failing;
   `stale` and `unstable` carry the current `observation`. Text sent with its
   listed `index` picks that entry among entries with the same caption.
+- `renforge_list_choices` returns the `observation_id` of the frame it listed
+  the choices from, to send with a listed index to `renforge_select_choice`.
+- A guarded `renforge_select_choice`, or a `renforge_click_at` with a `frame`
+  descriptor, sent to a game whose bridge predates those guards (a process
+  `renforge_launch` reused) is refused with `GUARD_UNSUPPORTED` before it
+  reaches the game; the bridge's `ping` names the guards it checks.
 - `renforge_click_element` refuses a control listed as `covered` or with
   `clickable: false` with `UI element has no eligible click` instead of
   clicking through to whatever is on top, and returns `unlisted_receiver:
@@ -134,11 +142,13 @@ versioning.
   (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
 - Say events carry the speaker's display name as `who`, and a line shown
   twice is recorded twice.
-- Autopilot selects a menu entry by its caption and listed index, so entries
-  that share a caption are both explored. For a repeated caption it also
-  sends the `observation_id` of the frame the menu was listed from (now in
-  the bridge's `list_menu_choices` reply), so an index a vanished control
-  shifted is refused as stale instead of selecting another branch; autopilot
+- Autopilot selects a menu entry by its caption, and by its listed index
+  when the caption repeats, so entries that share a caption are both
+  explored. A caption that another listed control (not a menu entry) shares
+  is refused as ambiguous and then selected by its index. An index always
+  goes with the `observation_id` of the frame the menu was listed from (now
+  in the bridge's `list_menu_choices` reply), so an index a vanished control
+  shifted is refused as stale instead of selecting another control; autopilot
   then lists the menu again and retries, up to three attempts. It ends a run
   whose menu choice is refused, or whose menu changed meanwhile, and reports
   it in `choice_errors`.

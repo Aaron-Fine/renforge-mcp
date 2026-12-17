@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from renforge.interaction import is_frame_descriptor
 from renforge.util.frames import (
     BRIDGE_REQUEST_MAX_BYTES,
     BRIDGE_RESPONSE_MAX_BYTES,
@@ -211,6 +212,20 @@ class BridgeClient:
 
     def ping(self) -> dict:
         return self.request("ping")
+
+    def _refuse_unchecked_guard(self, capability: str) -> dict | None:
+        """A refusal when the running bridge does not name ``capability`` in its ping; else None.
+
+        A game process that renforge_launch reused can run a bridge from
+        before the guards: it ignores their fields and acts anyway, so a
+        guarded request must not reach it.
+        """
+        capabilities = self.ping().get("capabilities")
+        if isinstance(capabilities, list) and capability in capabilities:
+            return None
+        return {"ok": False, "error": "GUARD_UNSUPPORTED",
+                "detail": "the running game's bridge cannot check this guard; restart the game "
+                          "with renforge_launch to load the current bridge"}
 
     def session_info(self) -> dict:
         """``savedir``, ``home``, and every active ``save_locations`` entry of the running game."""
@@ -492,11 +507,19 @@ class BridgeClient:
 
         A refusal (no match, an ambiguous caption, a disabled or covered
         choice, a stale guard) is returned as ``{"ok": False, "error": ...}``
-        rather than raised, so callers must check ``ok``.
+        rather than raised, so callers must check ``ok``. A guarded selection
+        to a bridge that cannot check its guards is refused with
+        ``GUARD_UNSUPPORTED`` before anything is sent; an unguarded one works
+        with any bridge.
         """
+        guards = {key: value for key, value in dict(interaction=interaction,
+                  session_id=session_id, observation_id=observation_id).items() if value is not None}
+        if guards:
+            refusal = self._refuse_unchecked_guard("select_choice_guards")
+            if refusal is not None:
+                return refusal
         payload = {"text": text, "index": index}
-        payload.update({key: value for key, value in dict(interaction=interaction,
-            session_id=session_id, observation_id=observation_id).items() if value is not None})
+        payload.update(guards)
         return self._normalize_error_reply(self.request("select_choice", payload))
 
     def list_ui_elements(
@@ -769,12 +792,19 @@ class BridgeClient:
         click is sent to Ren'Py. A frame descriptor cannot be combined with
         ``expected_screenshot`` or ``expected_screenshot_hash``: it also sets
         the coordinate space, so the combination is refused rather than one
-        guard silently dropped.
+        guard silently dropped. A descriptor sent to a bridge that cannot
+        check it is refused with ``GUARD_UNSUPPORTED``.
         """
-        is_descriptor = isinstance(expected_frame_id, dict) and "original_width" in expected_frame_id
+        is_descriptor = is_frame_descriptor(expected_frame_id)
         if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
             return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
                                           "with expected_screenshot or expected_screenshot_hash"}
+        if is_descriptor:
+            # An older bridge takes a descriptor for a hash guard: it checks
+            # neither the session nor the delivered size.
+            refusal = self._refuse_unchecked_guard("click_at_frame_descriptor")
+            if refusal is not None:
+                return refusal
         payload: dict[str, Any] = {
             "x": x,
             "y": y,

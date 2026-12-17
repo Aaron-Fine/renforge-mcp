@@ -796,7 +796,62 @@ def test_click_at_refuses_a_frame_descriptor_combined_with_a_hash_guard(monkeypa
 
     reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor, **hash_guard)
     assert reply["ok"] is False and "cannot be combined" in reply["error"]
+    # A descriptor missing original_width is still one.
+    partial = {key: value for key, value in descriptor.items() if key != "original_width"}
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=partial, **hash_guard)
+    assert reply["ok"] is False and "cannot be combined" in reply["error"]
     assert sent == []
     # A hash alone still works, and the request carries it.
     assert client.click_at(10, 10, **hash_guard) == {"ok": True}
     assert len(sent) == 1 and sent[0]["expected_screenshot"] == "ab" * 32
+
+
+def _scripted_client(monkeypatch, capabilities):
+    """A client whose bridge answers ping with ``capabilities`` (None: a pre-upgrade bridge)."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+
+    def request(command, payload=None, **_kwargs):
+        sent.append((command, payload))
+        if command == "ping":
+            reply = {"ok": True, "pong": True}
+            if capabilities is not None:
+                reply["capabilities"] = capabilities
+            return reply
+        return {"ok": True}
+
+    monkeypatch.setattr(client, "request", request)
+    return client, sent
+
+
+@pytest.mark.parametrize("guard", [{"observation_id": "o"}, {"session_id": "s"}, {"interaction": 3}])
+def test_a_guarded_selection_is_refused_by_a_bridge_that_cannot_check_it(monkeypatch, guard):
+    """A pre-upgrade bridge ignores the guards and would select whatever holds the index."""
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.select_choice(text="Go", index=1, **guard)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # An unguarded selection still works there, with no capability check.
+    assert client.select_choice(text="Go") == {"ok": True}
+    assert [command for command, _payload in sent] == ["ping", "select_choice"]
+
+
+def test_a_guarded_selection_goes_to_a_bridge_that_checks_it(monkeypatch):
+    client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
+    assert client.select_choice(text="Go", index=1, observation_id="o") == {"ok": True}
+    assert sent[-1] == ("select_choice", {"text": "Go", "index": 1, "observation_id": "o"})
+
+
+def test_a_frame_descriptor_click_is_refused_by_a_bridge_that_cannot_check_it(monkeypatch):
+    """A pre-upgrade bridge takes the descriptor for a hash guard and maps pixels from the full capture."""
+    descriptor = {"frame_id": "f", "width": 50, "height": 25, "original_width": 100, "original_height": 50,
+                  "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # A hash guard keeps working there.
+    assert client.click_at(10, 10, expected_frame_id="ab" * 32) == {"ok": True}
+    client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
+    assert client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor) == {"ok": True}
+    assert sent[-1][0] == "click_at"

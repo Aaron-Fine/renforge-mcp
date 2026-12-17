@@ -2152,3 +2152,17 @@ def test_screenshot_tools_without_a_running_game_return_the_code(tmp_path) -> No
         assert payload["ok"] is False
         assert payload.get("code") == "NO_RUNNING_GAME", payload
         assert "renforge_launch" in payload["error"]
+
+
+@pytest.mark.parametrize("guard,sent", [("", None), ({}, {}), ("ab" * 32, "ab" * 32)])
+def test_click_at_tool_turns_only_the_default_guard_into_no_guard(tmp_path, monkeypatch, guard, sent):
+    """An empty object is a guard the bridge refuses, not an unguarded click."""
+    from renforge.tools import live
+
+    calls = []
+    monkeypatch.setattr(live, "click_at", lambda *args, **kwargs: calls.append(kwargs) or {"ok": True})
+    app = _ToolRegistry()
+    _register_tools(app)
+    app.tools["renforge_click_at"](str(tmp_path), 1, 2, expected_frame_id=guard)
+    assert calls[-1]["expected_frame_id"] == sent
+    assert (calls[-1]["expected_frame_id"] is None) == (sent is None)
