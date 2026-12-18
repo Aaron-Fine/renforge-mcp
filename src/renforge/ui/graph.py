@@ -9,7 +9,7 @@ from typing import Any
 from ..dump import run_native_dump, normalize_definitions
 from ..navigation import resolve_warp_target
 from ..project import RenpyProject
-from ..sdk import dual_build_runs_python3, get_or_install_sdk, require_supported_runtime
+from ..sdk import PROJECT_FILE, dual_build_runs_python3, get_or_install_sdk, require_supported_runtime
 from ..scanner import scan_project
 from ..util.files import SCRIPT_SUFFIX, game_scan_root, is_link, read_text_nofollow, resolved_inside, scan_stat, walk_project
 
@@ -104,7 +104,7 @@ def resolve_game_file_path(
 # What decides which engine the dump runs on (or whether it is refused), so a
 # corrected pin or an updated engine rebuilds a map cached without the dump.
 _ENGINE_INPUTS: tuple[tuple[str, ...], ...] = (
-    ("renforge.json",),
+    (PROJECT_FILE,),
     ("renpy", "vc_version.py"),
     ("renpy", "__init__.py"),
     ("game", "script_version.txt"),
