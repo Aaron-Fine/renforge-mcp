@@ -1378,9 +1378,9 @@ def _signal_process(process: subprocess.Popen, headless: bool, *, force: bool) -
 # the bridge files once the game has exited. A file still held open (a virus
 # scan, an indexer) clears quickly; an ownership conflict never does. The
 # project lock is held only while bridge files are left.
-_REAP_ARTIFACT_SECONDS = 60.0
-_REAP_FIRST_DELAY = 0.1
-_REAP_MAX_DELAY = 1.0
+_REAP_ARTIFACT_SECONDS: float = 60.0
+_REAP_FIRST_DELAY: float = 0.1
+_REAP_MAX_DELAY: float = 1.0
 
 
 def _remove_session_root(path: Path | None) -> bool:
@@ -1412,8 +1412,8 @@ def _finish_failed_launch_cleanup(
     root_removed: bool,
     artifacts_removed: bool,
     on_artifacts_removed: Callable[[], None] | None = None,
-    clock: Any = time.monotonic,
-    sleep: Any = time.sleep,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> list[str]:
     """Retry what a failed launch left behind, for at most ``_REAP_ARTIFACT_SECONDS``.
 
