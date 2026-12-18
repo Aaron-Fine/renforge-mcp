@@ -5014,6 +5014,9 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
     assert reply["rescan_error"] == "OSError: savedir unreadable"
 
 
+# --- load_slot and engine control flow -----------------------------------------
+
+
 def _record_business(running_bridge, monkeypatch):
     """Record business events as emitted (an inline restart stops the drain)."""
     globs = running_bridge.globs
@@ -5091,6 +5094,9 @@ def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_brid
     while not caught and time.monotonic() < deadline:
         time.sleep(0.01)
     assert len(caught) == 1
+
+
+# --- control discovery: roles, readout and focus masks -------------------------
 
 
 def test_a_dynamic_image_reads_as_the_image_it_resolved_to(running_bridge):
@@ -5318,6 +5324,9 @@ def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypat
     assert globs["_renforge_child_text"](button) == "Start"
 
 
+# --- load_slot and engine control flow, continued ------------------------------
+
+
 def test_a_deferred_load_reports_load_completed_once(running_bridge, monkeypatch):
     """From Ren'Py 8.2 the load runs later, from the engine's invoke queue.
 
@@ -5425,6 +5434,9 @@ def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge,
     reply = running_bridge.client.load_slot("teams")
     assert reply["ok"] is False and "corrupt save" in reply["error"], reply
     assert [name for name, _data in emitted if name == "load.completed"] == []
+
+
+# --- Ren'Py 8.0-8.2 callback shapes ---------------------------------------------
 
 
 def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path, monkeypatch):
