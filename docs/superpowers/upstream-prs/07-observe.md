@@ -17,7 +17,7 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 23 commits. Review the 67 commits
+target `main`, so it also shows PR 6's 23 commits. Review the 71 commits
 after 7ea8d86 (fix(interaction): scan for escaped closing braces once through
 the text), starting at 733fa1a (feat(observe): add renforge_observe and act
 on observed controls), or compare `upstream-pr/collector` with
@@ -69,6 +69,8 @@ Refs #115 (item 3, the agent play loop).
   guard. A guarded selection, or a `frame` descriptor click, sent to a game
   whose running bridge predates the guards is refused with
   `GUARD_UNSUPPORTED` (the bridge's `ping` now names the guards it checks).
+  A `renforge_run_scenario` `select_choice` or `click` step whose action opens a
+  nested interaction is marked `nested_interaction: true`.
 - **Clicks** (`renforge_click_element`): accepts ids from
   `renforge_observe`; runs a semantic control's action once the screen is
   settled (else `unstable`); refuses a control listed as `covered` or not
@@ -98,16 +100,16 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1903 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1910 passed, 72 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at eff79c9: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 335ccc4: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at eff79c9.
+- macOS: passed at 335ccc4.
 
 ## User-facing changes
 
