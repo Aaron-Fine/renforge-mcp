@@ -2816,6 +2816,9 @@ def run_scenario(
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error") or "click_at failed")
                 step_result["status"] = "passed"
+                if reply.get("nested_interaction"):
+                    # As for click: the action under the point is still running.
+                    step_result["nested_interaction"] = True
                 last_action = "click_at(%s,%s)" % (coords.get("x"), coords.get("y"))
             elif action == "advance":
                 # Schema: null, an integer >= 1, or {"count": integer >= 1}.

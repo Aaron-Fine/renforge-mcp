@@ -32,7 +32,9 @@ versioning.
 - `renforge_select_choice` and `renforge_click_element` reply early with
   `{"ok": true, "nested_interaction": true, "command", "note"}` when the action
   opens a nested interaction (a menu screen outside the game menu), with the
-  caller's `interaction_id` when one was sent; observe to see it.
+  caller's `interaction_id` when one was sent; observe to see it. When the
+  action ends, a `nested_action.ended` event (`command`, `ok`, `error`) says
+  how; a failure is also a `bridge.error` event for `renforge_get_errors`.
 - `renforge_poll_events` reports an `ending` event (`reason:
   "script_return"`) once a root script return reaches the main menu, and a
   `bridge.error` event (`where`, `error` cut to 300 characters), which
