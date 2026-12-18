@@ -191,7 +191,15 @@ def test_bridge_client_save_helpers_normalize_bridge_errors(method, args):
     assert reply == {"ok": False, "error": "stale bridge"}
 
 
-def test_bridge_client_explain_sends_only_the_given_selectors():
+@pytest.mark.parametrize(
+    "kwargs,payload",
+    [
+        ({"label": "start", "limit": 5, "variables": ("day",)}, {"label": "start", "limit": 5, "variables": ["day"]}),
+        # An explicit empty list is sent for the bridge to refuse.
+        ({"variables": []}, {"variables": []}),
+    ],
+)
+def test_bridge_client_explain_sends_only_the_given_selectors(kwargs, payload):
     token = "explain-token"
     captured = []
 
@@ -202,29 +210,12 @@ def test_bridge_client_explain_sends_only_the_given_selectors():
     thread, port, sock = _start_test_server(handler)
     client = BridgeClient(BridgeConfig(port=port, token=token))
 
-    reply = client.explain(label="start", limit=5, variables=("day",))
+    reply = client.explain(**kwargs)
 
     thread.join(timeout=1.0)
     assert reply == {"ok": True}
     assert captured[0]["command"] == "explain"
-    assert captured[0]["payload"] == {"label": "start", "limit": 5, "variables": ["day"]}
-
-
-def test_bridge_client_explain_sends_an_empty_variables_list_for_the_bridge_to_refuse():
-    token = "explain-token"
-    captured = []
-
-    def handler(line, conn):
-        captured.append(json.loads(line))
-        conn.sendall(b'{"ok": true}\n')
-
-    thread, port, sock = _start_test_server(handler)
-    client = BridgeClient(BridgeConfig(port=port, token=token))
-
-    client.explain(variables=[])
-
-    thread.join(timeout=1.0)
-    assert captured[0]["payload"] == {"variables": []}
+    assert captured[0]["payload"] == payload
 
 
 def test_bridge_client_load_slot_helper():

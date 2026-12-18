@@ -272,7 +272,15 @@ def test_live_tools_error_cleanly_without_a_running_game(tmp_path) -> None:
     assert launched["ok"] is False
 
 
-def test_explain_passes_only_the_selectors_given_to_the_live_tool(tmp_path, monkeypatch) -> None:
+@pytest.mark.parametrize(
+    "arguments,given",
+    [
+        ({"label": "start"}, {"label": "start"}),
+        # An explicit empty list reaches the bridge, which refuses it.
+        ({"variables": []}, {"variables": []}),
+    ],
+)
+def test_explain_passes_only_the_selectors_given_to_the_live_tool(tmp_path, monkeypatch, arguments, given) -> None:
     pytest.importorskip("fastmcp", reason="fastmcp not installed")
     from fastmcp import Client
 
@@ -283,30 +291,14 @@ def test_explain_passes_only_the_selectors_given_to_the_live_tool(tmp_path, monk
 
     async def _call():
         async with Client(create_app()) as client:
-            return await client.call_tool("renforge_explain", {"project_path": str(tmp_path), "label": "start"})
+            return await client.call_tool("renforge_explain", {"project_path": str(tmp_path), **arguments})
 
     asyncio.run(_call())
-    assert calls == [((str(tmp_path),), {
-        "label": "start", "screen": None, "id": None, "source": None, "query": None,
+    expected = {
+        "label": None, "screen": None, "id": None, "source": None, "query": None,
         "search": None, "limit": 200, "variables": None,
-    })]
-
-
-def test_explain_passes_an_explicit_empty_variables_list_through(tmp_path, monkeypatch) -> None:
-    pytest.importorskip("fastmcp", reason="fastmcp not installed")
-    from fastmcp import Client
-
-    from renforge.tools import live
-
-    calls = []
-    monkeypatch.setattr(live, "explain", lambda *args, **kwargs: calls.append(kwargs) or {"ok": True})
-
-    async def _call():
-        async with Client(create_app()) as client:
-            return await client.call_tool("renforge_explain", {"project_path": str(tmp_path), "variables": []})
-
-    asyncio.run(_call())
-    assert calls[0]["variables"] == []
+    }
+    assert calls == [((str(tmp_path),), {**expected, **given})]
 
 
 def test_explain_without_a_running_game_names_the_launch_tool(tmp_path) -> None:
