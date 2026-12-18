@@ -7076,10 +7076,20 @@ def test_an_action_fingerprint_runs_no_game_code(running_bridge):
         def __init__(self):
             self.name = "odd"
 
+    class LoudKeyMeta(type):
+        def __eq__(cls, other):
+            ran.append("meta.eq")
+            return False
+
+        __hash__ = type.__hash__
+
+    class MetaKey(metaclass=LoudKeyMeta):
+        pass
+
     item = object()
     plain = fingerprint([SetVariable("picked", 1), item], item)
     assert plain[1][0][1][1] == [["name", "picked"], ["value", 1]]
-    keyed = fingerprint({LoudKey(): 1, "kept": "yes"}, item)
+    keyed = fingerprint({LoudKey(): 1, MetaKey(): 2, "kept": "yes"}, item)
     assert keyed[1] == [["kept", "yes"]]
     assert fingerprint(Odd(), item) == "?"
     assert ran == []

@@ -678,7 +678,11 @@ capture), `session_id`, the delivered `width`/`height`, the capture's
 `logical_height`. Pass `frame` to `renforge_click_at` as `expected_frame_id`
 with `coordinate_space="screenshot"` to click a pixel of the delivered image:
 the bridge refuses a descriptor from another session or a capture of another
-size, one missing any of these fields, and a frame that changed since. Bare screenshot-coordinate calls retain
+size, one missing any of these fields, and a frame that changed since. The
+descriptor is checked when the request arrives: a click that falls back to the
+synthetic cursor is pressed about 0.1 seconds later, and only a new interaction
+in that time cancels it, so a redraw within the same interaction that puts
+another control under the point is not caught. Bare screenshot-coordinate calls retain
 their legacy meaning: pixels in the engine's full capture. Resized, cropped, or
 annotated legacy captures do not carry the gameplay descriptor; their delivered
 PNG hash and pixels cannot be substituted for a full-capture guard and
