@@ -395,8 +395,8 @@ def strip_text_tags(value: str) -> str:
     index = 0
     length = len(value)
     # The next "}}" at or after index, searched again only once index passes
-    # it: searching the whole rest at every tag made long text quadratic.
-    # -1 once none is left.
+    # it, so long text is scanned once rather than once per tag. -1 once none
+    # is left.
     close = value.find("}}")
     while index < length:
         start = value.find("{", index)
