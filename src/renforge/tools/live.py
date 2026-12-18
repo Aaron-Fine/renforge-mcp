@@ -1391,6 +1391,7 @@ def advance(project_path: str) -> dict:
 # an older process never resets a newer one's. A new launch starts again at
 # zero.
 _crossed_after: dict[tuple[str, tuple[str, int, str]], int] = {}
+_crossed_lock = threading.Lock()
 # Bridge processes whose cursor is kept per project; older ones are retired.
 _CROSSED_SESSIONS_KEPT = 4
 
@@ -1417,9 +1418,6 @@ def _owned_process(project_path, client):
 def _crossed_since(project_path: str, client: BridgeClient) -> int:
     """The event cursor the last observe or progression of this bridge process reached (0 for a new one)."""
     return _crossed_after.get((_key(project_path), _bridge_session(client)), 0)
-
-
-_crossed_lock = threading.Lock()
 
 
 def _mark_crossed(project_path: str, client: BridgeClient, seq: Any) -> None:
@@ -1534,6 +1532,12 @@ def _observe(project_path: str, *, screenshot: bool, deadline: float | None, mar
     return _with_client(project_path, _handler)
 
 
+KEY_CONTROL_PREFIX = "key/"
+
+# Below this, what is left of a step's budget cannot carry one observation.
+_MIN_SETTLE_SECONDS = 0.01
+
+
 def act(
     project_path: str,
     interaction: int | None = None,
@@ -1625,12 +1629,6 @@ def act(
         return result
 
     return _with_client(project_path, _handler)
-
-
-KEY_CONTROL_PREFIX = "key/"
-
-# Below this, what is left of a step's budget cannot carry one observation.
-_MIN_SETTLE_SECONDS = 0.01
 
 
 def play(
