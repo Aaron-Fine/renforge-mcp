@@ -2492,42 +2492,49 @@ init python:
                 if pending["phase"] == "hover":
                     request.error = "pointer click cancelled before delivery"
             elif now >= pending["due"]:
-                if pending["phase"] == "hover":
-                    if bridge.observe_generation != pending["generation"]:
-                        request.error = "pointer interaction changed before delivery"
-                        finished = True
-                    else:
-                        x, y = pending["position"]
-                        if pending.get("business_action"):
-                            # A redraw in the same interaction can put another
-                            # control under the point: the event then claims
-                            # nothing about what the press reaches.
-                            topmost = _renforge_hit_stack(x, y).get("topmost") or {}
-                            if topmost.get("action") != pending["business_action"]:
-                                pending["business_action"] = None
-                        renpy.test.testmouse.click_mouse(1, x, y)
-                        pending["phase"] = "clicked"
-                        pending["due"] = now + 0.1
-                else:
-                    finished = True
+                # A hovered click is pressed now; a pressed one has had its frame.
+                finished = pending["phase"] != "hover" or not _renforge_pointer_press(bridge, pending, now)
         except Exception as exc:
             request.error = "%s: %s" % (type(exc).__name__, exc)
             finished = True
         finally:
             if finished:
-                try:
-                    if pending["phase"] == "clicked":
-                        # The press was delivered, whether this tick ends it
-                        # on time, late or by cancellation: a named click's
-                        # business event, once, under its own correlation id.
-                        _renforge_pointer_business_event(bridge, pending)
-                except Exception as exc:
-                    request.error = "%s: %s" % (type(exc).__name__, exc)
-                finally:
-                    bridge.pointer_click = None
-                    _renforge_reset_testmouse_state()
-                    request.event.set()
+                _renforge_pointer_finish(bridge, pending)
         return not finished
+
+    def _renforge_pointer_press(bridge, pending, now):
+        """Press a hovered pointer click; False (with the request's error) if the interaction changed first."""
+        if bridge.observe_generation != pending["generation"]:
+            pending["request"].error = "pointer interaction changed before delivery"
+            return False
+        x, y = pending["position"]
+        if pending.get("business_action"):
+            # A redraw in the same interaction can put another control under
+            # the point: the event then claims nothing about what the press
+            # reaches.
+            topmost = _renforge_hit_stack(x, y).get("topmost") or {}
+            if topmost.get("action") != pending["business_action"]:
+                pending["business_action"] = None
+        renpy.test.testmouse.click_mouse(1, x, y)
+        pending["phase"] = "clicked"
+        pending["due"] = now + 0.1
+        return True
+
+    def _renforge_pointer_finish(bridge, pending):
+        """End a pending pointer click and answer its waiting request."""
+        request = pending["request"]
+        try:
+            if pending["phase"] == "clicked":
+                # The press was delivered, whether this tick ends it on time,
+                # late or by cancellation: a named click's business event,
+                # once, under its own correlation id.
+                _renforge_pointer_business_event(bridge, pending)
+        except Exception as exc:
+            request.error = "%s: %s" % (type(exc).__name__, exc)
+        finally:
+            bridge.pointer_click = None
+            _renforge_reset_testmouse_state()
+            request.event.set()
 
     def _renforge_pointer_business_event(bridge, pending):
         """Emit a delivered pointer click's business event, at most once."""
@@ -2633,6 +2640,11 @@ init python:
 
     _RENFORGE_PLAIN_KEYS = (builtins.str, builtins.int, builtins.float, builtins.bool, builtins.type(None))
 
+    def _renforge_dotted_name(module, qualname):
+        """``module.qualname``, with ``?`` for a part that is not an exact str."""
+        return (module if builtins.type(module) is builtins.str else "?") + "." + (
+            qualname if builtins.type(qualname) is builtins.str else "?")
+
     def _renforge_type_name(kind):
         """``module.qualname`` of a class, read through type's own descriptors (no metaclass hook runs)."""
         if builtins.type(kind) is not builtins.type:
@@ -2642,8 +2654,7 @@ init python:
             qualname = builtins.type.__dict__["__qualname__"].__get__(kind, builtins.type)
         except Exception:
             return "?"
-        return (module if builtins.type(module) is builtins.str else "?") + "." + (
-            qualname if builtins.type(qualname) is builtins.str else "?")
+        return _renforge_dotted_name(module, qualname)
 
     def _renforge_action_fingerprint(value, item, depth=0):
         """A JSON-ready summary of what an action does, equal for an equal rebuilt action.
@@ -2676,22 +2687,19 @@ init python:
                 key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
-        if _renforge_is(value, builtins.list):
-            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
-                           for entry in builtins.list.__getitem__(value, builtins.slice(0, 32))]]
-        if _renforge_is(value, builtins.tuple):
-            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
-                           for entry in builtins.tuple.__getitem__(value, builtins.slice(0, 32))]]
+        for sequence in (builtins.list, builtins.tuple):
+            if _renforge_is(value, sequence):
+                return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
+                               for entry in sequence.__getitem__(value, builtins.slice(0, 32))]]
         if _renforge_is(value, (types.FunctionType, types.MethodType)):
             # A function (Function(on_choice)): which one, not its globals.
             # Its own fields, read through the function's own descriptors.
             func = value.__func__ if _renforge_is(value, types.MethodType) else value
-            module = types.FunctionType.__dict__["__module__"].__get__(func) if _renforge_is(
-                func, types.FunctionType) else None
-            qualname = types.FunctionType.__dict__["__qualname__"].__get__(func) if _renforge_is(
-                func, types.FunctionType) else None
-            return kind + ":" + (module if builtins.type(module) is builtins.str else "?") + "." + (
-                qualname if builtins.type(qualname) is builtins.str else "?")
+            module = qualname = None
+            if _renforge_is(func, types.FunctionType):
+                module = types.FunctionType.__dict__["__module__"].__get__(func)
+                qualname = types.FunctionType.__dict__["__qualname__"].__get__(func)
+            return kind + ":" + _renforge_dotted_name(module, qualname)
         fields = _renforge_plain_vars(value)
         if fields is None:
             return kind
@@ -2903,6 +2911,40 @@ init python:
         elif "auto" in lowered or "afm" in lowered:
             _renforge_emit_business("auto.changed", requested=True, source="click_element")
 
+    def _renforge_click_by_action(focus, element):
+        """click_element for a semantic control: run its action once the frame is settled.
+
+        Script control flow the action raises (rollback, load, restart)
+        propagates with the reply attached as ``renforge_result``.
+        """
+        # Only a refusal pays for a second scene walk: its reply carries the
+        # observation.
+        stable, _reason = _renforge_observe_stability()
+        if stable is not True:
+            return {"ok": False, "error": "unstable",
+                    "observation": _renforge_observe_raw(False, include_readout=False)}
+        result = {"ok": True, "id": element["id"], "text": element.get("text"),
+                  "screen": element.get("screen"), "action": element.get("action"),
+                  "bounds": element.get("bounds"), "via": "action"}
+        try:
+            if not _renforge_invoke_focus_action(focus):
+                return {"ok": False, "error": "unsupported"}
+            _renforge_click_business_event(element.get("action"))
+        except BaseException as exc:
+            # Ren'Py 8.5's rollback, load and restart signals are BaseException.
+            if not _renforge_is_script_control_flow(exc):
+                raise
+            # Rollback and QuickLoad end the interaction by raising: emit
+            # their event as the pointer path does, or wait_for_effect waits
+            # out its timeout for it.
+            try:
+                _renforge_click_business_event(element.get("action"))
+            except Exception:
+                pass
+            setattr(exc, "renforge_result", result)
+            raise
+        return result
+
     def _renforge_h_click_element(payload):
         """Click one listed control by id or text.
 
@@ -2935,33 +2977,7 @@ init python:
         if element.get("covered") or element.get("clickable") is False:
             return {"ok": False, "error": "UI element has no eligible click", "element": element}
         if element.get("semantic") and "click" in element.get("operations", ()):
-            # Running the action needs a settled frame. Only a refusal pays
-            # for a second scene walk: its reply carries the observation.
-            stable, _reason = _renforge_observe_stability()
-            if stable is not True:
-                return {"ok": False, "error": "unstable",
-                        "observation": _renforge_observe_raw(False, include_readout=False)}
-            result = {"ok": True, "id": element["id"], "text": element.get("text"),
-                      "screen": element.get("screen"), "action": element.get("action"),
-                      "bounds": element.get("bounds"), "via": "action"}
-            try:
-                if not _renforge_invoke_focus_action(focus):
-                    return {"ok": False, "error": "unsupported"}
-                _renforge_click_business_event(element.get("action"))
-            except BaseException as exc:
-                # Ren'Py 8.5's rollback, load and restart signals are BaseException.
-                if not _renforge_is_script_control_flow(exc):
-                    raise
-                # Rollback and QuickLoad end the interaction by raising: emit
-                # their event as the pointer path does, or wait_for_effect
-                # waits out its timeout for it.
-                try:
-                    _renforge_click_business_event(element.get("action"))
-                except Exception:
-                    pass
-                setattr(exc, "renforge_result", result)
-                raise
-            return result
+            return _renforge_click_by_action(focus, element)
         if not _renforge_has_pointer_target(focus, element):
             return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
@@ -4595,32 +4611,15 @@ init python:
         args = getattr(value, "args", ())
         if _renforge_observe_is_sequence(args):
             for arg in args:
-                if isinstance(arg, bool):
-                    parts.append("True" if arg else "False")
-                    continue
-                quoted = _renforge_observe_quote(arg)
-                if quoted:
-                    parts.append(quoted)
-                    continue
-                token = _renforge_observe_object_token(arg)
+                token = _renforge_observe_quote(arg, allow_bool=True) or _renforge_observe_object_token(arg)
                 if token:
                     parts.append(token)
         kwargs = getattr(value, "kwargs", None)
         if isinstance(kwargs, builtins.dict):
-            names = []
-            for key in kwargs:
-                if isinstance(key, builtins.str):
-                    names.append(key)
+            names = [key for key in kwargs if isinstance(key, builtins.str)]
             for key in sorted(names):
                 item = kwargs[key]
-                if isinstance(item, bool):
-                    parts.append("%s=%s" % (key, "True" if item else "False"))
-                    continue
-                quoted = _renforge_observe_quote(item)
-                if quoted:
-                    parts.append("%s=%s" % (key, quoted))
-                    continue
-                token = _renforge_observe_object_token(item)
+                token = _renforge_observe_quote(item, allow_bool=True) or _renforge_observe_object_token(item)
                 if token:
                     parts.append("%s=%s" % (key, token))
         if not parts:
@@ -4876,22 +4875,16 @@ init python:
         if who is None:
             return None
         if _renforge_is(who, builtins.str):
-            text = _renforge_render_say_text(who)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(who)
         # Read as fields: a game's Character subclass may make either a property.
         name = _renforge_plain_field(who, "name")[1]
         found, dynamic = _renforge_plain_field(who, "dynamic")
-        dynamic = found and builtins.type(dynamic) in (bool, builtins.int) and bool(dynamic)
-        if dynamic:
+        if found and builtins.type(dynamic) in (bool, builtins.int) and dynamic:
             # Character.__call__ py_evals the name in the default store.
             found, value = _renforge_store_expression(name, characters=False)
-            if not found or not _renforge_is(value, builtins.str):
-                return None
-            text = _renforge_render_say_text(value)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(value) if found and _renforge_is(value, builtins.str) else None
         if _renforge_is(name, builtins.str):
-            text = _renforge_render_say_text(name)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(name)
         if name is not None and name is not who:
             nested = _renforge_display_name(name)
             if nested:
@@ -4905,6 +4898,11 @@ init python:
         if text and text != kind_name.rsplit(".", 1)[-1]:
             return text
         return None
+
+    def _renforge_rendered_name(text):
+        """A name string as the say window draws it (``_renforge_render_say_text``), stripped; None if empty or unsafe."""
+        rendered = _renforge_render_say_text(text)
+        return (rendered.strip() or None) if rendered else None
 
     def _renforge_plain_vars(value, name=None):
         """``value``'s own ``__dict__``, read without running game code, or None.
@@ -4936,11 +4934,13 @@ init python:
             if not builtins.all(builtins.type(pair[0]) is builtins.str for pair in pairs):
                 return None
             own = builtins.dict(pairs)
+            if (name is not None and name in own) or "__getattr__" in own:
+                return None
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
-            if (name is not None and name in own) or "__getattr__" in own or (
-                    "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
-                    "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
+            if "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot:
+                return None
+            if "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict:
                 return None
         try:
             fields = builtins.vars(value)
@@ -5999,7 +5999,7 @@ init python:
         """Read completed render occurrences without invoking displayable.render.
 
         Plain builtins are used throughout: store literals are rollback-tracked
-        and made this walk about a third slower.
+        and would make this walk about a third slower.
 
         Render.reverse maps children into their parent's coordinate space;
         child offsets are applied after that transform, as in take_focuses.
@@ -6606,11 +6606,9 @@ init python:
     def _renforge_input_candidates(inventory, pairs):
         """Report opaque event implementations without interpreting game code."""
         handled = {id(getattr(focus, "widget", None)) for focus, record in pairs if record.get("operations")}
-        behavior = getattr(renpy.display, "behavior", None)
-        known = tuple(cls for cls in (getattr(behavior, "Button", None),
-            getattr(behavior, "Input", None), getattr(behavior, "Bar", None),
-            getattr(getattr(renpy.display, "viewport", None), "Viewport", None),
-            getattr(getattr(renpy.display, "dragdrop", None), "Drag", None)) if isinstance(cls, type))
+        known = tuple(cls for cls in (getattr(getattr(renpy.display, module, None), name, None)
+                                      for module, name, _role in _RENFORGE_ENGINE_WIDGETS)
+                      if isinstance(cls, type))
         candidates = []
         unclassified = False
         for node, layer, name, screen, _parents in inventory["nodes"]:
@@ -8457,10 +8455,10 @@ init python:
         if inventory is None:
             inventory = _renforge_scene_inventory()
         found = []
-        for node, _layer, screen_name, _screen_node, _parents in inventory["nodes"]:
+        for node, _layer, screen_name, screen_node, _parents in inventory["nodes"]:
             kind = _renforge_kinetic_kind(node)
             if kind is not None and id(node) not in seen_widgets:
-                found.append((node, screen_name, _screen_node, kind))
+                found.append((node, screen_name, screen_node, kind))
         records = []
         for ordinal, (widget, screen_name, screen_node, kind) in enumerate(found):
             enabled = _renforge_kinetic_enabled(widget, kind)

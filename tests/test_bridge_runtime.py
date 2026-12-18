@@ -2945,7 +2945,7 @@ def test_click_at_hash_guard_dict_with_a_width_is_not_a_frame_descriptor(running
 
 
 def test_click_at_hash_guard_dict_reads_sha256_before_frame_id(running_bridge):
-    """As before observe: a guard object's ``sha256`` governs when it also has a ``frame_id``."""
+    """A guard object's ``sha256`` governs when it also has a ``frame_id``."""
     frame_hash = running_bridge.client.screenshot_hash()
     stale = "0" * 64
     allowed = running_bridge.client.click_at(
@@ -5414,6 +5414,9 @@ def test_a_successful_load_still_reports_a_failed_rescan(running_bridge):
     assert reply["rescan_error"] == "OSError: savedir unreadable"
 
 
+# --- load_slot and engine control flow -----------------------------------------
+
+
 def _record_business(running_bridge, monkeypatch):
     """Record business events as emitted (an inline restart stops the drain)."""
     globs = running_bridge.globs
@@ -5491,6 +5494,9 @@ def test_load_without_invoke_in_main_thread_lets_the_engine_restart(running_brid
     while not caught and time.monotonic() < deadline:
         time.sleep(0.01)
     assert len(caught) == 1
+
+
+# --- control discovery: roles, readout and focus masks -------------------------
 
 
 def test_a_dynamic_image_reads_as_the_image_it_resolved_to(running_bridge):
@@ -5806,6 +5812,9 @@ def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypat
     assert globs["_renforge_child_text"](button) == "Start"
 
 
+# --- load_slot and engine control flow, continued ------------------------------
+
+
 def test_a_deferred_load_reports_load_completed_once(running_bridge, monkeypatch):
     """From Ren'Py 8.2 the load runs later, from the engine's invoke queue.
 
@@ -5975,6 +5984,9 @@ def test_an_inline_load_that_fails_reports_the_error_and_no_load(running_bridge,
     reply = running_bridge.client.load_slot("teams")
     assert reply["ok"] is False and "corrupt save" in reply["error"], reply
     assert [name for name, _data in emitted if name == "load.completed"] == []
+
+
+# --- Ren'Py 8.0-8.2 callback shapes ---------------------------------------------
 
 
 def test_the_bridge_starts_on_ren_py_8_0_without_a_label_callback_list(tmp_path, monkeypatch):
@@ -6900,15 +6912,20 @@ def test_script_control_flow_in_the_interaction_callback_passes_through(running_
         renpy.config.start_interact_callbacks[0]()
 
 
+def _stub_running_statement(renpy, monkeypatch, lookup):
+    """Make the engine's running statement whatever ``lookup`` returns for it."""
+    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
+    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
+    game.script = types.SimpleNamespace(lookup=lookup)
+    monkeypatch.setattr(renpy, "game", game, raising=False)
+
+
 def _running_say(renpy, monkeypatch, who):
     """Make the statement the engine is running a Say whose sayer is ``who``."""
     Say = type("Say", (), {})
     node = Say()
     node.who = who
-    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
-    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
-    game.script = types.SimpleNamespace(lookup=lambda name: node)
-    monkeypatch.setattr(renpy, "game", game, raising=False)
+    _stub_running_statement(renpy, monkeypatch, lambda name: node)
 
 
 def test_speaker_uses_engine_substitution_and_callback_text_is_kept(running_bridge, monkeypatch):
@@ -6943,10 +6960,7 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
     renpy.store.aside = types.SimpleNamespace(name="Aside", record_say=False)
     renpy.store._last_say_who = "hero"
     current = {"node": Say("aside")}
-    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
-    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
-    game.script = types.SimpleNamespace(lookup=lambda name: current["node"])
-    monkeypatch.setattr(renpy, "game", game, raising=False)
+    _stub_running_statement(renpy, monkeypatch, lambda name: current["node"])
     callback = renpy.config.all_character_callbacks[0]
     callback("begin", what="An unrecorded line.")
     # With no say screen, observe reads the stored line and its own speaker.
@@ -6970,10 +6984,7 @@ def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(runni
     def lookup(_name):
         raise KeyError("no such node")
 
-    game = types.SimpleNamespace(**vars(getattr(renpy, "game", types.SimpleNamespace())))
-    game.context = lambda: types.SimpleNamespace(current=("game/script.rpy", 1, 1))
-    game.script = types.SimpleNamespace(lookup=lookup)
-    monkeypatch.setattr(renpy, "game", game, raising=False)
+    _stub_running_statement(renpy, monkeypatch, lookup)
     renpy.config.all_character_callbacks[0]("begin", what="Whose line?")
     says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
     assert (says[-1]["who"], says[-1]["what"]) == (None, "Whose line?")
