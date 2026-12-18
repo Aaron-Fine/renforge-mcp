@@ -341,7 +341,7 @@ def test_vpgrid_reports_its_scroll_adjustments(running_bridge):
     grid.xadjustment = None
     grid.yadjustment = types.SimpleNamespace(value=40, range=400, step=10, page=200)
 
-    adjustment = running_bridge.globs["_renforge_observe_adjustment"](grid)
+    adjustment = running_bridge.globs["_renforge_control_adjustment"](grid)
 
     assert adjustment == {"y": {"value": 40, "range": 400, "step": 10, "page": 200}}
 
@@ -361,9 +361,9 @@ def test_drag_subclass_keeps_its_drag_name_image_and_dragged_action(running_brid
     card.dragged = Dropped()
     globs = running_bridge.globs
 
-    assert globs["_renforge_observe_drag_name"](card) == "ace"
-    assert globs["_renforge_observe_drag_image"](card) is not None
-    assert globs["_renforge_observe_action_class"](card) == "Dropped"
+    assert globs["_renforge_control_drag_name"](card) == "ace"
+    assert globs["_renforge_control_drag_image"](card) is not None
+    assert globs["_renforge_control_action_class"](card) == "Dropped"
 
 
 def test_input_subclass_is_an_input(running_bridge):
@@ -541,7 +541,7 @@ def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, 
     tree = running_bridge.client.scene_tree()
     assert "max_controls" not in tree["omitted"]["by_reason"]
 
-    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is True
     assert tree["omitted"]["by_reason"] == {"max_controls": 1}
@@ -567,7 +567,7 @@ def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, mon
                                   for index, button in enumerate(reversed(buttons))]}
     renpy.display.focus.focus_list[:] = [_FakeFocus(None, 100 * index, 100, 60, 40, widget=button)
                                         for index, button in enumerate(buttons)]
-    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is True
     assert tree["omitted"]["by_reason"] == {"max_controls": 1}

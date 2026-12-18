@@ -529,7 +529,7 @@ def test_send_input_replaces_through_the_input_value(running_bridge):
 
 
 def test_action_strings_name_setvariable_function_and_character(running_bridge):
-    format_action = running_bridge.globs["_renforge_observe_format_action"]
+    format_action = running_bridge.globs["_renforge_control_format_action"]
 
     class SetVariable:
         def __init__(self):
@@ -1082,7 +1082,7 @@ def test_a_clipped_choice_observation_changes_with_its_button_actions(running_br
         pairs[0][1].update(assigned[0])
         return pairs, False
 
-    monkeypatch.setitem(globs, "_renforge_observe_focus_pairs", pairs_now)
+    monkeypatch.setitem(globs, "_renforge_control_focus_pairs", pairs_now)
     renpy.display.behavior.run = lambda action: [each() for each in action][-1] if isinstance(action, list) else action()
     renpy.game = types.SimpleNamespace(context=lambda: types.SimpleNamespace(
         interacting=True, scene_lists=types.SimpleNamespace(layers={})))
@@ -5526,7 +5526,7 @@ def test_roles_come_from_the_engine_classes_before_names(running_bridge):
         """A game's own subclass: its name says nothing about its role."""
 
     renpy.display.viewport = types.SimpleNamespace(Viewport=Viewport)
-    role = running_bridge.globs["_renforge_observe_role"]
+    role = running_bridge.globs["_renforge_control_role"]
     assert role(None, Scroller()) == "viewport"
     assert role(None, type("SoundBar", (), {})()) == "bar"  # not the engine's: named fallback
 
@@ -5557,7 +5557,7 @@ def test_readout_follows_image_references_to_shown_text(running_bridge):
 
 def test_control_facts_carry_the_buttons_tooltip(running_bridge):
     """Image-only buttons are often described only by Ren'Py's ``tooltip`` property."""
-    facts = running_bridge.globs["_renforge_observe_control_facts"]
+    facts = running_bridge.globs["_renforge_control_facts"]
 
     class Button:
         def __init__(self, tip):
@@ -5573,7 +5573,7 @@ def test_control_facts_carry_the_buttons_tooltip(running_bridge):
 
 def test_a_bar_that_is_not_adjustable_only_shows_a_value(running_bridge):
     """``bar value hp range max_hp`` leaves the adjustment unadjustable, as Ren'Py's focus does."""
-    apply_facts = running_bridge.globs["_renforge_observe_apply_facts"]
+    apply_facts = running_bridge.globs["_renforge_control_apply_facts"]
 
     def bar(adjustable, changed=None):
         adjustment = types.SimpleNamespace(value=40, range=100, step=1, page=10, adjustable=adjustable,
@@ -5807,7 +5807,7 @@ def test_button_label_skips_text_the_game_keeps_hidden(running_bridge, monkeypat
             return self.children
 
     monkeypatch.setattr(renpy.display, "transform", types.SimpleNamespace(Transform=Transform), raising=False)
-    monkeypatch.setitem(globs, "_renforge_observe_text_string", lambda node: node.text[0])
+    monkeypatch.setitem(globs, "_renforge_control_text_string", lambda node: node.text[0])
     button = Fixed(Transform(Text("Start")), Transform(Fixed(Text("New Content!"), Text("Start")), alpha=0.0))
     assert globs["_renforge_child_text"](button) == "Start"
 
@@ -7058,7 +7058,7 @@ def test_a_rendered_speaker_name_is_not_substituted_again(running_bridge, monkey
     globs = running_bridge.globs
     who_widget, what_widget = object(), object()
     rendered = {id(who_widget): "[hero]", id(what_widget): "A line."}
-    monkeypatch.setitem(globs, "_renforge_observe_text_string",
+    monkeypatch.setitem(globs, "_renforge_control_text_string",
                         lambda node, max_chars=None: rendered.get(id(node)))
     monkeypatch.setattr(renpy, "substitute", lambda value, **_kw: value.replace("[hero]", "Sam"), raising=False)
     renpy.store.hero = "Sam"

@@ -1578,7 +1578,7 @@ init python:
             if _renforge_transform_hides(node):
                 continue
             if node.__class__.__name__ == "Text":
-                text = _renforge_observe_text_string(node)
+                text = _renforge_control_text_string(node)
                 if text:
                     parts.append(text)
                 continue
@@ -2026,7 +2026,7 @@ init python:
                 continue
             seen.add(id(node))
             sequence = getattr(node, "children", None)
-            if _renforge_observe_is_sequence(sequence):
+            if _renforge_control_is_sequence(sequence):
                 stack.extend(sequence)
             for attr in ("child", "raw_child", "target"):
                 child = getattr(node, attr, None)
@@ -2161,7 +2161,7 @@ init python:
         fields (the raw type and screen stay in ``_raw_type`` and
         ``_raw_screen``). ``inventory`` reuses a scene inventory already built.
         """
-        pairs, _truncated = _renforge_observe_focus_pairs(inventory)
+        pairs, _truncated = _renforge_control_focus_pairs(inventory)
         _renforge_ui_element_ids(pairs)
         if max_items is not None:
             pairs = pairs[:max_items]
@@ -3728,9 +3728,9 @@ init python:
     _RENFORGE_SCENE_MAX_NODES = 4000
     # observe: controls listed (and menu entries read), scene nodes walked,
     # and custom event handlers reported as input candidates.
-    _RENFORGE_OBSERVE_MAX_CONTROLS = 400
-    _RENFORGE_OBSERVE_MAX_NODES = 5000
-    _RENFORGE_OBSERVE_MAX_CANDIDATES = 64
+    _RENFORGE_CONTROL_MAX_CONTROLS = 400
+    _RENFORGE_CONTROL_MAX_NODES = 5000
+    _RENFORGE_CONTROL_MAX_CANDIDATES = 64
     _RENFORGE_SCENE_MAX_DEPTH = 48
     _RENFORGE_SCENE_MAX_TEXT_CHARS = 4096
     _RENFORGE_SCENE_MAX_ID_CHARS = 256
@@ -3781,7 +3781,7 @@ init python:
 
     def _renforge_scene_text(d, max_chars):
         """The text a displayable shows, truncated for scene_tree."""
-        return _renforge_scene_string(_renforge_observe_text_string(d, max_chars=None), max_chars)
+        return _renforge_scene_string(_renforge_control_text_string(d, max_chars=None), max_chars)
 
     def _renforge_scene_node(node_id, node_type, layer, screen, geometry, text=None, action=None, enabled=None):
         """Build one scene_tree node from its id, type, layer, screen, and completed-render geometry."""
@@ -4390,7 +4390,7 @@ init python:
         except Exception:
             return False
 
-    def _renforge_observe_role(focus, widget):
+    def _renforge_control_role(focus, widget):
         """A widget's role: its engine class first, then its class or focus name for a game's own displayable."""
         # Ren'Py's classes first; names only for displayables that are not
         # the engine's. The shared contract normalizes the role.
@@ -4422,15 +4422,15 @@ init python:
         return _renforge_focus_type(focus, widget)
 
 
-    def _renforge_observe_normalize_role(role):
+    def _renforge_control_normalize_role(role):
         """The shared contract's normalized role for ``role``."""
         return _renforge_runtime.interaction.normalize_role(role)
 
-    def _renforge_observe_operations(role):
+    def _renforge_control_operations(role):
         """The operations the shared contract gives a control of this normalized role."""
         return _renforge_runtime.interaction.operations_for(role)
 
-    def _renforge_observe_is_sequence(value):
+    def _renforge_control_is_sequence(value):
         """Whether ``value`` is a plain list or tuple (not only Ren'Py's revertable list)."""
         # `init python` globals bind `list` to Ren'Py's RevertableList. Engine
         # objects such as SayBehavior.dismiss and Transform.children are
@@ -4474,7 +4474,7 @@ init python:
             "default",
         ):
             return name.strip()
-        if _renforge_observe_is_sequence(name):
+        if _renforge_control_is_sequence(name):
             parts = [part for part in name if isinstance(part, str) and part.strip()]
             if parts:
                 # An image name is a tag and attributes ("eileen happy"),
@@ -4486,7 +4486,7 @@ init python:
             if found:
                 return found
         children = getattr(node, "children", None)
-        if _renforge_observe_is_sequence(children):
+        if _renforge_control_is_sequence(children):
             for child in children:
                 found = _renforge_displayable_filename(child, depth + 1)
                 if found:
@@ -4494,7 +4494,7 @@ init python:
         return None
 
 
-    def _renforge_observe_image_name(widget):
+    def _renforge_control_image_name(widget):
         """The idle image name of an image button or hotspot, or None."""
         if widget is None:
             return None
@@ -4515,7 +4515,7 @@ init python:
         return _renforge_displayable_filename(idle)
 
 
-    def _renforge_observe_widget_id(focus, widget, named):
+    def _renforge_control_widget_id(focus, widget, named):
         """A control's ``mcp_id`` or its name among its own screen instance's widgets, or None."""
         for owner in (widget, focus):
             value = getattr(owner, "mcp_id", None)
@@ -4530,7 +4530,7 @@ init python:
         widgets = getattr(getattr(focus, "screen", None), "widgets", None)
         if isinstance(widgets, builtins.dict):
             for index, (name, candidate) in enumerate(widgets.items()):
-                if index >= _RENFORGE_OBSERVE_MAX_CONTROLS:
+                if index >= _RENFORGE_CONTROL_MAX_CONTROLS:
                     break
                 if (isinstance(name, builtins.str) and name.strip()
                         and candidate is not None and any(candidate is item for item in candidates)):
@@ -4540,13 +4540,13 @@ init python:
 
     # Depth 3 still formats a list of If whose true branch is a list of actions.
     # 200 characters keeps a URL or location that differs at the end.
-    _RENFORGE_OBSERVE_DEPTH = 3
-    _RENFORGE_OBSERVE_QUOTE_LIMIT = 200
+    _RENFORGE_CONTROL_DEPTH = 3
+    _RENFORGE_CONTROL_QUOTE_LIMIT = 200
     _RENFORGE_READOUT_LIMIT = _renforge_runtime.interaction.READOUT_LIMIT
     _RENFORGE_READOUT_TEXT_LIMIT = _renforge_runtime.interaction.READOUT_TEXT_LIMIT
 
 
-    def _renforge_observe_quote(value, allow_bool=False):
+    def _renforge_control_quote(value, allow_bool=False):
         """``value`` as a short quoted literal for an action summary, or None."""
         if isinstance(value, bool):
             if not allow_bool:
@@ -4560,12 +4560,12 @@ init python:
         if not text:
             return None
         text = text.replace("\\", "\\\\").replace('"', '\\"')
-        if len(text) > _RENFORGE_OBSERVE_QUOTE_LIMIT:
-            text = text[: _RENFORGE_OBSERVE_QUOTE_LIMIT - 3] + "..."
+        if len(text) > _RENFORGE_CONTROL_QUOTE_LIMIT:
+            text = text[: _RENFORGE_CONTROL_QUOTE_LIMIT - 3] + "..."
         return '"%s"' % text
 
 
-    def _renforge_observe_callable_name(callable_value):
+    def _renforge_control_callable_name(callable_value):
         """A readable name for a callable: its own name, else its class name."""
         if callable_value is None:
             return None
@@ -4588,7 +4588,7 @@ init python:
         return None
 
 
-    def _renforge_observe_object_token(value):
+    def _renforge_control_object_token(value):
         """An object argument as its quoted ``fileName`` or ``name`` field, or None."""
         # An object argument is named by its fileName field, else its name.
         for attr in ("fileName", "name"):
@@ -4596,22 +4596,22 @@ init python:
                 field = getattr(value, attr)
             except Exception:
                 continue
-            quoted = _renforge_observe_quote(field)
+            quoted = _renforge_control_quote(field)
             if quoted:
                 return quoted
         return None
 
 
-    def _renforge_observe_format_function(value, depth):
+    def _renforge_control_format_function(value, depth):
         """Summarize a Function action as its callable's name and simple arguments."""
         parts = []
-        callable_name = _renforge_observe_callable_name(getattr(value, "callable", None))
+        callable_name = _renforge_control_callable_name(getattr(value, "callable", None))
         if callable_name:
             parts.append(callable_name)
         args = getattr(value, "args", ())
-        if _renforge_observe_is_sequence(args):
+        if _renforge_control_is_sequence(args):
             for arg in args:
-                token = _renforge_observe_quote(arg, allow_bool=True) or _renforge_observe_object_token(arg)
+                token = _renforge_control_quote(arg, allow_bool=True) or _renforge_control_object_token(arg)
                 if token:
                     parts.append(token)
         kwargs = getattr(value, "kwargs", None)
@@ -4619,7 +4619,7 @@ init python:
             names = [key for key in kwargs if isinstance(key, builtins.str)]
             for key in sorted(names):
                 item = kwargs[key]
-                token = _renforge_observe_quote(item, allow_bool=True) or _renforge_observe_object_token(item)
+                token = _renforge_control_quote(item, allow_bool=True) or _renforge_control_object_token(item)
                 if token:
                     parts.append("%s=%s" % (key, token))
         if not parts:
@@ -4630,16 +4630,16 @@ init python:
     _RENFORGE_MANGLED_NAME = re.compile(r"^_m\d+_\w*?__([A-Za-z]\w*)$")
 
 
-    def _renforge_observe_format_action(value, depth=0):
+    def _renforge_control_format_action(value, depth=0):
         """Summarize an action, or a list of actions, as class name and distinguishing field (``ShowMenu("load")``)."""
         # Class name plus the field that tells two buttons apart: ShowMenu("load")
         # versus ShowMenu("preferences"), Start("start"), Jump("chapter_two").
-        if value is None or depth > _RENFORGE_OBSERVE_DEPTH:
+        if value is None or depth > _RENFORGE_CONTROL_DEPTH:
             return None
-        if _renforge_observe_is_sequence(value):
+        if _renforge_control_is_sequence(value):
             labels = []
             for item in value:
-                label = _renforge_observe_format_action(item, depth + 1)
+                label = _renforge_control_format_action(item, depth + 1)
                 if label:
                     labels.append(label)
             if not labels:
@@ -4669,11 +4669,11 @@ init python:
             if true_action is not None and not isinstance(
                 true_action, (bool, builtins.int, builtins.float, builtins.str)
             ):
-                label = _renforge_observe_format_action(true_action, depth + 1)
+                label = _renforge_control_format_action(true_action, depth + 1)
                 if label:
                     return label
         if name == "Function":
-            return _renforge_observe_format_function(value, depth)
+            return _renforge_control_format_function(value, depth)
         # Ren'Py mangles a class named __X in game/common .rpy files into
         # _m1_<file>__X (MusicRoom.Play's _m1_00musicroom__MusicRoomPlay).
         mangled = _RENFORGE_MANGLED_NAME.match(name)
@@ -4685,7 +4685,7 @@ init python:
                 field = getattr(value, key)
             except Exception:
                 continue
-            quoted = _renforge_observe_quote(field)
+            quoted = _renforge_control_quote(field)
             if quoted:
                 parts.append(quoted)
         for extra_name in ("value", "true_value", "false_value"):
@@ -4693,7 +4693,7 @@ init python:
                 extra = getattr(value, extra_name)
             except Exception:
                 continue
-            quoted = _renforge_observe_quote(extra, allow_bool=True)
+            quoted = _renforge_control_quote(extra, allow_bool=True)
             if quoted:
                 parts.append(quoted)
         if parts:
@@ -4701,7 +4701,7 @@ init python:
         return str(name)
 
 
-    def _renforge_observe_action_class(widget):
+    def _renforge_control_action_class(widget):
         """The action summary of a widget's ``action`` or ``clicked`` (a drag's ``dragged`` first)."""
         if widget is None:
             return None
@@ -4712,39 +4712,39 @@ init python:
             value = getattr(widget, attr, None)
             if value is None:
                 continue
-            label = _renforge_observe_format_action(value)
+            label = _renforge_control_format_action(value)
             if label:
                 return label
         return None
 
 
-    def _renforge_observe_action_attr(widget, attr):
+    def _renforge_control_action_attr(widget, attr):
         """The action summary of one attribute of a widget, or None."""
         if widget is None:
             return None
         value = getattr(widget, attr, None)
         if value is None:
             return None
-        return _renforge_observe_format_action(value)
+        return _renforge_control_format_action(value)
 
 
-    def _renforge_observe_action_selected(action, depth):
+    def _renforge_control_action_selected(action, depth):
         """Whether an action reports itself selected (a list: SelectedIf decides, else any selected item), or None."""
-        if action is None or depth > _RENFORGE_OBSERVE_DEPTH:
+        if action is None or depth > _RENFORGE_CONTROL_DEPTH:
             return None
-        if _renforge_observe_is_sequence(action):
+        if _renforge_control_is_sequence(action):
             for item in action:
                 try:
                     item_name = item.__class__.__name__
                 except Exception:
                     item_name = ""
                 if item_name == "SelectedIf":
-                    return _renforge_observe_action_selected(
+                    return _renforge_control_action_selected(
                         getattr(item, "expression", None), depth + 1
                     )
             found = None
             for item in action:
-                selected = _renforge_observe_action_selected(item, depth + 1)
+                selected = _renforge_control_action_selected(item, depth + 1)
                 if selected is True:
                     return True
                 if selected is False and found is None:
@@ -4755,7 +4755,7 @@ init python:
         except Exception:
             return None
         if name == "SelectedIf":
-            return _renforge_observe_action_selected(getattr(action, "expression", None), depth + 1)
+            return _renforge_control_action_selected(getattr(action, "expression", None), depth + 1)
         getter = getattr(action, "get_selected", None)
         if not callable(getter):
             return None
@@ -4768,7 +4768,7 @@ init python:
         return None
 
 
-    def _renforge_observe_selected(widget):
+    def _renforge_control_selected(widget):
         """Whether a button is selected: its ``selected`` flag, else what its action reports."""
         if widget is None:
             return None
@@ -4781,46 +4781,46 @@ init python:
             if value is not None:
                 action = value
                 break
-        return _renforge_observe_action_selected(action, 0)
+        return _renforge_control_action_selected(action, 0)
 
 
-    def _renforge_observe_number(value):
+    def _renforge_control_number(value):
         """``value`` when it is an int or float (not a bool), else None."""
         if isinstance(value, bool) or not isinstance(value, (builtins.int, builtins.float)):
             return None
         return value
 
 
-    def _renforge_observe_axis(adjustment):
+    def _renforge_control_axis(adjustment):
         """An adjustment's value, range, step, and page, or None when it has none."""
         if adjustment is None:
             return None
-        value = _renforge_observe_number(getattr(adjustment, "value", None))
-        span = _renforge_observe_number(getattr(adjustment, "range", None))
-        step = _renforge_observe_number(getattr(adjustment, "step", None))
-        page = _renforge_observe_number(getattr(adjustment, "page", None))
+        value = _renforge_control_number(getattr(adjustment, "value", None))
+        span = _renforge_control_number(getattr(adjustment, "range", None))
+        step = _renforge_control_number(getattr(adjustment, "step", None))
+        page = _renforge_control_number(getattr(adjustment, "page", None))
         if value is None and span is None and step is None and page is None:
             return None
         return {"value": value, "range": span, "step": step, "page": page}
 
 
-    def _renforge_observe_adjustment(widget):
+    def _renforge_control_adjustment(widget):
         """A bar's adjustment, or a viewport's x and y adjustments, or None."""
         if widget is None:
             return None
         if _renforge_is_engine_widget(widget, "Viewport"):
             axes = {}
-            horizontal = _renforge_observe_axis(getattr(widget, "xadjustment", None))
-            vertical = _renforge_observe_axis(getattr(widget, "yadjustment", None))
+            horizontal = _renforge_control_axis(getattr(widget, "xadjustment", None))
+            vertical = _renforge_control_axis(getattr(widget, "yadjustment", None))
             if horizontal is not None:
                 axes["x"] = horizontal
             if vertical is not None:
                 axes["y"] = vertical
             return axes or None
-        return _renforge_observe_axis(getattr(widget, "adjustment", None))
+        return _renforge_control_axis(getattr(widget, "adjustment", None))
 
 
-    def _renforge_observe_drag_name(widget):
+    def _renforge_control_drag_name(widget):
         """A Drag's ``drag_name``, or None."""
         if not _renforge_is_engine_widget(widget, "Drag"):
             return None
@@ -4830,14 +4830,14 @@ init python:
         return None
 
 
-    def _renforge_observe_drag_image(widget):
+    def _renforge_control_drag_image(widget):
         """The image a Drag's child draws, or None."""
         if not _renforge_is_engine_widget(widget, "Drag"):
             return None
         return _renforge_displayable_filename(getattr(widget, "child", None))
 
 
-    def _renforge_observe_tooltip(widget):
+    def _renforge_control_tooltip(widget):
         """A widget's ``tooltip`` text with tags removed, or None."""
         # The `tooltip` property: Ren'Py's own description of a button, often
         # the only words an image-only button has.
@@ -4851,15 +4851,15 @@ init python:
         return _renforge_strip_say_tags(tip).strip() or None
 
 
-    def _renforge_observe_control_facts(widget):
+    def _renforge_control_facts(widget):
         """A widget's tooltip, drag name, alternate and hovered actions, selection, and adjustment."""
         return {
-            "tooltip": _renforge_observe_tooltip(widget),
-            "drag_name": _renforge_observe_drag_name(widget),
-            "alternate": _renforge_observe_action_attr(widget, "alternate"),
-            "hovered": _renforge_observe_action_attr(widget, "hovered"),
-            "selected": _renforge_observe_selected(widget),
-            "adjustment": _renforge_observe_adjustment(widget),
+            "tooltip": _renforge_control_tooltip(widget),
+            "drag_name": _renforge_control_drag_name(widget),
+            "alternate": _renforge_control_action_attr(widget, "alternate"),
+            "hovered": _renforge_control_action_attr(widget, "hovered"),
+            "selected": _renforge_control_selected(widget),
+            "adjustment": _renforge_control_adjustment(widget),
         }
 
 
@@ -5075,7 +5075,7 @@ init python:
             return value
         if value is None or isinstance(value, (builtins.dict, builtins.int, bool)):
             return None
-        if not _renforge_observe_is_sequence(value):
+        if not _renforge_control_is_sequence(value):
             return None
         parts = []
         for part in value:
@@ -5158,10 +5158,10 @@ init python:
         return _renforge_display_name(character)
 
 
-    def _renforge_observe_screen_node_name(node):
+    def _renforge_control_screen_node_name(node):
         """A screen node's name, or None."""
         name = getattr(node, "screen_name", None)
-        if _renforge_observe_is_sequence(name):
+        if _renforge_control_is_sequence(name):
             name = name[0] if name else None
         if isinstance(name, builtins.str) and name:
             return name
@@ -5198,7 +5198,7 @@ init python:
             override = None
         if override is not None:
             rect = override
-        if not _renforge_observe_is_sequence(rect) or len(rect) != 4:
+        if not _renforge_control_is_sequence(rect) or len(rect) != 4:
             return None
         try:
             x, y, w, h = (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
@@ -5209,7 +5209,7 @@ init python:
         return {"x": x, "y": y, "width": w, "height": h}
 
 
-    def _renforge_observe_input_records(seen_widgets, inventory=None):
+    def _renforge_control_input_records(seen_widgets, inventory=None):
         """(widget, record) for each drawn Input not already listed."""
         if inventory is None:
             inventory = _renforge_scene_inventory()
@@ -5237,7 +5237,7 @@ init python:
                 "image_name": None,
                 "menu_index": None,
                 "ordinal": ordinal,
-                "action": _renforge_observe_action_class(widget),
+                "action": _renforge_control_action_class(widget),
             }
             if bounds is not None:
                 record["bounds"] = bounds
@@ -5288,7 +5288,7 @@ init python:
             scope = getattr(node, "scope", None)
             if not isinstance(scope, builtins.dict) or "what" not in scope:
                 continue
-            name = _renforge_observe_screen_node_name(node)
+            name = _renforge_control_screen_node_name(node)
             if "who" not in scope and name not in ("say", "nvl", "nvl_dialogue"):
                 continue
             rank = 0 if name in ("say", "nvl", "nvl_dialogue") else 1
@@ -5304,7 +5304,7 @@ init python:
             who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
             scoped_widgets = []
             if who_widget is not None:
-                rendered_who = _renforge_observe_text_string(who_widget, max_chars=None)
+                rendered_who = _renforge_control_text_string(who_widget, max_chars=None)
                 if rendered_who is not None:
                     scoped_who = rendered_who
                     scoped_who_set = True
@@ -5312,7 +5312,7 @@ init python:
                     scoped_widgets.append(who_widget)
             what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
             if what_widget is not None:
-                rendered_what = _renforge_observe_text_string(what_widget, max_chars=None)
+                rendered_what = _renforge_control_text_string(what_widget, max_chars=None)
                 if rendered_what is not None:
                     scoped_what = rendered_what
                     what_plain = True
@@ -5417,11 +5417,11 @@ init python:
         for screen in screens:
             scope = getattr(screen, "scope", None) or {}
             items = scope.get("items") if isinstance(scope, builtins.dict) else None
-            if not _renforge_observe_is_sequence(items):
+            if not _renforge_control_is_sequence(items):
                 continue
             index = 0
             for item_number, item in enumerate(items):
-                if item_number >= _RENFORGE_OBSERVE_MAX_CONTROLS or len(entries) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
+                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
                     inventory["menu_truncated"] = True
                     break
                 action = getattr(item, "action", None)
@@ -5471,7 +5471,7 @@ init python:
         """The actions a button runs, flattened as Ren'Py's run() nests lists."""
         if action is None:
             return []
-        if not _renforge_observe_is_sequence(action):
+        if not _renforge_control_is_sequence(action):
             return [action]
         flat = []
         for item in action:
@@ -5559,7 +5559,7 @@ init python:
         location = getattr(displayable, "_location", None)
         if location is None:
             location = getattr(getattr(displayable, "_main", None), "_location", None)
-        return _renforge_explain_location_tuple(location)
+        return _renforge_location_tuple(location)
 
 
     def _renforge_source_location(displayable):
@@ -5574,7 +5574,7 @@ init python:
         """Whether ``container`` is ``wanted`` or an action list (nested lists too) that holds it."""
         if container is wanted:
             return True
-        if _renforge_observe_is_sequence(container):
+        if _renforge_control_is_sequence(container):
             return any(item is wanted for item in _renforge_action_list(container))
         return False
 
@@ -5588,7 +5588,7 @@ init python:
         for action in _renforge_action_list(container):
             args = getattr(action, "args", None)
             kwargs = getattr(action, "kwargs", None)
-            values = builtins.list(args) if _renforge_observe_is_sequence(args) else []
+            values = builtins.list(args) if _renforge_control_is_sequence(args) else []
             if isinstance(kwargs, builtins.dict):
                 values.extend(kwargs.values())
             for value in values:
@@ -5637,20 +5637,20 @@ init python:
                     bounds = {"x": x, "y": y, "width": w, "height": h}
                 except (TypeError, ValueError, OverflowError):
                     pass
-            role = _renforge_observe_role(focus, widget)
-            if bounds is None and not _renforge_observe_operations(_renforge_observe_normalize_role(role)):
+            role = _renforge_control_role(focus, widget)
+            if bounds is None and not _renforge_control_operations(_renforge_control_normalize_role(role)):
                 continue
             name = _renforge_screen_name(focus)
             # A viewport scrolls content; that content is readout, not its label.
-            is_viewport = _renforge_observe_normalize_role(role) == "viewport"
+            is_viewport = _renforge_control_normalize_role(role) == "viewport"
             yield focus, {
                 "screen": name, "role": role,
                 "text": None if is_viewport else (_renforge_focus_text(widget) or None),
                 "enabled": bool(_renforge_focus_enabled(focus, widget)),
                 "clickable": True, "covered": False, "visible": True,
-                "image_name": _renforge_observe_image_name(widget) or _renforge_observe_drag_image(widget),
+                "image_name": _renforge_control_image_name(widget) or _renforge_control_drag_image(widget),
                 "menu_index": None, "ordinal": ordinal,
-                "action": _renforge_observe_action_class(widget), "bounds": bounds,
+                "action": _renforge_control_action_class(widget), "bounds": bounds,
             }
 
 
@@ -5676,9 +5676,9 @@ init python:
                 "enabled": (getattr(widget, "clicked", None) is not None
                             and bool(_renforge_focus_enabled(focus, widget))),
                 "clickable": True, "covered": False,
-                "image_name": _renforge_observe_image_name(widget),
+                "image_name": _renforge_control_image_name(widget),
                 "menu_index": None, "ordinal": None,
-                "action": _renforge_observe_action_class(widget), **geometry}
+                "action": _renforge_control_action_class(widget), **geometry}
 
 
     def _renforge_custom_action_records(inventory, seen_widgets):
@@ -5712,9 +5712,9 @@ init python:
                 "text": _renforge_focus_text(widget) or None,
                 "enabled": enabled, "clickable": enabled, "covered": False,
                 "semantic": True,
-                "image_name": _renforge_observe_image_name(widget),
+                "image_name": _renforge_control_image_name(widget),
                 "menu_index": None, "ordinal": None,
-                "action": _renforge_observe_format_action(value) if value is not None else None,
+                "action": _renforge_control_format_action(value) if value is not None else None,
                 **geometry}
 
 
@@ -5748,7 +5748,7 @@ init python:
                     "semantic": True, "visible": True,
                     "bounds": None, "bounds_reason": "a key binding: a click anywhere on the screen",
                     "image_name": None, "menu_index": None, "ordinal": None,
-                    "action": _renforge_observe_format_action(action)}
+                    "action": _renforge_control_format_action(action)}
                 break
 
 
@@ -5770,7 +5770,7 @@ init python:
         sensitivity = getattr(getattr(renpy.display, "behavior", None), "is_sensitive", None)
         for owner, index, caption, action in unmatched:
             enabled = _renforge_safe_sensitive(sensitivity, action)
-            name = _renforge_observe_screen_node_name(owner)
+            name = _renforge_control_screen_node_name(owner)
             # The same matching as discovery: the button's action list holds
             # the item's action, or a Function hands it the item
             # (``Function(on_choice, item=i)``), and then runs the wrapper.
@@ -5818,13 +5818,13 @@ init python:
                 "coordinate_space": "logical"}))
 
 
-    def _renforge_observe_focus_pairs(inventory=None):
+    def _renforge_control_focus_pairs(inventory=None):
         """Collect current controls once; observe and the UI-element tools all read these pairs.
 
         Returns ``(pairs, truncated)``: ``(focus, record)`` for the focus list,
         inputs, bars/viewports/drags, unfocused Buttons, a game's own action
         widgets, click-anywhere key bindings and unmatched menu entries, in
-        that order, capped at _RENFORGE_OBSERVE_MAX_CONTROLS. How many
+        that order, capped at _RENFORGE_CONTROL_MAX_CONTROLS. How many
         controls the cap left out is kept in ``inventory["controls_omitted"]``.
         """
         if inventory is None:
@@ -5867,7 +5867,7 @@ init python:
                     record["text"] = caption
                     record["semantic"] = True
                     break
-            record["widget_id"] = _renforge_observe_widget_id(focus, widget, inventory["named"])
+            record["widget_id"] = _renforge_control_widget_id(focus, widget, inventory["named"])
             record["source"] = _renforge_source_location(widget)
             actions = _renforge_action_list(_renforge_focus_action_value(focus))
             if _renforge_engine_chrome_action(actions):
@@ -5883,7 +5883,7 @@ init python:
                 if not record.get("bounds"):
                     record.update(geometry)
                 record["occurrences"] = inventory["geometry"]["occurrences"].get(id(widget), [])
-                _renforge_observe_apply_facts(record, widget)
+                _renforge_control_apply_facts(record, widget)
                 if any(operation in record.get("operations", ()) for operation in ("text", "value", "drop")):
                     record["semantic"] = True
                 button_type = getattr(getattr(renpy.display, "behavior", None), "Button", None)
@@ -5913,15 +5913,15 @@ init python:
                     break
 
         for focus, record in _renforge_focus_list_records():
-            if len(pairs) >= _RENFORGE_OBSERVE_MAX_CONTROLS:
+            if len(pairs) >= _RENFORGE_CONTROL_MAX_CONTROLS:
                 focus_truncated = True
                 focus_omitted += 1
                 omit(focus)
                 continue
             add(focus, record)
-        for widget, record in _renforge_observe_input_records(seen_widgets, inventory):
+        for widget, record in _renforge_control_input_records(seen_widgets, inventory):
             add(types.SimpleNamespace(widget=widget, screen=contexts.get(id(widget), (None, None, None))[2]), record)
-        for focus, record in _renforge_observe_kinetic_records(seen_widgets, inventory):
+        for focus, record in _renforge_control_kinetic_records(seen_widgets, inventory):
             add(focus, record)
         # The generators read seen_widgets lazily, so each sees the widgets
         # every earlier collector added.
@@ -5933,10 +5933,10 @@ init python:
         unmatched = [entry for number, entry in enumerate(menu) if number not in matched_menu]
         _renforge_add_unmatched_menu_entries(pairs, unmatched, inventory)
         _renforge_mark_coverage(pairs, inventory)
-        truncated = (focus_truncated or len(pairs) > _RENFORGE_OBSERVE_MAX_CONTROLS
+        truncated = (focus_truncated or len(pairs) > _RENFORGE_CONTROL_MAX_CONTROLS
                      or inventory.get("menu_truncated", False) or inventory["geometry"]["truncated"])
-        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_OBSERVE_MAX_CONTROLS)
-        pairs = pairs[:_RENFORGE_OBSERVE_MAX_CONTROLS]
+        inventory["controls_omitted"] = focus_omitted + max(0, len(pairs) - _RENFORGE_CONTROL_MAX_CONTROLS)
+        pairs = pairs[:_RENFORGE_CONTROL_MAX_CONTROLS]
         assigned = _renforge_runtime.interaction.assign_control_ids([record for _focus, record in pairs])
         for (_focus, record), identified in zip(pairs, assigned):
             record.update(identified)
@@ -5974,7 +5974,7 @@ init python:
                     continue
                 seen.add(key)
                 found.append({"screen": name, "binding": binding,
-                              "action": _renforge_observe_format_action(action)})
+                              "action": _renforge_control_format_action(action)})
                 if len(found) >= limit:
                     return found
         return found
@@ -5995,7 +5995,7 @@ init python:
         return roots
 
 
-    def _renforge_render_geometry(max_nodes=_RENFORGE_OBSERVE_MAX_NODES):
+    def _renforge_render_geometry(max_nodes=_RENFORGE_CONTROL_MAX_NODES):
         """Read completed render occurrences without invoking displayable.render.
 
         Plain builtins are used throughout: store literals are rollback-tracked
@@ -6182,7 +6182,7 @@ init python:
         seen = builtins.set()
         named = builtins.dict()
         stack = builtins.list((root, layer, None, None, ()) for layer, root in reversed(_renforge_scene_roots()))
-        while stack and len(nodes) < _RENFORGE_OBSERVE_MAX_NODES:
+        while stack and len(nodes) < _RENFORGE_CONTROL_MAX_NODES:
             node, layer, screen_name, screen_node, parents = stack.pop()
             if node is None or id(node) in seen or getattr(node, "hiding", False):
                 continue
@@ -6197,7 +6197,7 @@ init python:
                 if _renforge_screen_leaving(node):
                     continue
                 screen_node = node
-                screen_name = _renforge_observe_screen_node_name(node) or screen_name
+                screen_name = _renforge_control_screen_node_name(node) or screen_name
                 widgets = getattr(node, "widgets", None)
                 if isinstance(widgets, builtins.dict):
                     for key, widget in widgets.items():
@@ -6206,7 +6206,7 @@ init python:
                         extra_widgets.append(widget)
             nodes.append((node, layer, screen_name, screen_node, parents))
             sequence = getattr(node, "children", None)
-            if _renforge_observe_is_sequence(sequence):
+            if _renforge_control_is_sequence(sequence):
                 children.extend(sequence)
             # ImageReference and DynamicImage keep what they draw in target
             # ("show text ..." is one), so follow it too.
@@ -6226,7 +6226,7 @@ init python:
 
         The name guards against a freed screen's id being reused by another.
         """
-        return (id(node), _renforge_observe_screen_node_name(node))
+        return (id(node), _renforge_control_screen_node_name(node))
 
     def _renforge_screen_first_seen(node, layer, known, generation):
         """The generation a screen first appeared in, from ``known`` stamps.
@@ -6342,7 +6342,7 @@ init python:
                 node = getattr(entry, "displayable", None)
                 if node.__class__.__name__ == "ScreenDisplayable":
                     first_seen[_renforge_screen_key(node)] = -1
-                    names.add((_renforge_observe_screen_node_name(node), layer))
+                    names.add((_renforge_control_screen_node_name(node), layer))
         bridge.screen_first_seen = first_seen
         # Ren'Py can rebuild a restored screen before the first interaction
         # (changing language on load), so its name counts for that one.
@@ -6351,7 +6351,7 @@ init python:
     def _renforge_observe_record_screen(node, layer_name, screens, seen_screens, kept_up=False):
         """Append one shown screen's name, layer, modal flag and ``kept_up`` to ``screens``, once per (name, layer)."""
         name = getattr(node, "screen_name", None)
-        if _renforge_observe_is_sequence(name):
+        if _renforge_control_is_sequence(name):
             name = name[0] if name else None
         if not isinstance(name, builtins.str) or not name:
             return
@@ -6371,7 +6371,7 @@ init python:
         })
 
 
-    def _renforge_observe_text_string(node, max_chars=_RENFORGE_READOUT_TEXT_LIMIT):
+    def _renforge_control_text_string(node, max_chars=_RENFORGE_READOUT_TEXT_LIMIT):
         """The text a displayable shows (its self-voicing text, else its ``text``), tags removed, up to ``max_chars``."""
         raw = None
         tts = getattr(node, "_tts_all", None)
@@ -6387,7 +6387,7 @@ init python:
                 raw = None
         if not raw:
             raw = getattr(node, "text", None)
-        if _renforge_observe_is_sequence(raw):
+        if _renforge_control_is_sequence(raw):
             parts = []
             for part in raw:
                 if isinstance(part, builtins.str):
@@ -6412,7 +6412,7 @@ init python:
         for node, _layer, screen_name, _screen_node, parents in inventory["nodes"]:
             if node.__class__.__name__ != "Text" or id(node) in blocked or any(parent in blocked for parent in parents):
                 continue
-            text = _renforge_observe_text_string(node)
+            text = _renforge_control_text_string(node)
             if not text:
                 continue
             # Text the completed render clips away (a viewport scrolled past it)
@@ -6628,7 +6628,7 @@ init python:
                            bounds.get("width", 0) * bounds.get("height", 0) <= 1)
             relevant = geometry["visible"] is not False and not blocked and pointer
             unclassified = unclassified or relevant
-            if len(candidates) >= _RENFORGE_OBSERVE_MAX_CANDIDATES:
+            if len(candidates) >= _RENFORGE_CONTROL_MAX_CANDIDATES:
                 unclassified = True
                 break
             if geometry["visible"] is False or not pointer:
@@ -6668,7 +6668,7 @@ init python:
                         for node in screen_nodes
                         if isinstance(getattr(node, "widgets", None), builtins.dict) and "what" in node.widgets]
         text_revealing = any(flag is True for flag in reveal_flags) if reveal_flags else None
-        pairs, focus_truncated = _renforge_observe_focus_pairs(inventory)
+        pairs, focus_truncated = _renforge_control_focus_pairs(inventory)
         candidates, unclassified = _renforge_input_candidates(inventory, pairs)
         elements = []
         blocked = set()
@@ -6679,7 +6679,7 @@ init python:
             widget = getattr(focus, "widget", None)
             # A viewport's text is content to read; controls inside it are
             # blocked on their own.
-            if widget is not None and _renforge_observe_normalize_role(record.get("role")) != "viewport":
+            if widget is not None and _renforge_control_normalize_role(record.get("role")) != "viewport":
                 blocked.add(id(widget))
         # The say window's who/what widgets are the dialogue: leave them out
         # of readout here, before its text limit shortens a long line past
@@ -6785,9 +6785,9 @@ init python:
         return (reply, pairs) if with_pairs else reply
 
 
-    def _renforge_explain_location_tuple(location):
+    def _renforge_location_tuple(location):
         """Normalize a ``(file, line)`` pair; None when the value is not one."""
-        if not _renforge_observe_is_sequence(location) or len(location) < 2:
+        if not _renforge_control_is_sequence(location) or len(location) < 2:
             return None
         try:
             filename = builtins.str(location[0])
@@ -6805,9 +6805,9 @@ init python:
         filename = getattr(node, "filename", None)
         linenumber = getattr(node, "linenumber", None)
         if filename is not None and linenumber is not None:
-            pair = _renforge_explain_location_tuple((filename, linenumber))
+            pair = _renforge_location_tuple((filename, linenumber))
         if pair is None:
-            pair = _renforge_explain_location_tuple(getattr(node, "location", None))
+            pair = _renforge_location_tuple(getattr(node, "location", None))
         if pair is None:
             return None
         return {"file": pair[0], "line": pair[1]}
@@ -6835,7 +6835,7 @@ init python:
             for child in getattr(node, "block", None) or ():
                 walk(child)
             for entry in list(getattr(node, "entries", None) or ()) + list(getattr(node, "items", None) or ()):
-                if _renforge_observe_is_sequence(entry) and entry and _renforge_observe_is_sequence(entry[-1]):
+                if _renforge_control_is_sequence(entry) and entry and _renforge_control_is_sequence(entry[-1]):
                     for child in entry[-1]:
                         walk(child)
 
@@ -7279,9 +7279,9 @@ init python:
         pairs = getattr(params, "parameters", None)
         if isinstance(pairs, builtins.dict):
             names.update(key for key in pairs if isinstance(key, builtins.str))
-        elif _renforge_observe_is_sequence(pairs):
+        elif _renforge_control_is_sequence(pairs):
             for pair in pairs:
-                if _renforge_observe_is_sequence(pair) and len(pair) == 2 and isinstance(pair[0], builtins.str):
+                if _renforge_control_is_sequence(pair) and len(pair) == 2 and isinstance(pair[0], builtins.str):
                     names.add(pair[0])
         for extra in ("extrapos", "extrakw"):
             value = getattr(params, extra, None)
@@ -7408,7 +7408,7 @@ init python:
         for node in nodes or ():
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
-                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
+                        and _renforge_location_tuple(getattr(node, "location", None)) == wanted):
                     return node, path
                 for label, children in _renforge_explain_branches(node):
                     next_path = path + [label] if label else path
@@ -7493,7 +7493,7 @@ init python:
         for node in nodes or ():
             try:
                 if (node.__class__.__name__ == "SLDisplayable"
-                        and _renforge_explain_location_tuple(getattr(node, "location", None)) == wanted):
+                        and _renforge_location_tuple(getattr(node, "location", None)) == wanted):
                     _renforge_explain_add_path(found, (node, path, [], [0] * len(path)), ctx)
                     continue
                 for label, children in _renforge_explain_branches(node):
@@ -7632,7 +7632,7 @@ init python:
             return None
         filename, _sep, line = source.rpartition(":")
         try:
-            wanted = _renforge_explain_location_tuple((filename, builtins.int(line)))
+            wanted = _renforge_location_tuple((filename, builtins.int(line)))
         except ValueError:
             return None
         return wanted if filename else None
@@ -7731,11 +7731,11 @@ init python:
         if text and not text.startswith("<"):
             return text
         pairs = getattr(params, "parameters", None)
-        if not _renforge_observe_is_sequence(pairs):
+        if not _renforge_control_is_sequence(pairs):
             return text
         parts = []
         for pair in pairs:
-            if _renforge_observe_is_sequence(pair) and len(pair) == 2:
+            if _renforge_control_is_sequence(pair) and len(pair) == 2:
                 name, default = pair
                 parts.append(builtins.str(name) if default is None else "%s=%s" % (name, default))
         if getattr(params, "extrapos", None):
@@ -8383,17 +8383,17 @@ init python:
         return _renforge_observe_raw(bool(payload.get("screenshot")))
 
 
-    def _renforge_observe_apply_facts(record, widget):
+    def _renforge_control_apply_facts(record, widget):
         """Add a widget's facts, current value, and supported operations to its control record."""
-        facts = _renforge_observe_control_facts(widget)
+        facts = _renforge_control_facts(widget)
         record["drag_name"] = facts.get("drag_name")
         record["tooltip"] = facts.get("tooltip")
         record["alternate"] = facts.get("alternate")
         record["hovered"] = facts.get("hovered")
         record["selected"] = facts.get("selected")
         record["adjustment"] = facts.get("adjustment")
-        role = _renforge_observe_normalize_role(record.get("role"))
-        operations = _renforge_observe_operations(role)
+        role = _renforge_control_normalize_role(record.get("role"))
+        operations = _renforge_control_operations(role)
         if role == "input":
             # What is typed so far, as Ren'Py's Input holds it.
             content = getattr(widget, "content", None)
@@ -8451,7 +8451,7 @@ init python:
         return True
 
 
-    def _renforge_observe_kinetic_records(seen_widgets, inventory=None):
+    def _renforge_control_kinetic_records(seen_widgets, inventory=None):
         """(focus, record) for each drawn bar, viewport, or drag not already listed."""
         if inventory is None:
             inventory = _renforge_scene_inventory()
@@ -8463,12 +8463,12 @@ init python:
         records = []
         for ordinal, (widget, screen_name, screen_node, kind) in enumerate(found):
             enabled = _renforge_kinetic_enabled(widget, kind)
-            image_name = _renforge_observe_image_name(widget) or _renforge_observe_drag_image(widget)
+            image_name = _renforge_control_image_name(widget) or _renforge_control_drag_image(widget)
             record = {
                 "screen": screen_name,
                 "role": kind,
                 # A viewport's content is readout, not its label.
-                "text": None if _renforge_observe_normalize_role(kind) == "viewport" else (_renforge_focus_text(widget) or None),
+                "text": None if _renforge_control_normalize_role(kind) == "viewport" else (_renforge_focus_text(widget) or None),
                 "enabled": enabled,
                 "clickable": enabled,
                 "covered": False,
@@ -8476,7 +8476,7 @@ init python:
                 "image_name": image_name,
                 "menu_index": None,
                 "ordinal": ordinal,
-                "action": _renforge_observe_action_class(widget),
+                "action": _renforge_control_action_class(widget),
             }
             records.append((types.SimpleNamespace(widget=widget, screen=screen_node), record))
         return records
