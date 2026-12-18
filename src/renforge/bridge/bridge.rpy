@@ -4603,32 +4603,15 @@ init python:
         args = getattr(value, "args", ())
         if _renforge_observe_is_sequence(args):
             for arg in args:
-                if isinstance(arg, bool):
-                    parts.append("True" if arg else "False")
-                    continue
-                quoted = _renforge_observe_quote(arg)
-                if quoted:
-                    parts.append(quoted)
-                    continue
-                token = _renforge_observe_object_token(arg)
+                token = _renforge_observe_quote(arg, allow_bool=True) or _renforge_observe_object_token(arg)
                 if token:
                     parts.append(token)
         kwargs = getattr(value, "kwargs", None)
         if isinstance(kwargs, builtins.dict):
-            names = []
-            for key in kwargs:
-                if isinstance(key, builtins.str):
-                    names.append(key)
+            names = [key for key in kwargs if isinstance(key, builtins.str)]
             for key in sorted(names):
                 item = kwargs[key]
-                if isinstance(item, bool):
-                    parts.append("%s=%s" % (key, "True" if item else "False"))
-                    continue
-                quoted = _renforge_observe_quote(item)
-                if quoted:
-                    parts.append("%s=%s" % (key, quoted))
-                    continue
-                token = _renforge_observe_object_token(item)
+                token = _renforge_observe_quote(item, allow_bool=True) or _renforge_observe_object_token(item)
                 if token:
                     parts.append("%s=%s" % (key, token))
         if not parts:
@@ -6008,7 +5991,7 @@ init python:
         """Read completed render occurrences without invoking displayable.render.
 
         Plain builtins are used throughout: store literals are rollback-tracked
-        and made this walk about a third slower.
+        and would make this walk about a third slower.
 
         Render.reverse maps children into their parent's coordinate space;
         child offsets are applied after that transform, as in take_focuses.
@@ -6615,11 +6598,9 @@ init python:
     def _renforge_input_candidates(inventory, pairs):
         """Report opaque event implementations without interpreting game code."""
         handled = {id(getattr(focus, "widget", None)) for focus, record in pairs if record.get("operations")}
-        behavior = getattr(renpy.display, "behavior", None)
-        known = tuple(cls for cls in (getattr(behavior, "Button", None),
-            getattr(behavior, "Input", None), getattr(behavior, "Bar", None),
-            getattr(getattr(renpy.display, "viewport", None), "Viewport", None),
-            getattr(getattr(renpy.display, "dragdrop", None), "Drag", None)) if isinstance(cls, type))
+        known = tuple(cls for cls in (getattr(getattr(renpy.display, module, None), name, None)
+                                      for module, name, _role in _RENFORGE_ENGINE_WIDGETS)
+                      if isinstance(cls, type))
         candidates = []
         unclassified = False
         for node, layer, name, screen, _parents in inventory["nodes"]:
@@ -6994,10 +6975,10 @@ init python:
         if inventory is None:
             inventory = _renforge_scene_inventory()
         found = []
-        for node, _layer, screen_name, _screen_node, _parents in inventory["nodes"]:
+        for node, _layer, screen_name, screen_node, _parents in inventory["nodes"]:
             kind = _renforge_kinetic_kind(node)
             if kind is not None and id(node) not in seen_widgets:
-                found.append((node, screen_name, _screen_node, kind))
+                found.append((node, screen_name, screen_node, kind))
         records = []
         for ordinal, (widget, screen_name, screen_node, kind) in enumerate(found):
             enabled = _renforge_kinetic_enabled(widget, kind)

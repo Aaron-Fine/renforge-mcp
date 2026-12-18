@@ -121,7 +121,7 @@ class _CountingText(str):
 
 
 def test_stripping_tags_scans_for_escaped_braces_once_through_the_text():
-    """Searching the whole rest of a long readout for ``}}`` at every tag made stripping quadratic."""
+    """Searching the whole rest of a long readout for ``}}`` at every tag would make stripping quadratic."""
     text = _CountingText("{b}x" * 5000)
     _CountingText.scanned = 0
     assert strip_text_tags(text) == "x" * 5000
