@@ -1537,6 +1537,10 @@ KEY_CONTROL_PREFIX = "key/"
 # Below this, what is left of a step's budget cannot carry one observation.
 _MIN_SETTLE_SECONDS = 0.01
 
+# The play step bounds progression by time alone: it asks for the bridge's
+# largest step budget.
+_PLAY_MAX_STEPS = 200
+
 
 def act(
     project_path: str,
@@ -1655,7 +1659,7 @@ def play(
         return {"ok": False, "error": "timeout must be a number from 0.1 to 120 seconds"}
     if not isinstance(screenshot, bool):
         return {"ok": False, "error": "screenshot must be a boolean"}
-    common = {"observation_id": observation_id, "max_steps": 200,
+    common = {"observation_id": observation_id, "max_steps": _PLAY_MAX_STEPS,
               "timeout": timeout, "screenshot": screenshot}
     if control_id is None:
         if value is not None:
@@ -1695,7 +1699,7 @@ def play(
             progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
                         "observation_status": "timeout"}
         else:
-            progress = _advance(project_path, max_steps=200, timeout=remaining, screenshot=screenshot,
+            progress = _advance(project_path, max_steps=_PLAY_MAX_STEPS, timeout=remaining, screenshot=screenshot,
                                 deadline=deadline)
         # Top-level ok is the action, progress.ok the progression. Continuing
         # takes no action, so a fault in RenForge's own progression check
