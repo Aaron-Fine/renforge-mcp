@@ -48,7 +48,13 @@ def event_matches(
     *,
     interaction_id: str | None,
     expected_types: Iterable[str],
+    require_correlation: bool = False,
 ) -> bool:
+    """True when ``event`` is one of ``expected_types`` for this interaction.
+
+    An event without a correlation id matches any interaction unless
+    ``require_correlation`` is set.
+    """
     if not isinstance(event, dict):
         return False
     expected = set(expected_types)
@@ -57,7 +63,10 @@ def event_matches(
         return False
     if interaction_id is not None:
         correlated = event.get("correlation_id") or event.get("interaction_id")
-        if correlated is not None and str(correlated) != str(interaction_id):
+        if correlated is None:
+            if require_correlation:
+                return False
+        elif str(correlated) != str(interaction_id):
             return False
     return True
 
@@ -70,8 +79,12 @@ def wait_for_effect(
     expected_types: Iterable[str],
     timeout: float = 5.0,
     interval: float = 0.05,
+    require_correlation: bool = False,
 ) -> dict[str, Any]:
-    """Poll until a matching business event appears or the timeout elapses."""
+    """Poll until a matching business event appears or the timeout elapses.
+
+    ``require_correlation`` accepts only events that carry ``interaction_id``.
+    """
     expected = tuple(expected_types)
     if not expected:
         return {
@@ -92,7 +105,8 @@ def wait_for_effect(
             events = []
         last_events = [e for e in events if isinstance(e, dict)]
         for event in last_events:
-            if event_matches(event, interaction_id=interaction_id, expected_types=expected):
+            if event_matches(event, interaction_id=interaction_id, expected_types=expected,
+                             require_correlation=require_correlation):
                 return {
                     "ok": True,
                     "event": event.get("event") or event.get("type"),

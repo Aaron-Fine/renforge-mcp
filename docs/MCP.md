@@ -555,8 +555,9 @@ reply, and a quick save, quick load or rollback run this way emits its
 business event, as a pointer click does. A pointer click emits it once the
 press is delivered, and only when the control under the point at that moment
 still names the same action. With `wait_for_effect` and no `interaction_id`,
-the tool gives the click its own id and returns it, so another click's event
-does not end the wait.
+the tool gives the click its own id and returns it. Only an event carrying
+the click's id ends the wait: another click's event, or one the game emits
+uncorrelated (a skip it starts itself), does not.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe
