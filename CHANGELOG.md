@@ -42,11 +42,10 @@ versioning.
   screen and layer that have an on-screen focus rectangle, rather than
   controls on a screen named `choice`. Duplicate captions stay distinct.
 - `renforge_click_element` clicks a control's proven `click_point` when it
-  has one, else the centre of its focus rectangle.
-- `renforge_click_element` refuses a listed control without a focus
-  rectangle (a clipped menu entry, a click-anywhere key binding, a game's own
-  displayable) with `UI element has no pointer target`, and
-  `renforge_hover_element` refuses one with no bounds either.
+  has one, else the centre of its focus rectangle. It refuses a listed control
+  without a focus rectangle (a clipped menu entry, a click-anywhere key
+  binding, a game's own displayable) with `UI element has no pointer target`,
+  and `renforge_hover_element` refuses one with no bounds either.
 - `renforge_send_input` text replaces the focused input's text (a prefilled
   name included) and applies its allow/exclude/length filters; the reply
   carries `replaced: true`, and `text=""` clears the input. Text the input

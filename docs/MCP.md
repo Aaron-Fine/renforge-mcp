@@ -520,9 +520,10 @@ guards: each capture hashes a new frame.
 ## Control discovery
 
 `renforge_list_ui_elements`, `renforge_hit_test`, `renforge_scene_tree`,
-`renforge_hover_element`, `renforge_get_ui_element_bounds`, `renforge_click_at`,
-and `renforge_list_choices` share one control collector built from Ren'Py's own
-render and focus data. UI-element IDs keep their established form: an explicit
+`renforge_hover_element`, `renforge_get_ui_element_bounds`, and
+`renforge_list_choices` share one control collector built from Ren'Py's own
+render and focus data (`renforge_click_at` is coordinate dispatch and does not
+read it). UI-element IDs keep their established form: an explicit
 id, else the screen's widget name, else `screen.Action`, else `screen.text`,
 with `#2`, `#3` on repeats. Each element also carries `control_id`, a canonical
 `screen/...` id, and the UI-element tools accept either.
