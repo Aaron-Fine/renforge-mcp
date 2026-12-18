@@ -5253,6 +5253,98 @@ init python:
             return False
         return int(getattr(bridge, "observe_generation", 0) or 0) >= stale_from
 
+    def _renforge_say_screen_line(screen_nodes):
+        """The line the showing say screen carries, read from its scope and widgets.
+
+        Returns a dict: ``screen`` (the say screen's name, None when none
+        carries a line), ``who_set`` (whether that screen passes ``who``),
+        ``who``, ``what``, ``who_plain``/``what_plain`` (read from a rendered
+        widget, so tags are stripped already), and ``widgets`` (the who/what
+        widgets read). A ``say``/``nvl`` screen wins over a custom screen
+        with ``who`` and ``what``.
+        """
+        line = {"screen": None, "who_set": False, "who": None, "what": None,
+                "who_plain": False, "what_plain": False, "widgets": []}
+        best_rank = None
+        for node in screen_nodes or []:
+            if getattr(node, "hiding", False):
+                continue
+            scope = getattr(node, "scope", None)
+            if not isinstance(scope, builtins.dict) or "what" not in scope:
+                continue
+            name = _renforge_control_screen_node_name(node)
+            if "who" not in scope and name not in ("say", "nvl", "nvl_dialogue"):
+                continue
+            rank = 0 if name in ("say", "nvl", "nvl_dialogue") else 1
+            if best_rank is not None and rank >= best_rank:
+                continue
+            best_rank = rank
+            line = {"screen": name, "who_set": "who" in scope, "who": scope.get("who"),
+                    "what": _renforge_flatten_what(scope.get("what")),
+                    "who_plain": False, "what_plain": False, "widgets": []}
+            widgets = getattr(node, "widgets", None)
+            who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
+            if who_widget is not None:
+                rendered_who = _renforge_control_text_string(who_widget, max_chars=None)
+                if rendered_who is not None:
+                    line.update(who=rendered_who, who_set=True, who_plain=True)
+                    line["widgets"].append(who_widget)
+            what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
+            if what_widget is not None:
+                rendered_what = _renforge_control_text_string(what_widget, max_chars=None)
+                if rendered_what is not None:
+                    line.update(what=rendered_what, what_plain=True)
+                    line["widgets"].append(what_widget)
+        return line
+
+    def _renforge_recorded_speaker(bridge):
+        """The speaker the say callback recorded with the stored line, or None.
+
+        _last_say_who can still name the previous line's speaker after a
+        record_say=False sayer; this is the line's own.
+        """
+        who = getattr(bridge, "last_who", None)
+        return who if isinstance(who, builtins.str) else None
+
+    def _renforge_store_speaker(bridge):
+        """The speaker the store names for the last say statement, as displayed."""
+        try:
+            store = renpy.store
+            has_who = hasattr(store, "_last_say_who")
+        except Exception:
+            return _renforge_display_name(getattr(bridge, "last_who", None)) if bridge is not None else None
+        if has_who:
+            return _renforge_character_display_name(getattr(store, "_last_say_who", None))
+        if bridge is None:
+            return None
+        return _renforge_display_name(getattr(bridge, "last_who", None))
+
+    def _renforge_stored_say_line(bridge):
+        """(who, what) of the line the say callbacks stored, or None when it is not this interaction's."""
+        # The stored line is still this interaction's dialogue only while its
+        # say statement runs; a soft pause after it also dismisses with "dismiss".
+        if _renforge_say_is_stale(bridge):
+            return None
+        # Character callbacks on 8.3+ receive ``what``. 8.0–8.2 call the
+        # same hook without it, while the statement still stores the line
+        # on ``_last_say_what``. Prefer the callback copy when it exists.
+        what = bridge.last_say if bridge is not None and isinstance(bridge.last_say, builtins.str) else None
+        who = _renforge_recorded_speaker(bridge) if what else None
+        if not isinstance(what, builtins.str) or not what:
+            if getattr(bridge, "say_unknown", False):
+                # A Python-driven say on 8.0-8.2: neither its line nor its
+                # speaker is known, and the store still names the previous
+                # statement's. Report no dialogue, as get_state does.
+                return None
+            try:
+                stored = getattr(renpy.store, "_last_say_what", None)
+            except Exception:
+                stored = None
+            if isinstance(stored, builtins.str) and stored:
+                what = stored
+            who = _renforge_store_speaker(bridge)
+        return who, what
+
     def _renforge_observe_dialogue(screen_nodes, say_dismiss, source=None):
         """The current line as {"who", "what"}, or None when there is none.
 
@@ -5265,121 +5357,41 @@ init python:
         """
         # last_say survives the say window. Publish it only while this
         # interaction is still that line, or while a say screen is showing.
-        scoped_who = None
-        scoped_who_set = False
-        scoped_what = None
-        scoped_rank = None
-        scoped_screen = None
-        scoped_widgets = []
-        # Text read from a rendered widget has its tags stripped already; a
-        # second pass would remove a literal "{b}" an escaped "{{b}}" became.
-        who_plain = what_plain = False
-        for node in screen_nodes or []:
-            if getattr(node, "hiding", False):
-                continue
-            scope = getattr(node, "scope", None)
-            if not isinstance(scope, builtins.dict) or "what" not in scope:
-                continue
-            name = _renforge_control_screen_node_name(node)
-            if "who" not in scope and name not in ("say", "nvl", "nvl_dialogue"):
-                continue
-            rank = 0 if name in ("say", "nvl", "nvl_dialogue") else 1
-            if scoped_rank is not None and rank >= scoped_rank:
-                continue
-            scoped_rank = rank
-            scoped_screen = name
-            scoped_who_set = "who" in scope
-            scoped_who = scope.get("who") if scoped_who_set else None
-            scoped_what = _renforge_flatten_what(scope.get("what"))
-            who_plain = what_plain = False
-            widgets = getattr(node, "widgets", None)
-            who_widget = widgets.get("who") if isinstance(widgets, builtins.dict) else None
-            scoped_widgets = []
-            if who_widget is not None:
-                rendered_who = _renforge_control_text_string(who_widget, max_chars=None)
-                if rendered_who is not None:
-                    scoped_who = rendered_who
-                    scoped_who_set = True
-                    who_plain = True
-                    scoped_widgets.append(who_widget)
-            what_widget = widgets.get("what") if isinstance(widgets, builtins.dict) else None
-            if what_widget is not None:
-                rendered_what = _renforge_control_text_string(what_widget, max_chars=None)
-                if rendered_what is not None:
-                    scoped_what = rendered_what
-                    what_plain = True
-                    scoped_widgets.append(what_widget)
+        line = _renforge_say_screen_line(screen_nodes)
         # A hard pause (dismiss_hard_pause alone) shows no say window: free
         # roam that waits on one would otherwise repeat the scene's last line.
-        showing = scoped_what is not None or scoped_who_set or say_dismiss == "dismiss"
+        showing = line["what"] is not None or line["who_set"] or say_dismiss == "dismiss"
         if not showing:
             return None
         bridge = _renforge_runtime.bridge
-
-        def speaker_from_store():
-            try:
-                store = renpy.store
-                has_who = hasattr(store, "_last_say_who")
-            except Exception:
-                return _renforge_display_name(getattr(bridge, "last_who", None)) if bridge is not None else None
-            if has_who:
-                return _renforge_character_display_name(getattr(store, "_last_say_who", None))
-            if bridge is None:
-                return None
-            return _renforge_display_name(getattr(bridge, "last_who", None))
-
-        if scoped_who_set or scoped_what is not None:
-            if scoped_who_set:
+        # Text read from a rendered widget has its tags stripped already; a
+        # second pass would remove a literal "{b}" an escaped "{{b}}" became.
+        who_plain, what_plain = line["who_plain"], line["what_plain"]
+        if line["who_set"] or line["what"] is not None:
+            if line["who_set"]:
                 # A say screen that passes who=None is the narrator. A name
                 # read from the rendered who widget is already what the
                 # player sees: substituting it again would turn a literal
                 # "[hero]" into the variable's value.
-                who = scoped_who if who_plain else _renforge_display_name(scoped_who)
+                who = line["who"] if who_plain else _renforge_display_name(line["who"])
             elif (bridge is not None and isinstance(getattr(bridge, "last_say", None), builtins.str)
                     and not getattr(bridge, "say_unknown", False) and not _renforge_say_is_stale(bridge)):
                 # A screen with only `what`: the say callback recorded this
-                # line's own speaker with it. _last_say_who can still name the
-                # previous line's after a record_say=False sayer.
-                who = getattr(bridge, "last_who", None)
-                if not isinstance(who, builtins.str):
-                    who = None
+                # line's own speaker with it.
+                who = _renforge_recorded_speaker(bridge)
             else:
                 # The recorded line is not this one: the speaker is unknown.
                 who = None
-            who_plain = who_plain and scoped_who_set
-            what = scoped_what
+            what = line["what"]
+            screen, widgets = line["screen"], line["widgets"]
         else:
-            # No say screen carries the line. The stored line is still this
-            # interaction's dialogue only while its say statement runs; a soft
-            # pause after it also dismisses with "dismiss".
-            if _renforge_say_is_stale(bridge):
+            # No say screen carries the line.
+            stored = _renforge_stored_say_line(bridge)
+            if stored is None:
                 return None
-            # Character callbacks on 8.3+ receive ``what``. 8.0–8.2 call the
-            # same hook without it, while the statement still stores the line
-            # on ``_last_say_what``. Prefer the callback copy when it exists.
-            what = bridge.last_say if bridge is not None and isinstance(bridge.last_say, builtins.str) else None
-            # The say callback recorded this line's own speaker with it;
-            # _last_say_who can still name the previous line's after a
-            # record_say=False sayer.
-            who = getattr(bridge, "last_who", None) if what else None
-            if not isinstance(who, builtins.str):
-                who = None
-            if not isinstance(what, builtins.str) or not what:
-                if getattr(bridge, "say_unknown", False):
-                    # A Python-driven say on 8.0-8.2: neither its line nor its
-                    # speaker is known, and the store still names the previous
-                    # statement's. Report no dialogue, as get_state does.
-                    return None
-                try:
-                    stored = getattr(renpy.store, "_last_say_what", None)
-                except Exception:
-                    stored = None
-                if isinstance(stored, builtins.str) and stored:
-                    what = stored
-                who = speaker_from_store()
+            who, what = stored
             who_plain = what_plain = False
-            scoped_screen = None
-            scoped_widgets = []
+            screen, widgets = None, []
         if isinstance(what, builtins.str):
             what = (what if what_plain else _renforge_strip_say_tags(what)) or None
         if isinstance(who, builtins.str):
@@ -5387,8 +5399,8 @@ init python:
         if who is None and what is None:
             return None
         if source is not None:
-            source["screen"] = scoped_screen
-            source["widgets"] = scoped_widgets
+            source["screen"] = screen
+            source["widgets"] = widgets
         return {"who": who, "what": what}
 
 
@@ -6637,6 +6649,99 @@ init python:
         return candidates, unclassified
 
 
+    def _renforge_observe_statement_label(bridge):
+        """(statement, label): the running statement as {"file", "line"} and the label holding it.
+
+        Either is None when unknown.
+        """
+        statement = None
+        try:
+            filename, line = renpy.get_filename_line()
+            file_name = filename if isinstance(filename, str) else None
+            line_no = line if isinstance(line, builtins.int) and not isinstance(line, bool) else None
+            if file_name is not None or line_no is not None:
+                statement = {"file": file_name, "line": line_no}
+        except Exception:
+            statement = None
+        # The label holding the statement that is running. The last label
+        # entered goes stale when a call returns, and after a load whose
+        # after_load label calls others.
+        try:
+            label = (_renforge_enclosing_label(statement["file"], statement["line"], falls_through=True)
+                     if statement else None)
+        except Exception:
+            label = None
+        if label is None and bridge is not None:
+            label = bridge.current_label if isinstance(bridge.current_label, str) else None
+        return statement, label
+
+    def _renforge_observe_game_error(bridge, screens):
+        """The game's error from Ren'Py's own error screen, or None when none is showing."""
+        # Ren'Py's own error screen: the game raised an exception and waits
+        # for Rollback, Ignore, or Quit.
+        shown = {screen.get("name") for screen in screens}
+        if "_exception" in shown:
+            return builtins.dict(getattr(bridge, "last_exception", None) or {"message": None})
+        if "_parse_errors" in shown:
+            # The scripts do not parse; Ren'Py lists why in errors.txt.
+            return {"message": _renforge_first_parse_error(), "traceback_file": "errors.txt"}
+        return None
+
+    def _renforge_observe_elements(pairs):
+        """(elements, blocked): each pair's record without its center, and the widget ids readout skips."""
+        elements = []
+        blocked = set()
+        for focus, record in pairs:
+            copied = dict(record)
+            copied.pop("center", None)
+            elements.append(copied)
+            widget = getattr(focus, "widget", None)
+            # A viewport's text is content to read; controls inside it are
+            # blocked on their own.
+            if widget is not None and _renforge_control_normalize_role(record.get("role")) != "viewport":
+                blocked.add(id(widget))
+        return elements, blocked
+
+    def _renforge_observation_id(reply, pairs):
+        """The hash of an observation's screens and controls; it changes when either does."""
+        identity = {
+            "session_id": reply["session_id"], "interaction": reply["interaction"],
+            "screens": reply["screens"], "elements": reply["elements"], "say_dismiss": reply["say_dismiss"],
+            "input_candidates": reply["input_candidates"],
+            "lifecycle": reply["lifecycle"],
+            "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
+            "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
+            "effects": [_renforge_focus_identity_effects(focus) for focus, _record in pairs],
+            "input_values": [getattr(getattr(focus, "widget", None), "content", None)
+                             for focus, record in pairs if record.get("role") == "input"],
+        }
+        return hashlib.sha256(
+            json.dumps(identity, sort_keys=True, default=lambda value: None).encode("utf-8")
+        ).hexdigest()
+
+    def _renforge_observe_screenshot(reply):
+        """Add the current frame to ``reply``: PNG bytes, hashes and the ``frame`` descriptor.
+
+        ``frame_hash`` stays None when the capture fails.
+        """
+        try:
+            data = renpy.screenshot_to_bytes(None)
+            reply["screenshot_base64"] = base64.b64encode(data).decode("ascii")
+            reply["sha256"] = hashlib.sha256(data).hexdigest()
+            reply["frame_hash"] = reply["sha256"]
+            width, height = _renforge_png_dimensions(data)
+            reply["frame_id"] = reply["sha256"]
+            reply["frame"] = {
+                "frame_id": reply["frame_id"], "session_id": reply["session_id"],
+                "width": width, "height": height,
+                "original_width": width, "original_height": height,
+                "logical_width": renpy.config.screen_width,
+                "logical_height": renpy.config.screen_height,
+            }
+        except Exception:
+            reply["frame_hash"] = None
+
+
     def _renforge_observe_raw(screenshot, with_pairs=False, include_readout=True):
         """The bridge's observation of the current interaction, before classification.
 
@@ -6662,17 +6767,7 @@ init python:
         text_revealing = any(flag is True for flag in reveal_flags) if reveal_flags else None
         pairs, focus_truncated = _renforge_control_focus_pairs(inventory)
         candidates, unclassified = _renforge_input_candidates(inventory, pairs)
-        elements = []
-        blocked = set()
-        for focus, record in pairs:
-            copied = dict(record)
-            copied.pop("center", None)
-            elements.append(copied)
-            widget = getattr(focus, "widget", None)
-            # A viewport's text is content to read; controls inside it are
-            # blocked on their own.
-            if widget is not None and _renforge_control_normalize_role(record.get("role")) != "viewport":
-                blocked.add(id(widget))
+        elements, blocked = _renforge_observe_elements(pairs)
         # The say window's who/what widgets are the dialogue: leave them out
         # of readout here, before its text limit shortens a long line past
         # the host's comparison with the dialogue.
@@ -6686,25 +6781,7 @@ init python:
                     overlay.append(name)
         except Exception:
             overlay = []
-        statement = None
-        try:
-            filename, line = renpy.get_filename_line()
-            file_name = filename if isinstance(filename, str) else None
-            line_no = line if isinstance(line, builtins.int) and not isinstance(line, bool) else None
-            if file_name is not None or line_no is not None:
-                statement = {"file": file_name, "line": line_no}
-        except Exception:
-            statement = None
-        # The label holding the statement that is running. The last label
-        # entered goes stale when a call returns, and after a load whose
-        # after_load label calls others.
-        try:
-            label = (_renforge_enclosing_label(statement["file"], statement["line"], falls_through=True)
-                     if statement else None)
-        except Exception:
-            label = None
-        if label is None and bridge is not None:
-            label = bridge.current_label if isinstance(bridge.current_label, str) else None
+        statement, label = _renforge_observe_statement_label(bridge)
         reply = {
             "ok": True,
             "interaction": interaction,
@@ -6735,45 +6812,12 @@ init python:
         }
         reply["session_id"] = bridge.session_id if bridge is not None else None
         reply["seen"] = _renforge_seen_current()
-        # Ren'Py's own error screen: the game raised an exception and waits
-        # for Rollback, Ignore, or Quit.
-        shown = {screen.get("name") for screen in screens}
-        if "_exception" in shown:
-            reply["game_error"] = builtins.dict(getattr(bridge, "last_exception", None) or {"message": None})
-        elif "_parse_errors" in shown:
-            # The scripts do not parse; Ren'Py lists why in errors.txt.
-            reply["game_error"] = {"message": _renforge_first_parse_error(), "traceback_file": "errors.txt"}
-        identity = {
-            "session_id": reply["session_id"], "interaction": interaction,
-            "screens": screens, "elements": elements, "say_dismiss": say_dismiss,
-            "input_candidates": candidates,
-            "lifecycle": reply["lifecycle"],
-            "widgets": [id(getattr(focus, "widget", None)) for focus, _record in pairs],
-            "actions": [id(_renforge_focus_identity_action(focus)) for focus, _record in pairs],
-            "effects": [_renforge_focus_identity_effects(focus) for focus, _record in pairs],
-            "input_values": [getattr(getattr(focus, "widget", None), "content", None)
-                             for focus, record in pairs if record.get("role") == "input"],
-        }
-        reply["observation_id"] = hashlib.sha256(
-            json.dumps(identity, sort_keys=True, default=lambda value: None).encode("utf-8")
-        ).hexdigest()
+        game_error = _renforge_observe_game_error(bridge, screens)
+        if game_error is not None:
+            reply["game_error"] = game_error
+        reply["observation_id"] = _renforge_observation_id(reply, pairs)
         if screenshot:
-            try:
-                data = renpy.screenshot_to_bytes(None)
-                reply["screenshot_base64"] = base64.b64encode(data).decode("ascii")
-                reply["sha256"] = hashlib.sha256(data).hexdigest()
-                reply["frame_hash"] = reply["sha256"]
-                width, height = _renforge_png_dimensions(data)
-                reply["frame_id"] = reply["sha256"]
-                reply["frame"] = {
-                    "frame_id": reply["frame_id"], "session_id": reply["session_id"],
-                    "width": width, "height": height,
-                    "original_width": width, "original_height": height,
-                    "logical_width": renpy.config.screen_width,
-                    "logical_height": renpy.config.screen_height,
-                }
-            except Exception:
-                reply["frame_hash"] = None
+            _renforge_observe_screenshot(reply)
         return (reply, pairs) if with_pairs else reply
 
 
@@ -8359,6 +8403,38 @@ init python:
         reported.add((where, text))
         bridge.push_event("bridge.error", {"where": where, "error": text})
 
+    def _renforge_in_root_gameplay():
+        """Whether the game runs its own script: not init, a menu context, the main menu or a replay."""
+        context = renpy.context()
+        return not (renpy.context_nesting_level() != 0
+                    or getattr(renpy, "is_init_phase", lambda: False)()
+                    or getattr(context, "init_phase", False)
+                    or getattr(context, "_menu", False)
+                    or getattr(context, "_main_menu", False)
+                    or getattr(renpy.store, "main_menu", False)
+                    or getattr(renpy.store, "_in_replay", False))
+
+    def _renforge_answer_nested_request(bridge):
+        """Reply now to a request whose action opened a nested interaction.
+
+        A handler whose action opened one (ShowMenu outside the game menu,
+        call_in_new_context) would not return until that interaction ends;
+        observe shows its state.
+        """
+        req = getattr(bridge, "nested_reply_request", None)
+        if req is None or req.event.is_set():
+            return
+        bridge.nested_reply_request = None
+        early = {"ok": True, "nested_interaction": True, "command": req.command,
+                 "note": "the action opened a nested interaction; observe to see it"}
+        # Echo an id the caller sent, as the normal reply does;
+        # never one the bridge made up.
+        explicit = _renforge_correlation_from_payload(getattr(req, "payload", None))
+        if explicit is not None:
+            early["interaction_id"] = explicit
+        req.result = early
+        req.event.set()
+
     def _renforge_install_callbacks(bridge):
         """Register the bridge's label, statement, say, exception, drain, interaction-start and after-load callbacks."""
         def _renforge_on_label(name, abnormal):
@@ -8374,14 +8450,7 @@ init python:
             if name != "return" and bridge.ending is None:
                 return
             try:
-                context = renpy.context()
-                if (renpy.context_nesting_level() != 0
-                        or getattr(renpy, "is_init_phase", lambda: False)()
-                        or getattr(context, "init_phase", False)
-                        or getattr(context, "_menu", False)
-                        or getattr(context, "_main_menu", False)
-                        or getattr(renpy.store, "main_menu", False)
-                        or getattr(renpy.store, "_in_replay", False)):
+                if not _renforge_in_root_gameplay():
                     return
                 # Start(label) may target any game-defined label. Clear a
                 # previous ending when root gameplay resumes, without relying
@@ -8483,22 +8552,8 @@ init python:
                         raise
                     faulted = True
                     _renforge_callback_fault(bridge, "start_interact", exc)
-            # A handler whose action opened a nested interaction (ShowMenu
-            # outside the game menu, call_in_new_context) would not return
-            # until that interaction ends. Reply now; observe shows its state.
             try:
-                req = getattr(bridge, "nested_reply_request", None)
-                if req is not None and not req.event.is_set():
-                    bridge.nested_reply_request = None
-                    early = {"ok": True, "nested_interaction": True, "command": req.command,
-                             "note": "the action opened a nested interaction; observe to see it"}
-                    # Echo an id the caller sent, as the normal reply does;
-                    # never one the bridge made up.
-                    explicit = _renforge_correlation_from_payload(getattr(req, "payload", None))
-                    if explicit is not None:
-                        early["interaction_id"] = explicit
-                    req.result = early
-                    req.event.set()
+                _renforge_answer_nested_request(bridge)
             except Exception as exc:
                 faulted = True
                 _renforge_callback_fault(bridge, "start_interact", exc)

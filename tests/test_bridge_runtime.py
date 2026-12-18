@@ -6156,12 +6156,7 @@ def test_finished_layer_transition_does_not_lock_the_interaction(running_bridge)
     class _Dissolve:
         delay = 0.5
 
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(layers={}),
-        )
-    )
+    _showing(renpy)
     renpy.display.interface.ongoing_transition = {"master": lambda **_kwargs: None}
     renpy.display.interface.instantiated_transition = {"master": _Dissolve()}
     renpy.display.interface.transition_time = {"master": 10.0}
@@ -6188,12 +6183,7 @@ def test_short_timed_pause_is_not_settled_until_it_ends(running_bridge):
         def __init__(self, delay):
             self.delay = delay
 
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(layers={}),
-        )
-    )
+    _showing(renpy)
     renpy.display.interface.ongoing_transition = None
     renpy.get_filename_line = lambda: ("game/script.rpy", 1)
     renpy.config.overlay_screens = []
@@ -6249,22 +6239,7 @@ def test_soft_pause_dismiss_unfocused_is_dismissable(running_bridge):
             self.child = child
             self.children = [child]
 
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={
-                    "transient": [
-                        types.SimpleNamespace(displayable=SayBehavior()),
-                    ],
-                    "screens": [
-                        types.SimpleNamespace(displayable=ScreenDisplayable(None)),
-                    ],
-                }
-            ),
-        )
-    )
-    renpy.display.interface.ongoing_transition = {}
+    _showing(renpy, layers={"transient": [SayBehavior()], "screens": [ScreenDisplayable(None)]})
     renpy.get_filename_line = lambda: ("game/script.rpy", 154)
     renpy.config.overlay_screens = ["quick_menu"]
     renpy.get_screen = lambda name: None
@@ -6280,17 +6255,22 @@ def test_soft_pause_dismiss_unfocused_is_dismissable(running_bridge):
     assert snapshot["forward"] == "dismiss", snapshot
 
 
-def _showing(renpy, displayable):
+def _showing(renpy, *displayables, layer="screens", layers=None, render=None):
+    """Make the fake engine run a settled interaction that shows ``displayables`` on ``layer``.
+
+    ``layers`` ({layer: [displayable, ...]}) shows more than one layer
+    instead. The focus list is emptied; ``render`` becomes the drawn frame.
+    """
+    if layers is None:
+        layers = {layer: list(displayables)} if displayables else {}
+    shown = {name: [types.SimpleNamespace(displayable=item) for item in items] for name, items in layers.items()}
     renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={"screens": [types.SimpleNamespace(displayable=displayable)]}
-            ),
-        )
+        context=lambda: types.SimpleNamespace(interacting=True, scene_lists=types.SimpleNamespace(layers=shown))
     )
     renpy.display.interface.ongoing_transition = {}
     renpy.display.focus.focus_list[:] = []
+    if render is not None:
+        renpy.display.render = types.SimpleNamespace(screen_render=render)
 
 
 def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(running_bridge):
@@ -6336,14 +6316,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
             self.dismiss = []
             self.dismiss_unfocused = ["dismiss"]
 
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={"transient": [types.SimpleNamespace(displayable=SayBehavior())]}
-            ),
-        )
-    )
+    _showing(renpy, SayBehavior(), layer="transient")
     bridge.last_say = "Don't slip."
     bridge.last_who = "Tess"
     paused = classify(running_bridge.client.observe(screenshot=False))
@@ -6371,15 +6344,7 @@ def test_dialogue_who_is_the_say_window_name_and_hides_when_the_window_does(runn
     # Free roam waiting on a hard pause shows no say window either.
     hard_pause = SayBehavior()
     hard_pause.dismiss, hard_pause.dismiss_unfocused = ["dismiss_hard_pause"], []
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(layers={
-                "screens": [types.SimpleNamespace(displayable=MainMenu())],
-                "transient": [types.SimpleNamespace(displayable=hard_pause)],
-            }),
-        )
-    )
+    _showing(renpy, layers={"screens": [MainMenu()], "transient": [hard_pause]})
     hub = running_bridge.client.observe(screenshot=False)
     assert hub["say_dismiss"] == "dismiss_hard_pause"
     assert hub["dialogue"] is None
@@ -6404,14 +6369,8 @@ def test_unlabeled_button_action_includes_its_target(running_bridge):
     start = _FakeFocus("START", 10, 40, 80, 24)
     start.screen_name = "main_menu"
     start.widget.clicked = Start()
+    _showing(renpy)
     renpy.display.focus.focus_list[:] = [load, start]
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(layers={}),
-        )
-    )
-    renpy.display.interface.ongoing_transition = {}
 
     snapshot = classify(running_bridge.client.observe(screenshot=False))
     by_action = {item["action"]: item for item in snapshot["controls"]}
@@ -6455,15 +6414,7 @@ def test_readout_skips_focus_control_text(running_bridge):
     button = Button("Skip")
     say = SayBehavior()
     screen = ScreenDisplayable("sandbox", [day, button, say])
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={"screens": [types.SimpleNamespace(displayable=screen)]}
-            ),
-        )
-    )
-    renpy.display.interface.ongoing_transition = {}
+    _showing(renpy, screen)
     focus = _FakeFocus("Skip", 10, 40, 80, 24, widget=button)
     focus.screen_name = "sandbox"
     renpy.display.focus.focus_list[:] = [focus]
@@ -6587,15 +6538,7 @@ def test_viewport_content_is_readout_not_its_label(running_bridge):
     page = Viewport([day, button])
     say = SayBehavior()
     screen = ScreenDisplayable("tasks", [page, say])
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={"screens": [types.SimpleNamespace(displayable=screen)]}
-            ),
-        )
-    )
-    renpy.display.interface.ongoing_transition = {}
+    _showing(renpy, screen)
     focus = _FakeFocus("Done", 10, 40, 80, 24, widget=button)
     focus.screen_name = "tasks"
     scroller = _FakeFocus("", 0, 0, 300, 200, widget=page)
@@ -7415,11 +7358,8 @@ def test_one_pixel_custom_handler_is_a_key_listener_not_unclassified_input(runni
     screen = ScreenDisplayable()
     screen.children = [listener]
     _arm_stable_interaction(running_bridge, generation=10)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
-        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
     renpy.config.screen_width, renpy.config.screen_height = 800, 600
-    renpy.display.focus.focus_list[:] = []
-    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+    _showing(renpy, screen, render=_completed_render(800, 600, [screen],
         children=[(_completed_render(1, 1, [listener]), 0, 0, True, True)]))
     snapshot = classify(running_bridge.client.observe(screenshot=False))
     assert snapshot['omitted']['unclassified'] is False
@@ -7466,11 +7406,8 @@ def test_custom_displayables_holding_renpy_actions_are_controls(running_bridge):
     renpy.display.behavior.is_sensitive = lambda action: True
     renpy.display.behavior.run = lambda action: action()
     _arm_stable_interaction(running_bridge, generation=9)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
-        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
     renpy.config.screen_width, renpy.config.screen_height = 800, 600
-    renpy.display.focus.focus_list[:] = []
-    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+    _showing(renpy, screen, render=_completed_render(800, 600, [screen],
         children=[(_completed_render(60, 40, [bed]), 600, 300, True, True),
                   (_completed_render(40, 40, [save]), 700, 500, True, True),
                   (_completed_render(90, 40, [clock]), 10, 10, True, True)]))
@@ -7537,11 +7474,8 @@ def test_custom_displayables_keeping_actions_under_a_click_attribute_are_control
     renpy.display.behavior.is_sensitive = lambda action: True
     renpy.display.behavior.run = lambda action: [item() for item in (action if isinstance(action, list) else [action])] and None
     _arm_stable_interaction(running_bridge, generation=9)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
-        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
     renpy.config.screen_width, renpy.config.screen_height = 800, 600
-    renpy.display.focus.focus_list[:] = []
-    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen],
+    _showing(renpy, screen, render=_completed_render(800, 600, [screen],
         children=[(_completed_render(60, 40, [hotspot]), 600, 300, True, True),
                   (_completed_render(60, 40, [unsure]), 100, 100, True, True)]))
     try:
@@ -7581,9 +7515,7 @@ def test_unfocused_menu_actions_are_sensitive_distinct_and_guarded(running_bridg
         types.SimpleNamespace(caption='Disabled', action=disabled),
         types.SimpleNamespace(caption='Caption', action=None)]}
     _arm_stable_interaction(running_bridge, generation=9)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
-        scene_lists=types.SimpleNamespace(layers={'custom_layer': [types.SimpleNamespace(displayable=screen)]}))
-    renpy.display.focus.focus_list[:] = []
+    _showing(renpy, screen, layer='custom_layer')
     renpy.display.behavior.is_sensitive = lambda action: action.enabled
     renpy.display.behavior.run = lambda action: action()
     snapshot = classify(running_bridge.client.observe(screenshot=False))
@@ -7736,10 +7668,7 @@ def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):
     screen.children = []
     screen.phase = 3
     _arm_stable_interaction(running_bridge, generation=11)
-    renpy.game.context = lambda: types.SimpleNamespace(interacting=True,
-        scene_lists=types.SimpleNamespace(layers={'screens': [types.SimpleNamespace(displayable=screen)]}))
-    renpy.display.focus.focus_list[:] = []
-    renpy.display.render = types.SimpleNamespace(screen_render=_completed_render(800, 600, [screen]))
+    _showing(renpy, screen, render=_completed_render(800, 600, [screen]))
     snapshot = classify(running_bridge.client.observe(screenshot=False))
     assert snapshot['controls'] == []
     screen.phase = 2
@@ -7962,21 +7891,7 @@ def test_overlay_input_is_chrome_and_the_line_is_still_dismissed(running_bridge)
     widget = Input()
     say = ScreenDisplayable("say", child=SayBehavior())
     menu = ScreenDisplayable("quick_menu", widgets={"search": widget}, child=widget)
-    renpy.game = types.SimpleNamespace(
-        context=lambda: types.SimpleNamespace(
-            interacting=True,
-            scene_lists=types.SimpleNamespace(
-                layers={
-                    "screens": [
-                        types.SimpleNamespace(displayable=say),
-                        types.SimpleNamespace(displayable=menu),
-                    ]
-                }
-            ),
-        )
-    )
-    renpy.display.interface.ongoing_transition = {}
-    renpy.display.focus.focus_list[:] = []
+    _showing(renpy, say, menu)
     renpy.display.interface.text_rect = (10, 10, 80, 24)
     renpy.config.overlay_screens = ["quick_menu"]
     bridge = sys.modules["_renforge_runtime"].bridge
