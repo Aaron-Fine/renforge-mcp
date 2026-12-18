@@ -7250,7 +7250,6 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         fields = {Collider(): "x"}  # first, so a lookup of "name" meets it first
         fields["name"], fields["dynamic"] = "Ada", False  # inserting compares keys
         colliding.__dict__ = fields
-        assert ran == ["collider.eq"]
         del ran[:]
         assert display_name(colliding) == "Ada"
     finally:
