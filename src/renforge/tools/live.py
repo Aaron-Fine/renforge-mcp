@@ -65,6 +65,7 @@ from ..scene_diff import diff_scenes
 from ..scene_measure import measure_geometry
 from ..scene_wireframe import render_wireframe
 from ..util import write_json_atomic
+from ..util.files import receipt_names, receipt_path, receipt_root, receipt_target
 
 _SESSIONS: dict[str, BridgeSession] = {}
 _LAUNCH_RESPONSE_WAIT_SECONDS = 20.0
@@ -547,25 +548,6 @@ def _isolation_result(session: Any) -> dict[str, Any]:
     if home is not None:
         result["home"] = str(home)
     return result
-
-
-def _project_relative_path(project_path: str | Path, path: str | Path) -> str:
-    """Return a project-relative POSIX path, or an absolute POSIX path outside."""
-    project_root = Path(project_path).expanduser().resolve()
-    candidate = Path(path).expanduser()
-    if not candidate.is_absolute():
-        # Receipts name files inside the project, so a relative path is
-        # relative to the project root, never to the server's working
-        # directory.
-        candidate = project_root / candidate
-    try:
-        resolved = candidate.resolve()
-    except OSError:
-        resolved = candidate.absolute()
-    try:
-        return resolved.relative_to(project_root).as_posix()
-    except ValueError:
-        return resolved.as_posix()
 
 
 def _client(project_path: str | Path) -> BridgeClient:
@@ -1496,10 +1478,13 @@ def _save_slot_with_receipt(
         if not isinstance(savedir, str) or not savedir:
             savedir = _known_savedir(project_path)
         if savedir:
-            # This path is outside the project (Ren'Py savedir), so it stays
-            # absolute and is labeled by the explicit ``savedir`` field.
-            reply["savedir"] = savedir
-            reply["files_touched"] = [savedir]
+            # The savedir is normally outside the project, so the receipt is
+            # its absolute POSIX path; ``savedir`` names the same directory in
+            # native form. Both come from one resolution of its links.
+            root = receipt_root(project_path)
+            target = receipt_target(root, savedir)
+            reply["savedir"] = str(target)
+            reply["files_touched"] = receipt_names(root, [target])
     return reply
 
 
@@ -2634,7 +2619,8 @@ def run_scenario(
     started = time.monotonic()
     deadline = started + float(timeout)
     results: list[dict[str, Any]] = []
-    capture_paths: list[str] = []
+    # Write receipts in step order; a save step's receipt is already formatted.
+    receipts: list[str] = []
     last_action: str | None = None
     overall_ok = True
 
@@ -2816,7 +2802,7 @@ def run_scenario(
                 _, path = write_project_capture(project_path, label, png)
                 step_result["status"] = "passed"
                 step_result["path"] = str(path)
-                capture_paths.append(str(path))
+                receipts.append(receipt_path(project_path, path))
                 last_action = "capture"
             elif action == "save":
                 slot = payload if isinstance(payload, str) else (payload or {}).get("slot")
@@ -2825,6 +2811,7 @@ def run_scenario(
                 reply = saves(project_path, "save", slot=str(slot))
                 if not reply.get("ok"):
                     raise RuntimeError(reply.get("error") or "save failed")
+                receipts.extend(reply.get("files_touched") or [])
                 step_result["status"] = "passed"
                 last_action = "save(%s)" % slot
             elif action == "load":
@@ -2875,7 +2862,7 @@ def run_scenario(
                 step_result["diagnostics"] = diagnostics
                 screenshot = diagnostics.get("screenshot")
                 if isinstance(screenshot, str) and screenshot:
-                    capture_paths.append(screenshot)
+                    receipts.append(receipt_path(project_path, screenshot))
             results.append(
                 {
                     **step_result,
@@ -2898,9 +2885,7 @@ def run_scenario(
         "passed": passed,
         "failed": failed,
         "duration_ms": duration_ms,
-        "files_touched": [
-            _project_relative_path(project_path, path) for path in capture_paths
-        ],
+        "files_touched": list(dict.fromkeys(receipts)),
         "steps": results,
     }
     if not report["ok"]:
@@ -3121,7 +3106,7 @@ def scene_tree(
         if save_as:
             saved_path = _save_scene_snapshot(project_path, save_as, reply)
             reply["saved_as"] = saved_path
-            reply["files_touched"] = [_project_relative_path(project_path, saved_path)]
+            reply["files_touched"] = [receipt_path(project_path, saved_path)]
         if diff_against:
             before = _load_scene_snapshot(project_path, diff_against, max_nodes=max_nodes)
             if before is None:

@@ -11,6 +11,16 @@ versioning.
 
 - A failed `renforge_validate` that used zero-byte placeholders for project
   media carries a `hint` to retry with `RENFORGE_SHADOW_MEDIA=copy`.
+- Under `RENFORGE_POLICY=enforce`, `renforge_validate` with `staged` text needs
+  the new `authorize=true`, because lint runs that text's init code.
+- Under `RENFORGE_POLICY=enforce`, `renforge_wait_until` with an `expr` needs
+  the new `authorize=true`, like a scenario `wait` step; it was unmanaged.
+- Write receipts always use `/`, and a savedir receipt inside the project is
+  project-relative, like every other receipt. A save's savedir receipt and
+  its `savedir` label now name where links lead (resolved), as other receipts
+  already did, so both name the same directory. Launch and status replies
+  still report the savedir as given, so on macOS they say `/var/...` where a
+  save reply says `/private/var/...`.
 
 ### Fixed
 
@@ -132,6 +142,11 @@ versioning.
   files outside the project. The dashboard's translation routes refuse it
   with `translation_language_invalid`, and `renforge_languages` no longer
   lists a `game/tl/` folder with such a name.
+- `renforge_validate`'s schema refuses an empty `checks` list, which the
+  runtime already refused, and its `timeout` text states the accepted 0-600
+  range instead of promising to clamp values the schema refuses.
+- `renforge_run_scenario`'s `files_touched` keeps the save folder a `save` step
+  wrote, in step order, so a report that fails after a save still names it.
 
 ## [0.7.6] - 2026-11-18
 

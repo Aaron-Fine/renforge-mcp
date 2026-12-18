@@ -64,7 +64,8 @@ The command is the same for every client. Example JSON configuration:
 }
 ```
 
-High-risk live tools are classified at invocation time. The default is
+High-risk live tools, `renforge_validate` with `staged` bytes, and
+`renforge_wait_until` with an `expr` are classified at invocation time. The default is
 `RENFORGE_POLICY=off` (record only). To enforce denials, set
 `RENFORGE_POLICY=enforce` in the MCP server environment and pass
 `authorize=true` on destructive or open-world calls, or see
@@ -372,7 +373,9 @@ load restarts the engine into the save, so the reply carries
 `restarting: true` and a null `restored_label`; read the label once the game
 answers again. `renforge_wait_until`
 accepts exactly one of `label`, `screen`, or `expr`, and `timeout` is capped at
-120 seconds.
+120 seconds. An `expr` runs Python in the game, like `renforge_eval`, so under
+`RENFORGE_POLICY=enforce` it needs `authorize=true`; a `label` or `screen`
+wait does not.
 
 ## Pixel-perfect placement
 
@@ -613,7 +616,10 @@ describes this clean tree, not a live session.
 `staged` overlays UTF-8 text into the shadow without touching the project. Keys
 may be project-relative (`game/script.rpy`) or game-relative (`script.rpy`);
 absolute paths, `..`, and duplicate normalized paths are rejected. Staged bytes
-count against the shadow quotas.
+count against the shadow quotas. Lint runs their `init` code with the server's
+privileges, so under `RENFORGE_POLICY=enforce` a non-empty `staged` needs
+`authorize=true` or an allowlist entry for `renforge_validate.staged`, as
+`renforge_eval` does.
 
 Shadow quotas default to **10,000 files**, **500 MiB**, and **50,000
 directories**. Media files
@@ -678,13 +684,14 @@ Editor commit and undo gates refuse a shadow with skipped source directories
 (`SHADOW_SOURCE_INCOMPLETE`); a source-free linked asset directory stays
 eligible because its placeholders let lint validate references.
 
-`checks` currently accepts only `["lint"]`. `version` selects the Ren'Py SDK:
+`lint` is currently the only check. `version` selects the Ren'Py SDK:
 `stable` (default, honoring `RENPY_SDK_STABLE_VERSION`) or an explicit version
 such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
 derives
 `min(180, max(1, attestation_timeout*3))` (90 seconds with the default 30-second
-attestation budget); explicit values are clamped to 1-600 seconds. Lint runs
-with `--error-code`, so reported lint errors produce a non-zero return code.
+attestation budget). The tool accepts 0-600 seconds, and an explicit value
+below 1 second is raised to 1. `checks` is omitted, `null`, or a non-empty
+list of `"lint"` (a repeated entry lints once). Lint runs with `--error-code`, so reported lint errors produce a non-zero return code.
 `ok` is false for a timeout. `renforge_validate` also reports `ok=false` for a
 truncated transcript, because it always uses `--error-code` and a report it
 cannot show is not a verdict it can return. Reported lint errors fail the tool.
@@ -762,18 +769,19 @@ return `files_deleted`. A cleanup that fails part-way still lists the paths that
 are actually gone, and `failed` names the resource it could not finish. Paths inside the project are project-relative POSIX
 (for example `game/screens.rpy`, `game/tl/french`, or `dialogue.txt`); paths
 outside the project (an external build destination or Ren'Py's savedir) stay
-absolute. A tool that cannot enumerate its outputs — `renforge_launch`, lint
-analysis, a failed build or translation, or a build that used Ren'Py's default
+absolute, also with `/` on every OS. A tool that cannot enumerate its
+outputs — `renforge_launch`, lint analysis, a failed build or translation, or a build that used Ren'Py's default
 destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
 journal's `files_touched_recorded` flag tells those two cases apart without
 having to remember which tools are which.
-`renforge_saves` additionally labels the external savedir with `savedir`.
+`renforge_saves` additionally labels the savedir with `savedir`: the directory
+its receipt names, links resolved alike, in the OS's native form.
 `renforge_saves(action="import")` lists each slot file it copied into the
 session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.
-Because that directory is outside the project, its receipt path is absolute and
+That directory is usually outside the project, so its receipt path is absolute and
 can contain the user's home directory; the journal is 0600 and project-local.
 
 Each `.renforge/activity.jsonl` entry carries `files_touched_recorded` and
