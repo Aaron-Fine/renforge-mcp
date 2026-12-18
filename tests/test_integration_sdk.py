@@ -1348,7 +1348,8 @@ def _installed_minor(sdk) -> tuple[int, int]:
     """
     from renforge.sdk import _sdk_internal_version
 
-    installed = _sdk_internal_version(Path(sdk.root))
+    # Follow the SDK's own links, as the resolver does when it validates one.
+    installed = _sdk_internal_version(Path(sdk.root), follow_links=True)
     assert installed is not None, sdk
     major, minor = installed.split(".")[:2]
     return int(major), int(minor)
