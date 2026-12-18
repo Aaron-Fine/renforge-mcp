@@ -64,3 +64,12 @@ def test_event_matches_rejects_other_correlation():
     }
     assert event_matches(event, interaction_id="b", expected_types=["quick_save.completed"]) is False
     assert event_matches(event, interaction_id="a", expected_types=["quick_save.completed"]) is True
+
+
+def test_event_matches_can_require_a_correlation():
+    event = {"type": "skip.started"}
+    assert event_matches(event, interaction_id="click-1", expected_types=("skip.started",))
+    assert not event_matches(event, interaction_id="click-1", expected_types=("skip.started",),
+                             require_correlation=True)
+    assert event_matches({"type": "skip.started", "correlation_id": "click-1"}, interaction_id="click-1",
+                         expected_types=("skip.started",), require_correlation=True)
