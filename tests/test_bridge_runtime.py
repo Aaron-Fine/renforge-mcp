@@ -7108,6 +7108,29 @@ def test_an_action_fingerprint_runs_no_game_code(running_bridge):
     plain = fingerprint([SetVariable("picked", 1), item], item)
     assert plain[1][0][1][1] == [["name", "picked"], ["value", 1]]
     keyed = fingerprint({LoudKey(): 1, MetaKey(): 2, "kept": "yes"}, item)
+
+    class Pretender:
+        @property
+        def __class__(self):
+            ran.append("__class__")
+            return dict
+
+    class LoudFields(dict):
+        def __iter__(self):
+            ran.append("fields.iter")
+            return iter([])
+
+        def keys(self):
+            ran.append("fields.keys")
+            return []
+
+    swapped = SetVariable("picked", 1)
+    swapped.__dict__ = LoudFields(name="picked")
+    # Read by real type: the pretender is an object, not a dict, and a
+    # replaced __dict__ makes its action opaque (only its class).
+    opaque = fingerprint([Pretender(), swapped], item)[1]
+    assert opaque[0][0] == Pretender.__module__ + "." + Pretender.__qualname__
+    assert opaque[1] == SetVariable.__module__ + "." + SetVariable.__qualname__
     assert keyed[1] == [["kept", "yes"]]
     assert fingerprint(Odd(), item) == "?"
     assert ran == []
@@ -7169,6 +7192,14 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         def __init__(self):
             self.name = "Max"
 
+    class Pretender:
+        dynamic = False
+
+        @property
+        def __class__(self):
+            ran.append("__class__")
+            return str
+
     hero = Hero()
     hero.name = "Ada"
     # Ren'Py's eval reads `loud.nick` as an attribute: Ada, not the key's Lou.
@@ -7182,6 +7213,7 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
                                ("masked.name", None)]:
             assert display_name(Plain(expr)) == expected, expr
         assert display_name(Speaker()) is None
+        assert display_name(Pretender()) is None
     finally:
         for name in ("hidden", "hero", "loud", "names", "masked"):
             delattr(renpy.store, name)
