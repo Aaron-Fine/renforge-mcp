@@ -311,26 +311,6 @@ def test_without_project_sdks_the_game_engine_still_picks_the_minor(
     assert sdk.get_or_install_sdk("stable", project_root=project, project_sdks=False).root == cached
 
 
-def test_a_failed_download_of_the_recorded_engine_says_how_to_choose_another(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from urllib.error import HTTPError
-
-    project = tmp_path / "project"
-    (project / "game").mkdir(parents=True)
-    (project / "game" / "script_version.txt").write_text("(8, 1, 9)\n", encoding="utf-8")
-    monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
-    monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
-
-    def not_served(url, _destination):
-        raise HTTPError(url, 404, "Not Found", None, None)
-
-    monkeypatch.setattr(sdk, "_download_archive", not_served)
-    with pytest.raises(ValueError, match="renforge.json"):
-        sdk.get_or_install_sdk("stable", project_root=project)
-
-
 def test_a_malformed_renforge_json_pin_is_refused_not_ignored(tmp_path: Path) -> None:
     from renforge.launch_env import LaunchError
 
@@ -1073,7 +1053,6 @@ def test_a_dual_build_without_lib_is_read_from_its_compiled_engine(tmp_path: Pat
 
 def test_a_local_disk_error_is_not_reported_as_a_failed_download(monkeypatch, tmp_path: Path) -> None:
     import errno
-    from urllib.error import URLError
 
     project = tmp_path / "project"
     (project / "game").mkdir(parents=True)
@@ -1089,13 +1068,6 @@ def test_a_local_disk_error_is_not_reported_as_a_failed_download(monkeypatch, tm
         sdk.get_or_install_sdk("stable", project_root=project)
     assert excinfo.value.errno == errno.ENOSPC
     assert not isinstance(excinfo.value, ValueError)
-
-    def unreachable(_url, _destination):
-        raise URLError("Name or service not known")
-
-    monkeypatch.setattr(sdk, "_download_archive", unreachable)
-    with pytest.raises(ValueError, match="Could not download Ren'Py 8.1.2"):
-        sdk.get_or_install_sdk("stable", project_root=project)
 
 
 def test_a_replaced_engine_file_with_the_same_size_and_time_rebuilds_the_story_map(tmp_path: Path) -> None:
@@ -1184,22 +1156,30 @@ def test_error_details_never_echo_control_characters(tmp_path: Path) -> None:
     assert not any(ord(char) < 32 for char in excinfo.value.message)
 
 
-@pytest.mark.parametrize("error", ["incomplete", "ssl"])
-def test_a_network_error_while_reading_the_archive_is_a_failed_download(monkeypatch, tmp_path: Path, error: str) -> None:
+@pytest.mark.parametrize("error", ["not_served", "unreachable", "incomplete", "ssl"])
+def test_a_failed_download_of_the_recorded_engine_says_how_to_choose_another(
+    monkeypatch, tmp_path: Path, error: str
+) -> None:
+    """Connecting or reading the body, any network failure names the release and the ways to pick another."""
     import http.client
     import ssl
+    from urllib.error import HTTPError, URLError
 
     project = tmp_path / "project"
     (project / "game").mkdir(parents=True)
     (project / "renforge.json").write_text('{"renpy_version": "8.1.2"}', encoding="utf-8")
     monkeypatch.setenv(sdk.RENPY_SDK_CACHE_ENV, str(tmp_path / "cache"))
     monkeypatch.delenv(sdk.RENPY_SDK_ENV, raising=False)
+    failures = {
+        "not_served": lambda url: HTTPError(url, 404, "Not Found", None, None),
+        "unreachable": lambda _url: URLError("Name or service not known"),
+        "incomplete": lambda _url: http.client.IncompleteRead(b"partial", 100),
+        "ssl": lambda _url: ssl.SSLError("decryption failed or bad record mac"),
+    }
 
-    def broken(_url, _destination):
-        if error == "incomplete":
-            raise http.client.IncompleteRead(b"partial", 100)
-        raise ssl.SSLError("decryption failed or bad record mac")
+    def broken(url, _destination):
+        raise failures[error](url)
 
     monkeypatch.setattr(sdk, "_download_archive", broken)
-    with pytest.raises(ValueError, match="Could not download Ren'Py 8.1.2"):
+    with pytest.raises(ValueError, match=r"Could not download Ren'Py 8\.1\.2.*renforge\.json"):
         sdk.get_or_install_sdk("stable", project_root=project)
