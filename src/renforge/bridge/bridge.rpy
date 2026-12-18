@@ -7107,6 +7107,16 @@ init python:
             text = text[:297] + "..."
         return text
 
+    def _renforge_progress_skip():
+        """Turn native slow skip on for the current line.
+
+        Turning skip on programmatically must schedule the engine's
+        TIMEEVENT, as its keymap toggle normally restarts the interaction."""
+        renpy.config.skipping = "slow"
+        schedule = getattr(renpy.display.interface, "timeout", None)
+        if callable(schedule):
+            schedule(0)
+
     def _renforge_progress_check():
         """Advance the active progression by one check; runs on every drain.
 
@@ -7143,11 +7153,8 @@ init python:
                 # transitions as Ren'Py's own skip does. Never judge the
                 # screens behind it: they may be about to go (a
                 # "show black; pause 0.5; jump" leaves the old hub up).
-                renpy.config.skipping = "slow"
                 operation["enabled_generation"] = bridge.observe_generation
-                schedule = getattr(renpy.display.interface, "timeout", None)
-                if callable(schedule):
-                    schedule(0)
+                _renforge_progress_skip()
                 return
             renpy.config.skipping = None
             return
@@ -7155,9 +7162,6 @@ init python:
         boundary = _renforge_runtime.interaction.progression_boundary(snapshot)
         if boundary is not None:
             _renforge_progress_finish(boundary)
-            return
-        if snapshot["omitted"]["unclassified"] or snapshot["omitted"]["focus_truncated"]:
-            _renforge_progress_finish("unsupported")
             return
         if snapshot["forward"] == "dismiss":
             # Reaching a line already passed in this operation is a loop the
@@ -7199,12 +7203,7 @@ init python:
                 operation["clicked"] = time.monotonic()
                 renpy.exports.queue_event("dismiss")
                 return
-            renpy.config.skipping = "slow"
-            schedule = getattr(renpy.display.interface, "timeout", None)
-            if callable(schedule):
-                # Turning skip on programmatically must schedule the engine's
-                # TIMEEVENT, as its keymap toggle normally restarts interaction.
-                schedule(0)
+            _renforge_progress_skip()
         else:
             # Hard/timed pauses are allowed to elapse without forcing input.
             renpy.config.skipping = None
