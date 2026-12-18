@@ -2492,42 +2492,49 @@ init python:
                 if pending["phase"] == "hover":
                     request.error = "pointer click cancelled before delivery"
             elif now >= pending["due"]:
-                if pending["phase"] == "hover":
-                    if bridge.observe_generation != pending["generation"]:
-                        request.error = "pointer interaction changed before delivery"
-                        finished = True
-                    else:
-                        x, y = pending["position"]
-                        if pending.get("business_action"):
-                            # A redraw in the same interaction can put another
-                            # control under the point: the event then claims
-                            # nothing about what the press reaches.
-                            topmost = _renforge_hit_stack(x, y).get("topmost") or {}
-                            if topmost.get("action") != pending["business_action"]:
-                                pending["business_action"] = None
-                        renpy.test.testmouse.click_mouse(1, x, y)
-                        pending["phase"] = "clicked"
-                        pending["due"] = now + 0.1
-                else:
-                    finished = True
+                # A hovered click is pressed now; a pressed one has had its frame.
+                finished = pending["phase"] != "hover" or not _renforge_pointer_press(bridge, pending, now)
         except Exception as exc:
             request.error = "%s: %s" % (type(exc).__name__, exc)
             finished = True
         finally:
             if finished:
-                try:
-                    if pending["phase"] == "clicked":
-                        # The press was delivered, whether this tick ends it
-                        # on time, late or by cancellation: a named click's
-                        # business event, once, under its own correlation id.
-                        _renforge_pointer_business_event(bridge, pending)
-                except Exception as exc:
-                    request.error = "%s: %s" % (type(exc).__name__, exc)
-                finally:
-                    bridge.pointer_click = None
-                    _renforge_reset_testmouse_state()
-                    request.event.set()
+                _renforge_pointer_finish(bridge, pending)
         return not finished
+
+    def _renforge_pointer_press(bridge, pending, now):
+        """Press a hovered pointer click; False (with the request's error) if the interaction changed first."""
+        if bridge.observe_generation != pending["generation"]:
+            pending["request"].error = "pointer interaction changed before delivery"
+            return False
+        x, y = pending["position"]
+        if pending.get("business_action"):
+            # A redraw in the same interaction can put another control under
+            # the point: the event then claims nothing about what the press
+            # reaches.
+            topmost = _renforge_hit_stack(x, y).get("topmost") or {}
+            if topmost.get("action") != pending["business_action"]:
+                pending["business_action"] = None
+        renpy.test.testmouse.click_mouse(1, x, y)
+        pending["phase"] = "clicked"
+        pending["due"] = now + 0.1
+        return True
+
+    def _renforge_pointer_finish(bridge, pending):
+        """End a pending pointer click and answer its waiting request."""
+        request = pending["request"]
+        try:
+            if pending["phase"] == "clicked":
+                # The press was delivered, whether this tick ends it on time,
+                # late or by cancellation: a named click's business event,
+                # once, under its own correlation id.
+                _renforge_pointer_business_event(bridge, pending)
+        except Exception as exc:
+            request.error = "%s: %s" % (type(exc).__name__, exc)
+        finally:
+            bridge.pointer_click = None
+            _renforge_reset_testmouse_state()
+            request.event.set()
 
     def _renforge_pointer_business_event(bridge, pending):
         """Emit a delivered pointer click's business event, at most once."""
@@ -2896,6 +2903,40 @@ init python:
         elif "auto" in lowered or "afm" in lowered:
             _renforge_emit_business("auto.changed", requested=True, source="click_element")
 
+    def _renforge_click_by_action(focus, element):
+        """click_element for a semantic control: run its action once the frame is settled.
+
+        Script control flow the action raises (rollback, load, restart)
+        propagates with the reply attached as ``renforge_result``.
+        """
+        # Only a refusal pays for a second scene walk: its reply carries the
+        # observation.
+        stable, _reason = _renforge_observe_stability()
+        if stable is not True:
+            return {"ok": False, "error": "unstable",
+                    "observation": _renforge_observe_raw(False, include_readout=False)}
+        result = {"ok": True, "id": element["id"], "text": element.get("text"),
+                  "screen": element.get("screen"), "action": element.get("action"),
+                  "bounds": element.get("bounds"), "via": "action"}
+        try:
+            if not _renforge_invoke_focus_action(focus):
+                return {"ok": False, "error": "unsupported"}
+            _renforge_click_business_event(element.get("action"))
+        except BaseException as exc:
+            # Ren'Py 8.5's rollback, load and restart signals are BaseException.
+            if not _renforge_is_script_control_flow(exc):
+                raise
+            # Rollback and QuickLoad end the interaction by raising: emit
+            # their event as the pointer path does, or wait_for_effect waits
+            # out its timeout for it.
+            try:
+                _renforge_click_business_event(element.get("action"))
+            except Exception:
+                pass
+            setattr(exc, "renforge_result", result)
+            raise
+        return result
+
     def _renforge_h_click_element(payload):
         """Click one listed control by id or text.
 
@@ -2928,33 +2969,7 @@ init python:
         if element.get("covered") or element.get("clickable") is False:
             return {"ok": False, "error": "UI element has no eligible click", "element": element}
         if element.get("semantic") and "click" in element.get("operations", ()):
-            # Running the action needs a settled frame. Only a refusal pays
-            # for a second scene walk: its reply carries the observation.
-            stable, _reason = _renforge_observe_stability()
-            if stable is not True:
-                return {"ok": False, "error": "unstable",
-                        "observation": _renforge_observe_raw(False, include_readout=False)}
-            result = {"ok": True, "id": element["id"], "text": element.get("text"),
-                      "screen": element.get("screen"), "action": element.get("action"),
-                      "bounds": element.get("bounds"), "via": "action"}
-            try:
-                if not _renforge_invoke_focus_action(focus):
-                    return {"ok": False, "error": "unsupported"}
-                _renforge_click_business_event(element.get("action"))
-            except BaseException as exc:
-                # Ren'Py 8.5's rollback, load and restart signals are BaseException.
-                if not _renforge_is_script_control_flow(exc):
-                    raise
-                # Rollback and QuickLoad end the interaction by raising: emit
-                # their event as the pointer path does, or wait_for_effect
-                # waits out its timeout for it.
-                try:
-                    _renforge_click_business_event(element.get("action"))
-                except Exception:
-                    pass
-                setattr(exc, "renforge_result", result)
-                raise
-            return result
+            return _renforge_click_by_action(focus, element)
         if not _renforge_has_pointer_target(focus, element):
             return {"ok": False, "error": "UI element has no pointer target", "element": element}
         pending_end_interaction = None
