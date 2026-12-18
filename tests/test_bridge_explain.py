@@ -352,6 +352,22 @@ def test_explain_control_traces_the_statement_and_its_conditions(running_bridge)
     }
 
 
+def test_explain_control_names_a_showif_condition_as_showif(running_bridge):
+    f = "game/screens.rpy"
+    door = _script_node("SLDisplayable", f, 7, name="textbutton", positional=["'Door'"],
+                        keyword=[], children=[], location=(f, 7))
+    ast = _node("SLScreen", children=[
+        _script_node("SLShowIf", f, 6, entries=[("rf_open", _node("SLBlock", children=[door]))]),
+    ])
+    widget = types.SimpleNamespace(_main=types.SimpleNamespace(_location=(f, 7)))
+    _control_fixture(running_bridge, widget=widget,
+                     screens={("rf_hub", None): _screen((f, 4), ast=ast)})
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["showif rf_open"]
+
+
 def test_explain_control_follows_use_into_the_used_screen(running_bridge):
     """Ren'Py keeps a used screen's tree apart from the `use` statement: the
     trace starts at the control's own screen and keeps the host's conditions."""

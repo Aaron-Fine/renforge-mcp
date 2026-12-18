@@ -7384,9 +7384,10 @@ init python:
         """``(label, children)`` pairs a screen-language node descends into."""
         kind = node.__class__.__name__
         if kind in ("SLIf", "SLShowIf"):
+            first = "showif" if kind == "SLShowIf" else "if"
             branches = []
             for index, entry in enumerate(getattr(node, "entries", None) or ()):
-                branch, cond_text = _renforge_explain_branch(index, entry[0], "if")
+                branch, cond_text = _renforge_explain_branch(index, entry[0], first)
                 label = "%s %s" % (branch, cond_text) if cond_text else branch
                 branches.append((label, getattr(entry[1], "children", None)))
             return branches
