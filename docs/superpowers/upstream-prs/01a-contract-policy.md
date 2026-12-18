@@ -69,7 +69,7 @@ Refs #115.
     wrapper signatures (descriptions, parameter texts and sets, schemas,
     defaults) for all 56 tools.
 - `python -m pytest -q` in fork CI: 1632 passed, 66 skipped (Python 3.12, ubuntu)
-- CI on the fork at b9c15e9: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 70fa7e3: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs, the package contract checks and the engine integration job
   (Ren'Py 8.5.3) passed.
 
