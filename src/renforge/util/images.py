@@ -51,31 +51,20 @@ def bounded_png(png: bytes) -> tuple[bytes, dict]:
     if len(png) < 24 or png[:8] != b"\x89PNG\r\n\x1a\n" or png[12:16] != b"IHDR":
         raise ValueError("not a PNG image")
     _check_png_chunks(png)
-    if len(png) <= MCP_PNG_MAX_BYTES:
-        try:
-            with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
-                # Reads every chunk to IEND and checks its CRC, without decoding.
-                image.verify()
-            with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
-                # verify() leaves the image unusable and does not inflate the
-                # pixels; decoding them catches image data that is corrupt
-                # under correct CRCs.
-                image.load()
-        except Exception as exc:
-            raise ValueError("not a whole PNG image: %s" % exc) from exc
+    try:
+        with Image.open(io.BytesIO(png), formats=["PNG"]) as source:
+            # The chunk CRCs are checked above; decoding the pixels catches
+            # image data that is corrupt under correct CRCs.
+            source.load()
+            image = source.convert("RGB") if len(png) > MCP_PNG_MAX_BYTES else None
+    except Exception as exc:
+        raise ValueError("not a whole PNG image: %s" % exc) from exc
+    if image is None:
         width, height = struct.unpack(">II", png[16:24])
         return png, {"width": width, "height": height,
                      "original_width": width, "original_height": height,
                      "scaled": False}
 
-    try:
-        with Image.open(io.BytesIO(png), formats=["PNG"]) as image:
-            # As for a small image: every chunk to IEND, with its CRC.
-            image.verify()
-        with Image.open(io.BytesIO(png), formats=["PNG"]) as source:
-            image = source.convert("RGB")
-    except Exception as exc:
-        raise ValueError("not a whole PNG image: %s" % exc) from exc
     original_width, original_height = image.size
     image.thumbnail((1280, 1280), Image.Resampling.LANCZOS)
     while True:
