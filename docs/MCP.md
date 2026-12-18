@@ -211,7 +211,7 @@ for, so it is refused. Without a `lib/` folder (a macOS bundle keeps the
 runtimes elsewhere; a partial copy), the compiled engine decides: a `renpy/`
 with `.pyo` files and no `__pycache__/` is the Python 2 engine and is refused,
 and anything else counts as 8.0. A `lib/` that links out of the project counts
-as no `lib/`. An SDK is read as it always was: links inside it (a stow or Nix
+as no `lib/`. An SDK is read following its links: links inside it (a stow or Nix
 layout) are followed, since it is the code RenForge runs. Read-only
 tools that run the SDK (the dashboard's story map, translation statistics,
 dialogue export) may download the SDK a game records the first time they run

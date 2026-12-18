@@ -215,7 +215,7 @@ def _read_version_file(root: Path, *parts: str, follow_links: bool = False) -> s
     inside ``root`` (:func:`_folder_inside`), and the file itself is opened
     with :func:`~renforge.util.files.open_regular_at_nofollow`, so a link, a
     FIFO or a device there is never opened. In an SDK (``follow_links``), the
-    code RenForge is about to run, links are followed as they always were; a
+    code RenForge is about to run, links are followed; a
     FIFO or device is still refused without blocking. Anything refused, a
     file over the cap, or one that is not UTF-8 reads as "".
     """
@@ -494,7 +494,7 @@ def _validated_sdk_version(root: Path, required_version: str, *, same_minor: boo
         return None
     if real_launcher.suffix != ".py" and os.name != "nt" and not os.access(real_launcher, os.X_OK):
         return None
-    # An SDK is code RenForge runs: its own links are followed, as before.
+    # An SDK is code RenForge runs: its own links (a stow or Nix layout) are followed.
     installed_version = _sdk_internal_version(real_root, follow_links=True)
     if installed_version is None or not _compatible_sdk_version(
         installed_version, required_version, same_minor=same_minor
@@ -731,7 +731,7 @@ def get_or_install_sdk(
     With ``stable`` and a project that records its engine (see
     :func:`bundled_engine_version`), that engine is the requested version, and
     a project-local or cached SDK must have the same minor. Otherwise any SDK
-    of the same major that is the same or newer qualifies, as before. An
+    of the same major that is the same or newer qualifies. An
     ``RENPY_SDK_HOME`` SDK is the user's explicit choice and is always judged
     by that major-version rule, even for a game that records another minor,
     and for such a game it comes before an SDK the project ships.
@@ -751,8 +751,7 @@ def get_or_install_sdk(
         resolved_version,
     )
     # For a game that records its engine, the user's RENPY_SDK_HOME comes
-    # before an SDK the project ships; otherwise the project's SDK comes first,
-    # as before.
+    # before an SDK the project ships; otherwise the project's SDK comes first.
     if from_game and explicit_root is not None:
         return RenpySdk(version=resolved_version, root=explicit_root)
     if project_root is not None and project_sdks:
