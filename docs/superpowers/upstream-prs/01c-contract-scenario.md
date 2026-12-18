@@ -44,8 +44,10 @@ Follow-up to #116 (write receipts). Refs #115.
 - Manual verification:
   - `tests/test_run_scenario.py`: 11 passed, including the existing
     failure-diagnostics test, whose report still lists only its screenshot.
-- CI on the fork: not yet run for this branch. The same behaviour passed the
-  Linux, Windows, macOS and engine jobs as part of the earlier combined PR.
+- `python -m pytest -q` in fork CI: 1630 passed, 66 skipped (Python 3.12, ubuntu)
+- CI on the fork at 3345160: the Linux (Python 3.11 and 3.12), Windows and
+  macOS jobs, the package contract checks and the engine integration job
+  (Ren'Py 8.5.3) passed.
 
 ## User-facing changes
 

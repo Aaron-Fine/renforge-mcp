@@ -89,20 +89,17 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed
-- `python -m pytest -q`: 2018 passed, 73 skipped (fork CI, Python 3.12 on Linux)
+- `python -m pytest -q`: 2019 passed, 73 skipped (fork CI, Python 3.12 on Linux)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - a new real-engine test in `test_integration_sdk.py` compiles a game,
     removes its `.rpy` files, and checks the label index, a label's menu
     conditions, bounded variable reads, and the conditions traced for a
     control on a used screen and inside a tuple `for` loop.
-- CI on the fork at 09c1239: the Linux (Python 3.11 and 3.12) and Windows jobs and the
-  engine integration job (Ren'Py 8.5.3) passed. At dd12e08, before the merges of PR
-  7's later commits, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
-  and the engine integration job (Ren'Py 8.5.3) passed.
-- macOS: passed at 09c1239 on a re-run. The first run timed out once in
-  `test_many_names_for_one_wide_value_stay_inside_the_reply_cap`, which takes
-  under two seconds on Linux.
+- CI on the fork at a204729: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+  engine integration job (Ren'Py 8.5.3) passed. The engine job is the first run of
+  `explain.rpy` as its own `init 1` block in a real game.
+- macOS: passed at a204729.
 
 ## User-facing changes
 

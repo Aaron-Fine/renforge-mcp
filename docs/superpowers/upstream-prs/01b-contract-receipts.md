@@ -61,8 +61,10 @@ Follow-up to #116 (write receipts) and #125. Refs #115.
   - receipt tests compare against literal paths, Windows path shapes, a
     savedir inside the project, a savedir reached through a link, and a link
     loop.
-- CI on the fork: not yet run for this branch. The same code passed the
-  Linux, Windows, macOS and engine jobs as part of the earlier combined PR.
+- `python -m pytest -q` in fork CI: 1643 passed, 66 skipped (Python 3.12, ubuntu)
+- CI on the fork at ecddc51: the Linux (Python 3.11 and 3.12), Windows and
+  macOS jobs, the package contract checks and the engine integration job
+  (Ren'Py 8.5.3) passed.
 
 ## User-facing changes
 
