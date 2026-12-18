@@ -2633,6 +2633,11 @@ init python:
 
     _RENFORGE_PLAIN_KEYS = (builtins.str, builtins.int, builtins.float, builtins.bool, builtins.type(None))
 
+    def _renforge_dotted_name(module, qualname):
+        """``module.qualname``, with ``?`` for a part that is not an exact str."""
+        return (module if builtins.type(module) is builtins.str else "?") + "." + (
+            qualname if builtins.type(qualname) is builtins.str else "?")
+
     def _renforge_type_name(kind):
         """``module.qualname`` of a class, read through type's own descriptors (no metaclass hook runs)."""
         if builtins.type(kind) is not builtins.type:
@@ -2642,8 +2647,7 @@ init python:
             qualname = builtins.type.__dict__["__qualname__"].__get__(kind, builtins.type)
         except Exception:
             return "?"
-        return (module if builtins.type(module) is builtins.str else "?") + "." + (
-            qualname if builtins.type(qualname) is builtins.str else "?")
+        return _renforge_dotted_name(module, qualname)
 
     def _renforge_action_fingerprint(value, item, depth=0):
         """A JSON-ready summary of what an action does, equal for an equal rebuilt action.
@@ -2676,22 +2680,19 @@ init python:
                 key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
-        if _renforge_is(value, builtins.list):
-            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
-                           for entry in builtins.list.__getitem__(value, builtins.slice(0, 32))]]
-        if _renforge_is(value, builtins.tuple):
-            return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
-                           for entry in builtins.tuple.__getitem__(value, builtins.slice(0, 32))]]
+        for sequence in (builtins.list, builtins.tuple):
+            if _renforge_is(value, sequence):
+                return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
+                               for entry in sequence.__getitem__(value, builtins.slice(0, 32))]]
         if _renforge_is(value, (types.FunctionType, types.MethodType)):
             # A function (Function(on_choice)): which one, not its globals.
             # Its own fields, read through the function's own descriptors.
             func = value.__func__ if _renforge_is(value, types.MethodType) else value
-            module = types.FunctionType.__dict__["__module__"].__get__(func) if _renforge_is(
-                func, types.FunctionType) else None
-            qualname = types.FunctionType.__dict__["__qualname__"].__get__(func) if _renforge_is(
-                func, types.FunctionType) else None
-            return kind + ":" + (module if builtins.type(module) is builtins.str else "?") + "." + (
-                qualname if builtins.type(qualname) is builtins.str else "?")
+            module = qualname = None
+            if _renforge_is(func, types.FunctionType):
+                module = types.FunctionType.__dict__["__module__"].__get__(func)
+                qualname = types.FunctionType.__dict__["__qualname__"].__get__(func)
+            return kind + ":" + _renforge_dotted_name(module, qualname)
         fields = _renforge_plain_vars(value)
         if fields is None:
             return kind
@@ -4868,22 +4869,16 @@ init python:
         if who is None:
             return None
         if _renforge_is(who, builtins.str):
-            text = _renforge_render_say_text(who)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(who)
         # Read as fields: a game's Character subclass may make either a property.
         name = _renforge_plain_field(who, "name")[1]
         found, dynamic = _renforge_plain_field(who, "dynamic")
-        dynamic = found and builtins.type(dynamic) in (bool, builtins.int) and bool(dynamic)
-        if dynamic:
+        if found and builtins.type(dynamic) in (bool, builtins.int) and dynamic:
             # Character.__call__ py_evals the name in the default store.
             found, value = _renforge_store_expression(name, characters=False)
-            if not found or not _renforge_is(value, builtins.str):
-                return None
-            text = _renforge_render_say_text(value)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(value) if found and _renforge_is(value, builtins.str) else None
         if _renforge_is(name, builtins.str):
-            text = _renforge_render_say_text(name)
-            return (text.strip() or None) if text else None
+            return _renforge_rendered_name(name)
         if name is not None and name is not who:
             nested = _renforge_display_name(name)
             if nested:
@@ -4897,6 +4892,11 @@ init python:
         if text and text != kind_name.rsplit(".", 1)[-1]:
             return text
         return None
+
+    def _renforge_rendered_name(text):
+        """A name string as the say window draws it (``_renforge_render_say_text``), stripped; None if empty or unsafe."""
+        rendered = _renforge_render_say_text(text)
+        return (rendered.strip() or None) if rendered else None
 
     def _renforge_plain_vars(value, name=None):
         """``value``'s own ``__dict__``, read without running game code, or None.
@@ -4928,11 +4928,13 @@ init python:
             if not builtins.all(builtins.type(pair[0]) is builtins.str for pair in pairs):
                 return None
             own = builtins.dict(pairs)
+            if (name is not None and name in own) or "__getattr__" in own:
+                return None
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
-            if (name is not None and name in own) or "__getattr__" in own or (
-                    "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot) or (
-                    "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict):
+            if "__getattribute__" in own and builtins.type(own["__getattribute__"]) is not slot:
+                return None
+            if "__dict__" in own and builtins.type(own["__dict__"]) not in plain_dict:
                 return None
         try:
             fields = builtins.vars(value)
