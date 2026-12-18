@@ -77,8 +77,7 @@ versioning.
 - Launched games run with vsync off unless `RENFORGE_VSYNC=on` or
   `RENPY_GL_VSYNC` is set, and sessions with isolated preferences start with
   transitions off. The launch default never changes the player's own
-  preferences; `renforge_act` changes skip, text-speed and transition
-  preferences only while it progresses and restores them (see below).
+  preferences.
 - While `renforge_act` progresses, the game's skip preferences, text speed,
   transitions, and `config.skip_delay` (set to 0) are changed and restored
   when it stops, including when the game quits, reloads, or raises an
