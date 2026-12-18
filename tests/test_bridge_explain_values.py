@@ -105,7 +105,7 @@ def test_menu_choice_conditions_report_their_values(running_bridge):
 
 
 def test_names_a_comprehension_or_lambda_binds_are_not_condition_variables(running_bridge):
-    names = running_bridge.globs["_renforge_condition_names"]
+    names = running_bridge.globs["_renforge_explain_condition_names"]
 
     assert set(names("any(q.done for q in quests)")) == {"quests"}
     assert set(names("filter(lambda x: x.ok, items)")) == {"items"}
@@ -776,7 +776,7 @@ def test_explain_reads_state_as_data_without_running_game_code(running_bridge):
     assert len(visits["visits"]["value"]) < 60
     assert visits["visits.stop_59"] == {"value": 59}
 
-    names = running_bridge.globs["_renforge_condition_names"]
+    names = running_bridge.globs["_renforge_explain_condition_names"]
     assert set(names("if planner.day_count > 7 and not planner.is_late() and trust_points >= 10")) == {
         "planner.day_count", "trust_points"}
     assert names("persistent.hints_on and _pick_log") == ["persistent.hints_on", "_pick_log"]

@@ -830,7 +830,7 @@ init 1 python:
 
 
     # Statements that only run in story flow, never at init time.
-    _RENFORGE_STORY_STATEMENTS = frozenset((
+    _RENFORGE_EXPLAIN_STORY_STATEMENTS = frozenset((
         "Say", "Menu", "Scene", "Show", "Hide", "With", "Jump", "Call", "Return",
         "Pass", "UserStatement", "If", "While",
     ))
@@ -906,7 +906,7 @@ init 1 python:
             where = _renforge_explain_loc(node) or {}
             enclosing = _renforge_enclosing_label(
                 where.get("file"), where.get("line") or 0,
-                falls_through=node.__class__.__name__ in _RENFORGE_STORY_STATEMENTS)
+                falls_through=node.__class__.__name__ in _RENFORGE_EXPLAIN_STORY_STATEMENTS)
             kind, text = found[0]
             matches.append({"kind": kind, "file": where.get("file"), "line": where.get("line"),
                             "label": enclosing, "text": _renforge_explain_text(_renforge_explain_snippet(text, needle))})
@@ -959,24 +959,24 @@ init 1 python:
         return {"ok": True, "search": needle, "matches": matches, "truncated": truncated}
 
 
-    _RENFORGE_VARIABLE_RE = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
+    _RENFORGE_EXPLAIN_VARIABLE_RE = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
     # Bounds on one value read: entries per container and fields per object,
     # nesting depth, characters per string, values in all, paths named in cut.
-    _RENFORGE_VALUE_FIELDS = 40
-    _RENFORGE_VALUE_DEPTH = 3
-    _RENFORGE_VALUE_TEXT = 200
-    _RENFORGE_VALUE_NODES = 400
-    _RENFORGE_VALUE_CUTS = 20
+    _RENFORGE_EXPLAIN_VALUE_FIELDS = 40
+    _RENFORGE_EXPLAIN_VALUE_DEPTH = 3
+    _RENFORGE_EXPLAIN_VALUE_TEXT = 200
+    _RENFORGE_EXPLAIN_VALUE_NODES = 400
+    _RENFORGE_EXPLAIN_VALUE_CUTS = 20
     # The engine's own slots for a type's MRO, namespace and name: reading
     # them runs no metaclass or game code.
-    _RENFORGE_TYPE_MRO = builtins.type.__dict__["__mro__"]
-    _RENFORGE_TYPE_DICT = builtins.type.__dict__["__dict__"]
-    _RENFORGE_TYPE_NAME = builtins.type.__dict__["__name__"]
+    _RENFORGE_EXPLAIN_TYPE_MRO = builtins.type.__dict__["__mro__"]
+    _RENFORGE_EXPLAIN_TYPE_DICT = builtins.type.__dict__["__dict__"]
+    _RENFORGE_EXPLAIN_TYPE_NAME = builtins.type.__dict__["__name__"]
     # Exact scalar types whose value and text are the builtin's own.
-    _RENFORGE_PLAIN_SCALARS = (builtins.str, builtins.int, builtins.float, builtins.bool, type(None))
+    _RENFORGE_EXPLAIN_PLAIN_SCALARS = (builtins.str, builtins.int, builtins.float, builtins.bool, type(None))
     # An int wider than this is shown as a marker: its decimal text can pass
     # the interpreter's digit limit and fail the whole JSON reply.
-    _RENFORGE_VALUE_INT_BITS = 1024
+    _RENFORGE_EXPLAIN_VALUE_INT_BITS = 1024
 
     def _renforge_explain_is_one_of(cls, kinds):
         """True when ``cls`` is one of ``kinds``, compared by identity: ``in``
@@ -989,7 +989,7 @@ init 1 python:
     def _renforge_explain_type_name(value):
         """The name of ``value``'s type, read from the type's own slot."""
         try:
-            name = _RENFORGE_TYPE_NAME.__get__(type(value))
+            name = _RENFORGE_EXPLAIN_TYPE_NAME.__get__(type(value))
         except Exception:
             return "object"
         if type(name) is not builtins.str or not name:
@@ -1000,8 +1000,8 @@ init 1 python:
         """``(True, entry)`` for the first class in ``cls``'s MRO whose namespace
         holds ``name``, else ``(False, None)``. Nothing is looked up through
         ``getattr``, so no ``__getattr__``, property or descriptor runs."""
-        for klass in _RENFORGE_TYPE_MRO.__get__(cls):
-            namespace = _RENFORGE_TYPE_DICT.__get__(klass)
+        for klass in _RENFORGE_EXPLAIN_TYPE_MRO.__get__(cls):
+            namespace = _RENFORGE_EXPLAIN_TYPE_DICT.__get__(klass)
             if name in namespace:
                 return True, namespace[name]
         return False, None
@@ -1056,47 +1056,47 @@ init 1 python:
     def _renforge_explain_key(key, state=None, path=""):
         """A dict key as text: a plain scalar as itself, anything else as ``<type>``.
 
-        Key text is cut to ``_RENFORGE_VALUE_TEXT`` characters like a value,
+        Key text is cut to ``_RENFORGE_EXPLAIN_VALUE_TEXT`` characters like a value,
         and a huge int key is its ``<int: N bits>`` marker; either cut is
         recorded in ``state`` at ``path``."""
         kind = type(key)
-        if not _renforge_explain_is_one_of(kind, _RENFORGE_PLAIN_SCALARS):
+        if not _renforge_explain_is_one_of(kind, _RENFORGE_EXPLAIN_PLAIN_SCALARS):
             return "<%s>" % _renforge_explain_type_name(key)
-        if kind is builtins.int and key.bit_length() > _RENFORGE_VALUE_INT_BITS:
+        if kind is builtins.int and key.bit_length() > _RENFORGE_EXPLAIN_VALUE_INT_BITS:
             if state is not None:
                 _renforge_explain_cut(state, path)
             return "<int: %d bits>" % key.bit_length()
         text = key if kind is builtins.str else builtins.repr(key)
-        if len(text) > _RENFORGE_VALUE_TEXT:
+        if len(text) > _RENFORGE_EXPLAIN_VALUE_TEXT:
             if state is not None:
                 _renforge_explain_cut(state, path)
-            text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+            text = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3] + "..."
         return text
 
     def _renforge_explain_cut(state, path):
         """Record that the value at ``path`` was cut short."""
         state["truncated"] = True
-        if len(state["cut"]) < _RENFORGE_VALUE_CUTS and path not in state["cut"]:
+        if len(state["cut"]) < _RENFORGE_EXPLAIN_VALUE_CUTS and path not in state["cut"]:
             state["cut"].append(path)
 
     def _renforge_explain_value(value, depth=0, state=None, path=""):
         """A store value as bounded data, read without running game code.
 
         Plain values come back as they are (strings cut to
-        ``_RENFORGE_VALUE_TEXT`` characters). A container lists its first
-        ``_RENFORGE_VALUE_FIELDS`` entries down to ``_RENFORGE_VALUE_DEPTH``
+        ``_RENFORGE_EXPLAIN_VALUE_TEXT`` characters). A container lists its first
+        ``_RENFORGE_EXPLAIN_VALUE_FIELDS`` entries down to ``_RENFORGE_EXPLAIN_VALUE_DEPTH``
         levels, read through the builtin base type, so a game's own container
         class shows as ``{"type", "entries"}`` without its methods running.
         The top-level game object lists its simple public fields from its
         instance ``__dict__``; deeper objects show as ``<type>``. A cycle is
-        ``<cycle>``. ``state`` counts values against ``_RENFORGE_VALUE_NODES``
+        ``<cycle>``. ``state`` counts values against ``_RENFORGE_EXPLAIN_VALUE_NODES``
         and records the paths it cut in ``cut``."""
         import enum as _enum
         import itertools as _itertools
         if state is None:
             state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
         state["nodes"] += 1
-        if state["nodes"] > _RENFORGE_VALUE_NODES:
+        if state["nodes"] > _RENFORGE_EXPLAIN_VALUE_NODES:
             _renforge_explain_cut(state, path)
             return "<...>"
         cls = type(value)
@@ -1109,19 +1109,19 @@ init 1 python:
             _found, member = _renforge_explain_entry(fields, "_name_")
             return "%s.%s" % (_renforge_explain_type_name(value),
                               member if type(member) is builtins.str else "?")
-        if _renforge_explain_is_one_of(cls, _RENFORGE_PLAIN_SCALARS) or issubclass(
+        if _renforge_explain_is_one_of(cls, _RENFORGE_EXPLAIN_PLAIN_SCALARS) or issubclass(
                 cls, (builtins.str, builtins.int, builtins.float)):
             if issubclass(cls, builtins.str):
                 text = builtins.str.__str__(value)
-                if len(text) > _RENFORGE_VALUE_TEXT:
+                if len(text) > _RENFORGE_EXPLAIN_VALUE_TEXT:
                     _renforge_explain_cut(state, path)
-                    text = text[:_RENFORGE_VALUE_TEXT - 3] + "..."
+                    text = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3] + "..."
                 return text
             if cls is builtins.bool or value is None:
                 return value
             if issubclass(cls, builtins.int):
                 number = builtins.int.__index__(value)
-                if number.bit_length() > _RENFORGE_VALUE_INT_BITS:
+                if number.bit_length() > _RENFORGE_EXPLAIN_VALUE_INT_BITS:
                     _renforge_explain_cut(state, path)
                     return "<int: %d bits>" % number.bit_length()
                 return number
@@ -1132,16 +1132,16 @@ init 1 python:
             is_dict = issubclass(cls, builtins.dict)
             if id(value) in state["open"]:
                 return "<cycle>"
-            if depth >= _RENFORGE_VALUE_DEPTH:
+            if depth >= _RENFORGE_EXPLAIN_VALUE_DEPTH:
                 _renforge_explain_cut(state, path)
                 return "<%s: %d entries>" % (_renforge_explain_type_name(value), size)
-            if size > _RENFORGE_VALUE_FIELDS:
+            if size > _RENFORGE_EXPLAIN_VALUE_FIELDS:
                 _renforge_explain_cut(state, path)
             state["open"].add(id(value))
             try:
                 if is_dict:
                     view = {}
-                    for key, item in _itertools.islice(iterator, _RENFORGE_VALUE_FIELDS):
+                    for key, item in _itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS):
                         text = _renforge_explain_key(key, state, path)
                         name, count = text, 1
                         while name in view:
@@ -1150,13 +1150,13 @@ init 1 python:
                             count += 1
                             suffix = " (%d)" % count
                             base = text
-                            if len(text) + len(suffix) > _RENFORGE_VALUE_TEXT:
-                                base = text[:_RENFORGE_VALUE_TEXT - 3 - len(suffix)] + "..."
+                            if len(text) + len(suffix) > _RENFORGE_EXPLAIN_VALUE_TEXT:
+                                base = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3 - len(suffix)] + "..."
                             name = base + suffix
                         view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, name))
                 else:
                     view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
-                            for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_VALUE_FIELDS))]
+                            for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS))]
             finally:
                 state["open"].discard(id(value))
             if _renforge_explain_is_one_of(cls, _renforge_explain_engine_containers()):
@@ -1175,7 +1175,7 @@ init 1 python:
             for key, item in builtins.dict.items(fields):
                 if type(key) is not builtins.str or key.startswith("_") or callable(item):
                     continue
-                if len(simple) >= _RENFORGE_VALUE_FIELDS:
+                if len(simple) >= _RENFORGE_EXPLAIN_VALUE_FIELDS:
                     _renforge_explain_cut(state, path)
                     break
                 simple[key] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, key))
@@ -1197,7 +1197,7 @@ init 1 python:
         ``_renforge_explain_value`` describes: ``size`` and ``truncated`` mark
         a long top-level container, and ``cut`` names deeper values cut short."""
         import re as _re
-        if type(path) is not builtins.str or not _re.fullmatch(_RENFORGE_VARIABLE_RE, path.strip()):
+        if type(path) is not builtins.str or not _re.fullmatch(_RENFORGE_EXPLAIN_VARIABLE_RE, path.strip()):
             return {"error": "not a variable name"}
         parts = path.strip().split(".")
         store = vars(renpy.store)
@@ -1233,7 +1233,7 @@ init 1 python:
         root = ".".join(parts)
         result = {"value": _renforge_explain_value(value, 0, state, root)}
         container = _renforge_explain_container(value)
-        if container is not None and container[0] > _RENFORGE_VALUE_FIELDS:
+        if container is not None and container[0] > _RENFORGE_EXPLAIN_VALUE_FIELDS:
             # Only the first entries are listed; read others by path (flags.some_key).
             result["size"] = container[0]
         if state["truncated"]:
@@ -1252,7 +1252,7 @@ init 1 python:
         except Exception as exc:
             return {"error": "not readable (%s)" % _renforge_explain_type_name(exc)}
 
-    def _renforge_condition_names(text):
+    def _renforge_explain_condition_names(text):
         """Variables a condition reads (names and dotted paths, not calls)."""
         import ast as _ast
         source = (text or "").strip()
@@ -1267,7 +1267,7 @@ init 1 python:
         # The start of a dotted path (persistent in persistent.x) is not read
         # on its own; only the whole path is.
         inner = builtins.set(id(node.value) for node in _ast.walk(tree) if isinstance(node, _ast.Attribute))
-        local = _renforge_condition_locals(tree)
+        local = _renforge_explain_condition_locals(tree)
         names = []
         for node in _ast.walk(tree):
             if id(node) in called or id(node) in inner or not isinstance(node, (_ast.Name, _ast.Attribute)):
@@ -1280,7 +1280,7 @@ init 1 python:
                 names.append(".".join([current.id] + parts[::-1]))
         return names
 
-    def _renforge_condition_locals(tree):
+    def _renforge_explain_condition_locals(tree):
         """ids of the Name nodes a comprehension or lambda inside ``tree`` binds.
 
         ``q`` in ``any(q.done for q in quests)`` is the comprehension's own,
@@ -1312,7 +1312,7 @@ init 1 python:
                         local.add(id(name))
         return local
 
-    def _renforge_loop_targets(target):
+    def _renforge_explain_loop_targets(target):
         """Names a ``for`` target binds: ``i``, ``(key, value)``, ``a, (b, c)``."""
         import re as _re
         return builtins.set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]*", _renforge_explain_str(target)))
@@ -1326,7 +1326,7 @@ init 1 python:
         if condition:
             state.setdefault("conditions", []).append(_renforge_explain_str(condition))
         if binds:
-            state.setdefault("bound", builtins.set()).update(_renforge_loop_targets(binds))
+            state.setdefault("bound", builtins.set()).update(_renforge_explain_loop_targets(binds))
 
     def _renforge_explain_noted(state):
         """What a walk recorded with ``_renforge_explain_note``, under the
@@ -1357,16 +1357,16 @@ init 1 python:
         for path in paths:
             for text, local in path:
                 if text.startswith("for "):
-                    bound.update(_renforge_loop_targets(text[4:].split(" in ", 1)[0]))
+                    bound.update(_renforge_explain_loop_targets(text[4:].split(" in ", 1)[0]))
                 else:
                     texts.append((text, local))
         texts.extend((text, builtins.frozenset()) for text in result.get("_conditions") or ())
         values = {}
         budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
         for text, local in texts:
-            for name in _renforge_condition_names(text):
+            for name in _renforge_explain_condition_names(text):
                 root = name.split(".")[0]
-                if name in values or len(values) >= _RENFORGE_VALUE_FIELDS or root in bound or root in local:
+                if name in values or len(values) >= _RENFORGE_EXPLAIN_VALUE_FIELDS or root in bound or root in local:
                     continue
                 read = _renforge_explain_read(name)
                 if "value" not in read:
