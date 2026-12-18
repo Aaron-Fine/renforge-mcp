@@ -162,7 +162,7 @@ at once, the deadline only bounds a game that hangs.
   `game/zzrenforge_bridge_*.rpy`). Duplicate labels, reported after init, fail
   the launch once the bridge answers. An error raised after the bridge has
   published (a later init block, the splashscreen, the main menu) still gives
-  a ready launch with the game on its error screen, as before, once the bridge
+  a ready launch with the game on its error screen once the bridge
   answers its ping; a bridge that publishes but never answers leaves the launch
   to its deadline, where that report makes it a `GAME_STARTUP_ERROR`.
   `details.report` holds the short part of its `traceback.txt` or `errors.txt`,
@@ -170,7 +170,7 @@ at once, the deadline only bounds a game that hangs.
   see the same error. A game that cannot show its error screen and exits gets
   the same code, with its `stdout`, `stderr` and `returncode`, whatever its
   output says about audio (without a report, an exit whose output names an
-  audio failure is `AUDIO_INITIALIZATION_FAILED`, as before). Ren'Py also
+  audio failure is `AUDIO_INITIALIZATION_FAILED`). Ren'Py also
   writes `traceback.txt` when the display cannot start. A launch whose
   `log.txt` says the display never opened (the game may keep running on its
   error screen), or whose exit output carries SDL's or Ren'Py's own message

@@ -1071,10 +1071,9 @@ def _startup_failure(
     this launch wrote, states keeps its own code. Any other failure, including
     a crash whose traceback runs through Ren'Py's display modules, is the
     report's ``GAME_STARTUP_ERROR``; without a report, an exit whose output
-    names an audio failure is ``AUDIO_INITIALIZATION_FAILED`` as on main, and
-    any other ``RENPY_PROCESS_EXITED``. The
-    report is read again first (Ren'Py may have been writing it when it was
-    first seen) and attached whatever the code.
+    names an audio failure is ``AUDIO_INITIALIZATION_FAILED``, and any other
+    ``RENPY_PROCESS_EXITED``. The report is read again first (Ren'Py may have
+    been writing it when it was first seen) and attached whatever the code.
     """
     details = {**details, "log_tail": _log_tail(project_root, before.get("log.txt"))}
     line = ""
@@ -1091,9 +1090,9 @@ def _startup_failure(
         code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
         fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
     elif "audio" in text and ("fail" in text or "error" in text):
-        # The existing early-exit check, kept as it was for an exit without a
-        # report. Ren'Py normally logs an audio failure and carries on with the
-        # dummy driver, writing no report (renpy/audio/audio.py).
+        # A loose match on the exit's output, for an exit without a report:
+        # Ren'Py normally logs an audio failure and carries on with the dummy
+        # driver, writing no report (renpy/audio/audio.py).
         code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
     else:
         code, message, fix = "RENPY_PROCESS_EXITED", exited, (
@@ -1405,16 +1404,14 @@ def _launch_after_project_lock(
                   and time.monotonic() - game_error_seen >= _GAME_ERROR_GRACE_S
                   and not _bridge_ready(project.root, session_id)):
                 # A report, a running game and no published bridge for the
-                # grace period: the game stopped before the bridge's init block,
-                # so stop it. Known limit: a game whose own exception handler
-                # took an error raised before that block, and which needs longer
-                # than the grace to reach it, is stopped too. Once the bridge
-                # has published, a report stops nothing: an error after that
-                # (a later init block, the splashscreen) leaves the game on its
-                # error screen with a bridge that answers, as on main. An exit
-                # is classified by its own output below. A bridge that
-                # published since the loop's last look is checked first, so it
-                # is pinged below rather than stopped.
+                # grace period: the game stopped before the bridge's init block.
+                # Known limit: a game whose own exception handler took an error
+                # raised before that block, and which needs longer than the
+                # grace to reach it, is stopped too. Once the bridge has
+                # published, a report stops nothing: a later error leaves the
+                # game on its error screen with a bridge that answers. A bridge
+                # that published since the loop's last look is pinged below
+                # rather than stopped; an exit is classified by its own output.
                 raise startup_failure(game_error)
             if process.poll() is not None:
                 stdout_reader.join(timeout=0.2)
