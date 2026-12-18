@@ -20,8 +20,8 @@ versioning.
   stopped.
 - Every launch failure once the game has started (`GAME_STARTUP_ERROR`,
   `DISPLAY_START_FAILED`, `AUDIO_INITIALIZATION_FAILED`,
-  `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`) carries `details.log_tail`, the last lines of the `log.txt` this launch
-  wrote.
+  `RENPY_PROCESS_EXITED`, `BRIDGE_CONNECTION_TIMEOUT`) carries
+  `details.log_tail`, the last lines of the `log.txt` this launch wrote.
 
 ### Changed
 
