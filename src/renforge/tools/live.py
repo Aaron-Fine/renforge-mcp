@@ -1755,11 +1755,7 @@ def list_choices(project_path: str) -> dict:
     """
 
     def _handler(client: BridgeClient) -> dict:
-        info_method = getattr(client, "list_menu_choices_info", None)
-        if not callable(info_method):
-            # Dashboard and older test fakes list the choices alone.
-            return {"ok": True, "choices": client.list_menu_choices()}
-        info = info_method()
+        info = client.list_menu_choices_info()
         result: dict[str, Any] = {"ok": True, "choices": info.get("choices") or []}
         observation_id = info.get("observation_id")
         if isinstance(observation_id, str) and observation_id:
