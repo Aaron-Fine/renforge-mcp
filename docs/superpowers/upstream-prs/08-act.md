@@ -15,11 +15,11 @@ preferences that progression changes are restored when it stops, on every
 exit path. It never selects a control on its own.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6. A cross-fork
-PR can only target `main`, so it also shows those PRs' 99 commits. This PR's
+PR can only target `main`, so it also shows those PRs' 100 commits. This PR's
 own commits are the 32 from ea56ec1 (feat(act): add renforge_act with bounded
 native-skip progression) to c8412f9 (fix(play): settle looks again when less
-than one poll is left). They were written on an earlier PR 7 commit. Fifteen merge commits after them,
-e14c614, 236fb9d, 31fd876, e163692, 459a4f6, 8a09909, 869c580, 329bb51, f27595a, 762da73, 11a93f7, 6b752f0, a6fa69b, d2bd3e9 and 03426c7, bring in PR 7's later commits. They add nothing
+than one poll is left). They were written on an earlier PR 7 commit. Sixteen merge commits after them,
+e14c614, 236fb9d, 31fd876, e163692, 459a4f6, 8a09909, 869c580, 329bb51, f27595a, 762da73, 11a93f7, 6b752f0, a6fa69b, d2bd3e9, 03426c7 and a7e118d, bring in PR 7's later commits. They add nothing
 of their own beyond keeping both sides where the two PRs add lines to the same
 place (the covered tools in `docs/POLICY.md`, the tool table in `docs/MCP.md`,
 and the end of `tests/test_bridge_runtime.py`). GitHub lists commits by date, so PR 7's
@@ -86,7 +86,7 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed
-- `python -m pytest -q`: 2101 passed, 79 skipped (fork CI, Python 3.12 on Linux)
+- `python -m pytest -q`: 2106 passed, 79 skipped (fork CI, Python 3.12 on Linux)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - five new real-engine tests in `test_integration_sdk.py`: act edits an
@@ -95,11 +95,11 @@ Refs #115 (item 3, the agent play loop).
     and returns the next stable line; terminal boundaries (a custom screen, a
     clean exit, a non-zero exit) do not count as story endings; the play loop
     reaches a gate, refuses a stale choice, marks repeated lines, and chooses.
-- CI on the fork at 03426c7: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+- CI on the fork at a7e118d: the Linux (Python 3.11 and 3.12) and Windows jobs and the
   engine integration job (Ren'Py 8.5.3) passed. At c8412f9, before the merges of PR
   7's later commits, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
   and the engine integration job (Ren'Py 8.5.3) passed.
-- macOS: passed at 03426c7.
+- macOS: passed at a7e118d.
 
 ## User-facing changes
 
