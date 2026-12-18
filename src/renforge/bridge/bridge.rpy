@@ -2686,7 +2686,9 @@ init python:
         if isinstance(value, builtins.dict):
             # Plain keys only: str() of any other key could run game code.
             entries = builtins.sorted(
-                [pair for pair in builtins.dict.items(value) if builtins.type(pair[0]) in _RENFORGE_PLAIN_KEYS],
+                [pair for pair in builtins.dict.items(value)
+                 # Identity: ``in`` would call a metaclass's __eq__.
+                 if builtins.any(builtins.type(pair[0]) is plain for plain in _RENFORGE_PLAIN_KEYS)],
                 key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
