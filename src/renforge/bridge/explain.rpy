@@ -70,6 +70,14 @@ init 1 python:
         return (first if index == 0 else "elif"), _renforge_explain_str(cond)
 
 
+    def _renforge_explain_choice_text(caption, condition):
+        """A menu choice as written: ``caption if condition``, or the caption
+        alone when the choice has no condition (Ren'Py stores ``"True"``)."""
+        if condition in (None, "True"):
+            return _renforge_explain_str(caption)
+        return "%s if %s" % (_renforge_explain_str(caption), _renforge_explain_str(condition))
+
+
     def _renforge_explain_emit(state, depth, kind, loc, text):
         """Append one entry to a walk's ``state``, or mark it truncated once ``limit`` entries are in."""
         if len(state["entries"]) >= state["limit"]:
@@ -116,11 +124,9 @@ init 1 python:
                 if block is None:
                     emit(state, depth, "caption", loc, _renforge_explain_str(caption))
                     continue
-                text = _renforge_explain_str(caption)
                 if condition not in (None, "True"):
-                    text = "%s if %s" % (text, _renforge_explain_str(condition))
                     _renforge_explain_note(state, condition=condition)
-                emit(state, depth, "choice", loc, text)
+                emit(state, depth, "choice", loc, _renforge_explain_choice_text(caption, condition))
                 _renforge_explain_label_walk(block, depth + 1, state)
         elif kind == "If":
             for index, entry in enumerate(getattr(node, "entries", None) or ()):
@@ -820,8 +826,8 @@ init 1 python:
         elif kind == "Menu":
             for item in getattr(node, "items", None) or ():
                 caption = item[0] if isinstance(item[0], builtins.str) else ""
-                condition = item[1] if isinstance(item[1], builtins.str) else ""
-                texts.append(("choice", "%s if %s" % (caption, condition) if condition not in ("", "True") else caption))
+                condition = item[1] if isinstance(item[1], builtins.str) and item[1] else None
+                texts.append(("choice", _renforge_explain_choice_text(caption, condition)))
         elif kind in ("Jump", "Call"):
             target = getattr(node, "target", None) if kind == "Jump" else getattr(node, "label", None)
             if isinstance(target, builtins.str):
@@ -1092,7 +1098,6 @@ init 1 python:
         ``<cycle>``. ``state`` counts values against ``_RENFORGE_EXPLAIN_VALUE_NODES``
         and records the paths it cut in ``cut``."""
         import enum as _enum
-        import itertools as _itertools
         if state is None:
             state = {"nodes": 0, "cut": [], "truncated": False, "open": builtins.set()}
         state["nodes"] += 1
@@ -1100,71 +1105,98 @@ init 1 python:
             _renforge_explain_cut(state, path)
             return "<...>"
         cls = type(value)
+        # An enum member first: an IntEnum or StrEnum is also an int or str.
         if issubclass(cls, _enum.Enum):
-            fields = _renforge_explain_fields(value)
-            if fields is None:
-                fields = {}
-            # Scanned for the exact string key: a lookup would compare a
-            # game-defined key that shares the hash of "_name_".
-            _found, member = _renforge_explain_entry(fields, "_name_")
-            return "%s.%s" % (_renforge_explain_type_name(value),
-                              member if type(member) is builtins.str else "?")
+            return _renforge_explain_enum_value(value)
         if _renforge_explain_is_one_of(cls, _RENFORGE_EXPLAIN_PLAIN_SCALARS) or issubclass(
                 cls, (builtins.str, builtins.int, builtins.float)):
-            if issubclass(cls, builtins.str):
-                text = builtins.str.__str__(value)
-                if len(text) > _RENFORGE_EXPLAIN_VALUE_TEXT:
-                    _renforge_explain_cut(state, path)
-                    text = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3] + "..."
-                return text
-            if cls is builtins.bool or value is None:
-                return value
-            if issubclass(cls, builtins.int):
-                number = builtins.int.__index__(value)
-                if number.bit_length() > _RENFORGE_EXPLAIN_VALUE_INT_BITS:
-                    _renforge_explain_cut(state, path)
-                    return "<int: %d bits>" % number.bit_length()
-                return number
-            return builtins.float.__float__(value)
+            return _renforge_explain_scalar_value(value, state, path)
         container = _renforge_explain_container(value)
         if container is not None:
-            size, iterator = container
-            is_dict = issubclass(cls, builtins.dict)
-            if id(value) in state["open"]:
-                return "<cycle>"
-            if depth >= _RENFORGE_EXPLAIN_VALUE_DEPTH:
-                _renforge_explain_cut(state, path)
-                return "<%s: %d entries>" % (_renforge_explain_type_name(value), size)
-            if size > _RENFORGE_EXPLAIN_VALUE_FIELDS:
-                _renforge_explain_cut(state, path)
-            state["open"].add(id(value))
-            try:
-                if is_dict:
-                    view = {}
-                    for key, item in _itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS):
-                        text = _renforge_explain_key(key, state, path)
-                        name, count = text, 1
-                        while name in view:
-                            # Keys cut to the same text are told apart by a
-                            # suffix that still fits the text cap.
-                            count += 1
-                            suffix = " (%d)" % count
-                            base = text
-                            if len(text) + len(suffix) > _RENFORGE_EXPLAIN_VALUE_TEXT:
-                                base = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3 - len(suffix)] + "..."
-                            name = base + suffix
-                        view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, name))
-                else:
-                    view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
-                            for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS))]
-            finally:
-                state["open"].discard(id(value))
-            if _renforge_explain_is_one_of(cls, _renforge_explain_engine_containers()):
-                return view
-            # A container class the game defines: its entries as the base type holds them.
-            return {"type": _renforge_explain_type_name(value), "entries": view}
+            return _renforge_explain_container_value(value, container, depth, state, path)
         if depth >= 1:
             return "<%s>" % _renforge_explain_type_name(value)
+        return _renforge_explain_object_value(value, depth, state, path)
+
+    def _renforge_explain_enum_value(value):
+        """An enum member as ``Type.NAME``, its name read from the instance
+        ``__dict__``, so no ``name`` property of the enum class runs."""
+        fields = _renforge_explain_fields(value)
+        if fields is None:
+            fields = {}
+        # Scanned for the exact string key: a lookup would compare a
+        # game-defined key that shares the hash of "_name_".
+        _found, member = _renforge_explain_entry(fields, "_name_")
+        return "%s.%s" % (_renforge_explain_type_name(value),
+                          member if type(member) is builtins.str else "?")
+
+    def _renforge_explain_scalar_value(value, state, path):
+        """A string, number, bool or None, read through the builtin type's own
+        methods so a subclass's overrides never run: a string cut to
+        ``_RENFORGE_EXPLAIN_VALUE_TEXT`` characters, an int wider than
+        ``_RENFORGE_EXPLAIN_VALUE_INT_BITS`` as its ``<int: N bits>`` marker."""
+        cls = type(value)
+        if issubclass(cls, builtins.str):
+            text = builtins.str.__str__(value)
+            if len(text) > _RENFORGE_EXPLAIN_VALUE_TEXT:
+                _renforge_explain_cut(state, path)
+                text = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3] + "..."
+            return text
+        if cls is builtins.bool or value is None:
+            return value
+        if issubclass(cls, builtins.int):
+            number = builtins.int.__index__(value)
+            if number.bit_length() > _RENFORGE_EXPLAIN_VALUE_INT_BITS:
+                _renforge_explain_cut(state, path)
+                return "<int: %d bits>" % number.bit_length()
+            return number
+        return builtins.float.__float__(value)
+
+    def _renforge_explain_container_value(value, container, depth, state, path):
+        """A list, tuple, set or dict's first entries, from the ``(size,
+        iterator)`` that ``_renforge_explain_container`` returned for it; a
+        game's own container class as ``{"type", "entries"}``."""
+        import itertools as _itertools
+        cls = type(value)
+        size, iterator = container
+        is_dict = issubclass(cls, builtins.dict)
+        if id(value) in state["open"]:
+            return "<cycle>"
+        if depth >= _RENFORGE_EXPLAIN_VALUE_DEPTH:
+            _renforge_explain_cut(state, path)
+            return "<%s: %d entries>" % (_renforge_explain_type_name(value), size)
+        if size > _RENFORGE_EXPLAIN_VALUE_FIELDS:
+            _renforge_explain_cut(state, path)
+        state["open"].add(id(value))
+        try:
+            if is_dict:
+                view = {}
+                for key, item in _itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS):
+                    text = _renforge_explain_key(key, state, path)
+                    name, count = text, 1
+                    while name in view:
+                        # Keys cut to the same text are told apart by a
+                        # suffix that still fits the text cap.
+                        count += 1
+                        suffix = " (%d)" % count
+                        base = text
+                        if len(text) + len(suffix) > _RENFORGE_EXPLAIN_VALUE_TEXT:
+                            base = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3 - len(suffix)] + "..."
+                        name = base + suffix
+                    view[name] = _renforge_explain_value(item, depth + 1, state, "%s.%s" % (path, name))
+            else:
+                view = [_renforge_explain_value(item, depth + 1, state, "%s[%d]" % (path, index))
+                        for index, item in builtins.enumerate(_itertools.islice(iterator, _RENFORGE_EXPLAIN_VALUE_FIELDS))]
+        finally:
+            state["open"].discard(id(value))
+        if _renforge_explain_is_one_of(cls, _renforge_explain_engine_containers()):
+            return view
+        # A container class the game defines: its entries as the base type holds them.
+        return {"type": _renforge_explain_type_name(value), "entries": view}
+
+    def _renforge_explain_object_value(value, depth, state, path):
+        """The top-level game object's simple public fields, read from its
+        instance ``__dict__``; private names and callables are left out."""
         fields = _renforge_explain_fields(value)
         if fields is None:
             return {"type": _renforge_explain_type_name(value), "fields": None,
