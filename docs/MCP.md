@@ -552,7 +552,11 @@ deep, then only the class, so a change deeper than that (a list-valued field
 of a sibling action going from `[1]` to `[2]`) can leave the
 `observation_id` unchanged. `renforge_click_element` names the control's `action` in its
 reply, and a quick save, quick load or rollback run this way emits its
-business event, as a pointer click does.
+business event, as a pointer click does. A pointer click emits it once the
+press is delivered, and only when the control under the point at that moment
+still names the same action. With `wait_for_effect` and no `interaction_id`,
+the tool gives the click its own id and returns it, so another click's event
+does not end the wait.
 When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe

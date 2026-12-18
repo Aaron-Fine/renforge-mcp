@@ -4802,7 +4802,7 @@ def test_bridge_rpy_windows_read_write_adapter_and_version_enforcement(tmp_path:
     assert len(calls["close_handle"]) == 1
 
 
-def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridge):
+def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridge, monkeypatch):
     import sys
 
     # These tests tick the pointer by hand; the main-thread pump would tick it too.
@@ -4819,6 +4819,7 @@ def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridg
     clicks = []
     renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
     renpy.test.testmouse.click_mouse = lambda button, x, y: clicks.append((button, x, y))
+    monkeypatch.setitem(globs, '_renforge_hit_stack', lambda *a, **k: {'topmost': {'action': 'QuickSave'}})
     assert globs['_renforge_click_pointer'](44, 55) == 'renpy-test'
     bridge.pointer_click.update(business_action='QuickSave', correlation='qs-9')
     bridge.current_request = None
@@ -4875,6 +4876,46 @@ def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(ru
     assert bridge.pointer_click is None
     # The press never happened, so neither did its effect.
     assert not [e for e in list(bridge.events) if e['type'] == 'quick_save.completed']
+
+
+@pytest.mark.parametrize('ending', ['late', 'cancel', 'replaced'])
+def test_a_delivered_pointer_click_reports_its_named_effect_once(running_bridge, monkeypatch, ending):
+    """After the press, a late or cancelled finish still emits the event; a replaced target emits none."""
+    import sys
+
+    running_bridge.stop_pump()
+    globs = running_bridge.globs
+    bridge = sys.modules['_renforge_runtime'].bridge
+    renpy = running_bridge.renpy
+    clock = [100.0]
+    globs['_rfb_time'] = types.SimpleNamespace(monotonic=lambda: clock[0], time=time.time, sleep=time.sleep)
+    request = types.SimpleNamespace(event=threading.Event(), error=None)
+    bridge.current_request = request
+    renpy.display.focus.focus_list = []
+    renpy.display.focus.get_focused = lambda: None
+    clicks = []
+    renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
+    renpy.test.testmouse.click_mouse = lambda *args: clicks.append(args)
+    # A redraw in the same interaction can put another control under the point.
+    under = 'Rollback' if ending == 'replaced' else 'QuickSave'
+    monkeypatch.setitem(globs, '_renforge_hit_stack', lambda *a, **k: {'topmost': {'action': under}})
+    globs['_renforge_click_pointer'](44, 55)
+    bridge.pointer_click.update(business_action='QuickSave', correlation='qs-9')
+    bridge.current_request = None
+    clock[0] = 100.11
+    globs['_renforge_pointer_tick']()
+    assert clicks == [(1, 44, 55)]
+    # Past the deadline; before the post-press frame is due; on time.
+    clock[0] = {'late': 100.80, 'cancel': 100.15, 'replaced': 100.22}[ending]
+    globs['_renforge_pointer_tick'](cancel=ending == 'cancel')
+    globs['_renforge_pointer_tick']()  # nothing left to finish
+    assert request.event.is_set() and request.error is None
+    assert bridge.pointer_click is None
+    business = [e for e in list(bridge.events) if e['type'] in ('quick_save.completed', 'rollback.completed')]
+    if ending == 'replaced':
+        assert business == []
+    else:
+        assert [(e['type'], e['correlation_id']) for e in business] == [('quick_save.completed', 'qs-9')]
 
 
 def test_a_queued_pointer_click_leaves_its_business_event_to_delivery(running_bridge, monkeypatch):
@@ -7215,6 +7256,16 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         def __init__(self):
             self.name = "Max"
 
+    class Key(str):
+        pass
+
+    def get_fields(self):
+        ran.append("key.__dict__")
+        return {"name": "Kit"}
+
+    # A str-subclass key keeps the class's "__dict__" a property.
+    KeyHidden = type("KeyHidden", (), {Key("__dict__"): property(get_fields)})
+
     class Collider:
         def __hash__(self):
             return hash("name")
@@ -7238,13 +7289,15 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
     loud.nick = "Ada"
     renpy.store.hidden, renpy.store.hero, renpy.store.loud = Hidden(), hero, loud
     renpy.store.names, renpy.store.masked = {"first": "Bea"}, Masked()
+    renpy.store.keyhidden = KeyHidden()
     try:
         for expr, expected in [("hidden.name", None), ("hero.title", None), ("hero.name", "Ada"),
                                ("loud.nick", "Ada"), ("loud.other", None), ("names.first", None),
-                               ("masked.name", None)]:
+                               ("masked.name", None), ("keyhidden.name", None)]:
             assert display_name(Plain(expr)) == expected, expr
         assert display_name(Speaker()) is None
         assert display_name(Pretender()) is None
+        assert ran == []
         # A key whose hash matches "name" is never compared.
         colliding = Plain("Ada")
         fields = {Collider(): "x"}  # first, so a lookup of "name" meets it first
@@ -7253,7 +7306,7 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         del ran[:]
         assert display_name(colliding) == "Ada"
     finally:
-        for name in ("hidden", "hero", "loud", "names", "masked"):
+        for name in ("hidden", "hero", "loud", "names", "masked", "keyhidden"):
             delattr(renpy.store, name)
     assert ran == []
 
