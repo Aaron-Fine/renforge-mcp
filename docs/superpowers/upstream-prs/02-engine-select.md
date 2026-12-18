@@ -87,7 +87,7 @@ Part of #115, item 2 (the engine half). Refs #115.
     launcher refuses a 7.x SDK before it takes the project lock;
   - the demo-based tests in `test_integration_sdk.py` and the Live Editor
     acceptance file run on the engine the demo pins.
-- CI on the fork at 471e536: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 7633c27: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 
