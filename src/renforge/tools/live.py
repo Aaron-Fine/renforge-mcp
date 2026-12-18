@@ -1385,8 +1385,8 @@ def advance(project_path: str) -> dict:
     return _with_client(project_path, lambda c: c.advance())
 
 
-# Say and label events already queued when advance_until starts belong to that
-# call. The cursor is the event_seq of the last observe or advance_until for
+# Say and label events already queued when a progression starts belong to that
+# call. The cursor is the event_seq of the last observe or progression for
 # this bridge process, kept per (project, bridge process) so a late write for
 # an older process never resets a newer one's. A new launch starts again at
 # zero.
@@ -1542,7 +1542,7 @@ _MIN_SETTLE_SECONDS = 0.01
 _PLAY_MAX_STEPS = 200
 
 
-def act(
+def _act(
     project_path: str,
     interaction: int | None = None,
     control_id: str | None = None,
@@ -1664,82 +1664,15 @@ def play(
     if control_id is None:
         if value is not None:
             return {"ok": False, "error": "value needs a control id"}
-        # One deadline for the whole step: the first observe, the click past
-        # a line, the wait for it to end, and progression.
-        deadline = time.monotonic() + timeout
-        current = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
-        if current.get("ok") is False:
-            return current
-        # Continuing never picks a choice: progression stops at the next
-        # decision from wherever the game is, so a stale observation is safe
-        # here (a line that moves on by itself often makes it stale).
-        stale = current.get("observation_id") != observation_id
-        clicked_past = None
-        if current.get("forward") == "choose" and current.get("say_dismiss") == "dismiss":
-            # A line with optional buttons beside it: continuing clicks past
-            # the line as a reader would. Menus and inputs never accept this.
-            def _dismiss(client: BridgeClient) -> dict:
-                """Click past the observed line, guarded by its observation."""
-                return client.dismiss_if(interaction=current["interaction"],
-                                         observation_id=current["observation_id"],
-                                         past_optional_controls=True, deadline=deadline)
-            clicked_past = _with_client(project_path, _dismiss)
-            if clicked_past.get("ok"):
-                # The dismiss is queued; let the line end before progressing.
-                until = min(deadline, time.monotonic() + min(2.0, timeout / 2))
-                while time.monotonic() < until:
-                    now = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
-                    if now.get("ok") is False or now.get("interaction") != current["interaction"]:
-                        break
-                    time.sleep(0.02)
-        # Progression gets what the observe and the dismiss left of the
-        # budget, even less than the public minimum: it still settles.
-        remaining = deadline - time.monotonic()
-        if remaining < _MIN_SETTLE_SECONDS:
-            progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
-                        "observation_status": "timeout"}
-        else:
-            progress = _advance(project_path, max_steps=_PLAY_MAX_STEPS, timeout=remaining, screenshot=screenshot,
-                                deadline=deadline)
-        # Top-level ok is the action, progress.ok the progression. Continuing
-        # takes no action, so a fault in RenForge's own progression check
-        # (stop "error" with progress.error) leaves ok true; other progression
-        # failures (a lost bridge, a crash) still fail the step.
-        faulted = progress.get("stop") == "error" and bool(progress.get("error"))
-        result = {"ok": True if faulted else progress.get("ok", True), "action_outcome": "none",
-                  **({"continued_from_newer_state": True} if stale else {}),
-                  **({"clicked_past_line": bool(clicked_past.get("ok"))} if clicked_past else {}),
-                  "observation": progress.pop("observation", None),
-                  "observation_status": progress.get("observation_status")}
-        png = progress.pop("_png", None)
-        if png is not None:
-            result["_png"] = png
-        result["progress"] = progress
-        observed = result["observation"] or {}
-        if observed.get("game_error"):
-            result["hint"] = ("The game raised an exception (observation.game_error) and shows Ren'Py's "
-                              "error screen: choose its Rollback, Ignore, or Quit control.")
-        elif (progress.get("stop") == "choose" and not progress.get("steps")
-              and not (clicked_past or {}).get("ok")):
-            # A line that ends on a click, held only by a modal screen shown
-            # over it (a stats page opened from a HUD), continues once that
-            # screen closes.
-            over = [screen.get("name") for screen in observed.get("screens") or ()
-                    if isinstance(screen, dict) and screen.get("modal") is True]
-            if over and observed.get("dialogue") and observed.get("say_dismiss") == "dismiss":
-                result["hint"] = (f"The line waits under the modal screen {', '.join(map(str, over))}: "
-                                  "close it with one of its controls, then continue.")
-            else:
-                result["hint"] = "Nothing to continue: the game is waiting for one of its controls."
-        return result
+        return _play_continue(project_path, observation_id, screenshot=screenshot, timeout=timeout)
     if not isinstance(control_id, str) or not control_id:
         return {"ok": False, "error": "id must be a control id or key/<name>"}
     if control_id.startswith(KEY_CONTROL_PREFIX):
         if value is not None and not isinstance(value, bool):
             return {"ok": False, "error": "a key takes value true (hold), false (release), or nothing (tap)"}
-        return act(project_path, key=control_id[len(KEY_CONTROL_PREFIX):], hold=value, **common)
+        return _act(project_path, key=control_id[len(KEY_CONTROL_PREFIX):], hold=value, **common)
     deadline = time.monotonic() + timeout
-    result = act(project_path, control_id=control_id, input_value=value, **common)
+    result = _act(project_path, control_id=control_id, input_value=value, **common)
     if result.get("error") == "missing":
         # A mistyped or remembered id: say so, and show what is there now.
         result["message"] = (f"{control_id!r} is not a control on the current screen; use an id from "
@@ -1754,7 +1687,83 @@ def play(
     return result
 
 
-def advance_until(
+def _play_continue(project_path: str, observation_id: str, *, screenshot: bool, timeout: float) -> dict:
+    """:func:`play` with no control: continue from the observed state to the next decision.
+
+    A line with optional buttons beside it is clicked past first. The top-level
+    ``ok`` stays true when only RenForge's own progression check faulted.
+    """
+    # One deadline for the whole step: the first observe, the click past
+    # a line, the wait for it to end, and progression.
+    deadline = time.monotonic() + timeout
+    current = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
+    if current.get("ok") is False:
+        return current
+    # Continuing never picks a choice: progression stops at the next
+    # decision from wherever the game is, so a stale observation is safe
+    # here (a line that moves on by itself often makes it stale).
+    stale = current.get("observation_id") != observation_id
+    clicked_past = None
+    if current.get("forward") == "choose" and current.get("say_dismiss") == "dismiss":
+        # A line with optional buttons beside it: continuing clicks past
+        # the line as a reader would. Menus and inputs never accept this.
+        def _dismiss(client: BridgeClient) -> dict:
+            """Click past the observed line, guarded by its observation."""
+            return client.dismiss_if(interaction=current["interaction"],
+                                     observation_id=current["observation_id"],
+                                     past_optional_controls=True, deadline=deadline)
+        clicked_past = _with_client(project_path, _dismiss)
+        if clicked_past.get("ok"):
+            # The dismiss is queued; let the line end before progressing.
+            until = min(deadline, time.monotonic() + min(2.0, timeout / 2))
+            while time.monotonic() < until:
+                now = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
+                if now.get("ok") is False or now.get("interaction") != current["interaction"]:
+                    break
+                time.sleep(0.02)
+    # Progression gets what the observe and the dismiss left of the
+    # budget, even less than the public minimum: it still settles.
+    remaining = deadline - time.monotonic()
+    if remaining < _MIN_SETTLE_SECONDS:
+        progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
+                    "observation_status": "timeout"}
+    else:
+        progress = _advance(project_path, max_steps=_PLAY_MAX_STEPS, timeout=remaining, screenshot=screenshot,
+                            deadline=deadline)
+    # Top-level ok is the action, progress.ok the progression. Continuing
+    # takes no action, so a fault in RenForge's own progression check
+    # (stop "error" with progress.error) leaves ok true; other progression
+    # failures (a lost bridge, a crash) still fail the step.
+    faulted = progress.get("stop") == "error" and bool(progress.get("error"))
+    result = {"ok": True if faulted else progress.get("ok", True), "action_outcome": "none",
+              **({"continued_from_newer_state": True} if stale else {}),
+              **({"clicked_past_line": bool(clicked_past.get("ok"))} if clicked_past else {}),
+              "observation": progress.pop("observation", None),
+              "observation_status": progress.get("observation_status")}
+    png = progress.pop("_png", None)
+    if png is not None:
+        result["_png"] = png
+    result["progress"] = progress
+    observed = result["observation"] or {}
+    if observed.get("game_error"):
+        result["hint"] = ("The game raised an exception (observation.game_error) and shows Ren'Py's "
+                          "error screen: choose its Rollback, Ignore, or Quit control.")
+    elif (progress.get("stop") == "choose" and not progress.get("steps")
+          and not (clicked_past or {}).get("ok")):
+        # A line that ends on a click, held only by a modal screen shown
+        # over it (a stats page opened from a HUD), continues once that
+        # screen closes.
+        over = [screen.get("name") for screen in observed.get("screens") or ()
+                if isinstance(screen, dict) and screen.get("modal") is True]
+        if over and observed.get("dialogue") and observed.get("say_dismiss") == "dismiss":
+            result["hint"] = (f"The line waits under the modal screen {', '.join(map(str, over))}: "
+                              "close it with one of its controls, then continue.")
+        else:
+            result["hint"] = "Nothing to continue: the game is waiting for one of its controls."
+    return result
+
+
+def _advance_until(
     project_path: str,
     max_steps: int = 30,
     timeout: float = 30.0,
@@ -1772,7 +1781,7 @@ def advance_until(
 
 def _advance(project_path: str, *, max_steps: int, timeout: float, screenshot: bool,
              deadline: float | None = None) -> dict:
-    """:func:`advance_until` on checked arguments; *timeout* may be what is left of a checked budget.
+    """:func:`_advance_until` on checked arguments; *timeout* may be what is left of a checked budget.
 
     With *deadline* (the caller's absolute end), opening the bridge client
     is charged to it: progression gets only what is left, and none starts
@@ -1872,8 +1881,26 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
 
     result = run_native_skip(client, fetch, max_steps=max_steps, deadline=progress_end,
                              total_deadline=wall_end, between=collect, nudge=nudge)
-    prior = result.get("observation")
     final, status, error = settle(fetch, wall_end, screenshot=screenshot)
+    final = _apply_settled_frame(result, final, status, error, process)
+    _attach_png(result, png_box, final)
+    collect()
+    result["crossed"] = crossed_transcript(events, frames)
+    result["crossed_truncated"] = truncated or poll_failed
+    _mark_crossed(project_path, client, cursor)
+    result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
+    return result
+
+
+def _apply_settled_frame(result: dict, final: dict | None, status: str, error: Any, process: Any) -> dict | None:
+    """Put the settled frame on progression's *result* and work out its final ``stop`` and ``ok``.
+
+    Adds ``observation``, ``observation_status`` and ``ending``, plus
+    ``process``, ``last_observation`` and ``observation_error`` when they
+    apply. Returns the frame that stays current: None when settling lost the
+    bridge or the game.
+    """
+    prior = result.get("observation")
     if final is not None and status in ("transport_error", "exited", "crash"):
         # Frames settled, then the screenshot request lost the bridge or the
         # game: that frame is history, not a state to continue from. (A
@@ -1910,13 +1937,7 @@ def _advance_with_client(project_path: str, client: BridgeClient, *, max_steps: 
         result["last_observation"] = prior
     if error:
         result["observation_error"] = error
-    _attach_png(result, png_box, final)
-    collect()
-    result["crossed"] = crossed_transcript(events, frames)
-    result["crossed_truncated"] = truncated or poll_failed
-    _mark_crossed(project_path, client, cursor)
-    result["elapsed_ms"] = int((time.monotonic() - started) * 1000)
-    return result
+    return final
 
 
 def _next_cursor(project_path: str) -> int:
@@ -3832,9 +3853,7 @@ __all__ = [
     "inspect_screen",
     "advance",
     "observe",
-    "act",
     "play",
-    "advance_until",
     "control",
     "send_input",
     "saves",

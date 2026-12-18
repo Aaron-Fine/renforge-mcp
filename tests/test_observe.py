@@ -1107,7 +1107,7 @@ def test_advance_until_returns_lines_queued_before_its_first_look(monkeypatch):
     session = ("127.0.0.1", 9, "tok")
     monkeypatch.setitem(live._crossed_after, (live._key("/tmp/renforge-crossed"), session), 2)
 
-    result = live.advance_until("/tmp/renforge-crossed", max_steps=5, timeout=2, screenshot=False)
+    result = live._advance_until("/tmp/renforge-crossed", max_steps=5, timeout=2, screenshot=False)
 
     assert result["stop"] == "choose"
     assert result["steps"] == 1
@@ -1119,7 +1119,7 @@ def test_advance_until_returns_lines_queued_before_its_first_look(monkeypatch):
     ]
     assert live._crossed_after[(live._key("/tmp/renforge-crossed"), session)] == 8
 
-    again = live.advance_until("/tmp/renforge-crossed", max_steps=1, timeout=2, screenshot=False)
+    again = live._advance_until("/tmp/renforge-crossed", max_steps=1, timeout=2, screenshot=False)
     assert again["crossed"] == []
 
 
@@ -1127,7 +1127,7 @@ def test_advance_until_rejects_bad_budgets():
     from renforge.tools import live
 
     for budget in ({"max_steps": 0}, {"max_steps": True}, {"timeout": 0.0}, {"timeout": float("nan")}):
-        result = live.advance_until("/tmp/renforge-bad-budget", **budget)
+        result = live._advance_until("/tmp/renforge-bad-budget", **budget)
         assert result["ok"] is False
         assert result["stop"] == "invalid_arguments"
 
@@ -1161,7 +1161,7 @@ def test_act_reports_followup_failure_without_retrying_successful_input(monkeypa
     client = _FakeBridge("followup", observe=lambda: _raise(BridgeError("disconnected")),
                          act=lambda _payload: {"ok": True, "operation": "click"})
     monkeypatch.setattr(live, "_client", lambda path: client)
-    result = live.act("/tmp/action-flow", 4, "say/go", timeout=1)
+    result = live._act("/tmp/action-flow", 4, "say/go", timeout=1)
     assert result["ok"] is True
     assert result["action_outcome"] == "succeeded"
     assert result["observation_status"] == "transport_error"
@@ -1182,7 +1182,7 @@ def test_act_forwards_its_guard_then_progresses(monkeypatch):
                 "observation": classify(_raw()), "observation_status": "ready", "crossed": []}
 
     monkeypatch.setattr(live, "_advance_with_client", progress)
-    result = live.act("/tmp/action-flow", 4, "say/go", screenshot=False, session_id="a", observation_id="old")
+    result = live._act("/tmp/action-flow", 4, "say/go", screenshot=False, session_id="a", observation_id="old")
     assert client.acts == [{"interaction": 4, "id": "say/go", "session_id": "a", "observation_id": "old"}]
     assert result["observation_status"] == "ready"
     assert result["progress"]["stop"] == "choose"
@@ -1197,10 +1197,10 @@ def test_act_keeps_submit_for_a_string_input(monkeypatch, submit):
 
     client = _FakeBridge("act-submit", act=lambda _payload: {"ok": False, "error": "stale"})
     monkeypatch.setattr(live, "_client", lambda path: client)
-    live.act("/tmp/action-flow", control_id="form/name", observation_id="o1", input_value="Jun", submit=submit)
+    live._act("/tmp/action-flow", control_id="form/name", observation_id="o1", input_value="Jun", submit=submit)
     assert client.acts == [{"id": "form/name", "observation_id": "o1", "input": "Jun", "submit": submit}]
     # A number never becomes text: no submit rides with it.
-    live.act("/tmp/action-flow", control_id="form/volume", observation_id="o1", input_value=3, submit=submit)
+    live._act("/tmp/action-flow", control_id="form/volume", observation_id="o1", input_value=3, submit=submit)
     assert "submit" not in client.acts[-1]
 
 
@@ -1220,7 +1220,7 @@ def test_lost_action_reply_is_explicitly_uncertain(monkeypatch):
             raise BridgeProtocolError("timed out waiting for a frame", code=FRAME_TIMEOUT)
 
     monkeypatch.setattr(live, "_client", lambda path: Client())
-    result = live.act("/tmp/lost-action", 4, "say/go")
+    result = live._act("/tmp/lost-action", 4, "say/go")
     assert result["action_outcome"] == "unknown"
     assert result["retry_safe"] is False
     assert result["observation_status"] == "timeout"
@@ -1241,7 +1241,7 @@ def test_a_refused_action_reports_its_current_observation_as_ready(monkeypatch, 
             return {"ok": False, "error": error, "observation": raw}
 
     monkeypatch.setattr(live, "_client", lambda path: Client())
-    result = live.act("/tmp/refused-action", 4, screenshot=False, **step)
+    result = live._act("/tmp/refused-action", 4, screenshot=False, **step)
     assert result["action_outcome"] == "refused"
     assert result["observation_status"] == "ready"
     if error == "stale":
@@ -1695,7 +1695,7 @@ def test_act_on_an_id_the_screen_does_not_list_says_so(monkeypatch):
     from renforge.tools import live
 
     current = {"ok": True, "observation_id": "obs_2", "controls": [{"id": "choice/item/0"}]}
-    monkeypatch.setattr(live, "act", lambda *_a, **_k: {"ok": False, "error": "missing",
+    monkeypatch.setattr(live, "_act", lambda *_a, **_k: {"ok": False, "error": "missing",
                                                         "action_outcome": "refused"})
     monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(current))
     result = live.play("/game", "obs_1", "choice/item/7", screenshot=False)
@@ -1755,6 +1755,6 @@ def test_act_refuses_bad_options_before_sending_anything(monkeypatch):
 
     monkeypatch.setattr(live, "_client", lambda _path: (_ for _ in ()).throw(AssertionError("sent")))
     base = {"interaction": 4, "control_id": "say/go"}
-    assert live.act("/tmp/g", **base, screenshot="yes")["error"] == "observation and input options must be booleans"
-    assert live.act("/tmp/g", **base, timeout=500)["error"] == "timeout must be a number from 0.1 to 120 seconds"
-    assert live.act("/tmp/g", **base, max_steps=0)["error"] == "max_steps must be an integer from 1 to 200"
+    assert live._act("/tmp/g", **base, screenshot="yes")["error"] == "observation and input options must be booleans"
+    assert live._act("/tmp/g", **base, timeout=500)["error"] == "timeout must be a number from 0.1 to 120 seconds"
+    assert live._act("/tmp/g", **base, max_steps=0)["error"] == "max_steps must be an integer from 1 to 200"

@@ -7800,6 +7800,76 @@ init python:
             return payload, "unsupported_input"
         return payload, None
 
+    def _renforge_act_click(focus, result, control):
+        """Click a control: run its action, else click a point on it.
+
+        ``result`` is act's success reply (operation, id, interaction,
+        screen, action); it gains ``via`` (``action`` or ``pointer``) and,
+        for a pointer click, ``x``/``y``, and is returned. Refuses
+        ``no_pointer_target`` when no action ran and there is no point to
+        click. When the click steers the script, ``result`` rides on the
+        exception as ``renforge_result``.
+        """
+        # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
+        is_drag = _renforge_control_normalize_role(control.get("role")) == "drag"
+        invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
+        try:
+            if invoke(focus):
+                result["via"] = "action"
+                return result
+        except Exception as exc:
+            if not _renforge_is_script_control_flow(exc):
+                raise
+            result["via"] = "action"
+            setattr(exc, "renforge_result", result)
+            raise
+        if not _renforge_has_pointer_target(focus, control):
+            # No action ran and there is no point to click (a clipped
+            # entry or a click-anywhere binding without an action).
+            return _renforge_act_refusal("no_pointer_target", result["interaction"], result["id"])
+        result["via"] = "pointer"
+        try:
+            x, y = _renforge_click_focus(focus, control)
+        except Exception as exc:
+            if not _renforge_is_script_control_flow(exc):
+                raise
+            pointer = getattr(exc, "renforge_pointer", None)
+            if pointer:
+                result["x"], result["y"] = pointer
+            setattr(exc, "renforge_result", result)
+            raise
+        result["x"] = x
+        result["y"] = y
+        return result
+
+    def _renforge_act_text(payload, focus, result):
+        """Focus a text input and type ``payload["text"]`` into it, submitting unless ``submit`` is false.
+
+        ``result`` (operation, id, interaction) is added to what typing
+        reports, which is returned.
+        """
+        # guard_act refused a text control without a string.
+        text = payload["text"]
+        if pygame is None:
+            return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
+        widget = getattr(focus, "widget", None)
+        force_focus = getattr(renpy.display.focus, "force_focus", None)
+        if widget is not None and callable(force_focus):
+            try:
+                force_focus(widget)
+            except Exception:
+                pass
+        else:
+            change_focus = getattr(renpy.display.focus, "change_focus", None)
+            if callable(change_focus):
+                try:
+                    change_focus(focus)
+                except Exception:
+                    pass
+        typed = _renforge_type_input(widget, text, payload.get("submit", True))
+        typed.update(result)
+        return typed
+
     def _renforge_act_key(payload, interaction, bridge):
         """Press, hold (``hold: true``) or release (``hold: false``) the physical key ``key``.
 
@@ -7941,59 +8011,9 @@ init python:
                 "screen": control.get("screen"),
                 "action": control.get("action"),
             }
-            # A click-only Drag's callback takes the Drag, as Ren'Py passes it.
-            is_drag = _renforge_control_normalize_role(control.get("role")) == "drag"
-            invoke = _renforge_click_drag if is_drag else _renforge_invoke_focus_action
-            try:
-                if invoke(focus):
-                    result["via"] = "action"
-                    return result
-            except Exception as exc:
-                if not _renforge_is_script_control_flow(exc):
-                    raise
-                result["via"] = "action"
-                setattr(exc, "renforge_result", result)
-                raise
-            if not _renforge_has_pointer_target(focus, control):
-                # No action ran and there is no point to click (a clipped
-                # entry or a click-anywhere binding without an action).
-                return _renforge_act_refusal("no_pointer_target", interaction, wanted)
-            result["via"] = "pointer"
-            try:
-                x, y = _renforge_click_focus(focus, control)
-            except Exception as exc:
-                if not _renforge_is_script_control_flow(exc):
-                    raise
-                pointer = getattr(exc, "renforge_pointer", None)
-                if pointer:
-                    result["x"], result["y"] = pointer
-                setattr(exc, "renforge_result", result)
-                raise
-            result["x"] = x
-            result["y"] = y
-            return result
+            return _renforge_act_click(focus, result, control)
         if "text" in operations:
-            # guard_act refused a text control without a string.
-            text = payload["text"]
-            if pygame is None:
-                return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
-            widget = getattr(focus, "widget", None)
-            force_focus = getattr(renpy.display.focus, "force_focus", None)
-            if widget is not None and callable(force_focus):
-                try:
-                    force_focus(widget)
-                except Exception:
-                    pass
-            else:
-                change_focus = getattr(renpy.display.focus, "change_focus", None)
-                if callable(change_focus):
-                    try:
-                        change_focus(focus)
-                    except Exception:
-                        pass
-            result = _renforge_type_input(widget, text, payload.get("submit", True))
-            result.update({"operation": "text", "id": wanted, "interaction": interaction})
-            return result
+            return _renforge_act_text(payload, focus, {"operation": "text", "id": wanted, "interaction": interaction})
         return _renforge_act_refusal("unsupported", interaction, wanted)
 
     _RENFORGE_HANDLERS = {

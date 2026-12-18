@@ -136,7 +136,7 @@ def test_progression_reports_a_screenshot_that_does_not_decode(monkeypatch) -> N
     monkeypatch.setattr(live, "_owned_session", lambda _path: None)
     monkeypatch.setitem(live._crossed_after, (live._key("/tmp/renforge-corrupt-shot"), ("x", 0, "y")), 0)
 
-    result = live.advance_until("/tmp/renforge-corrupt-shot", max_steps=5, timeout=2, screenshot=True)
+    result = live._advance_until("/tmp/renforge-corrupt-shot", max_steps=5, timeout=2, screenshot=True)
 
     # The bridge answered: it and the game are still running.
     assert result["observation_status"] == "bridge_error"
@@ -189,7 +189,7 @@ def test_the_stuck_pause_nudge_asks_the_bridge_to_accept_a_pending_pause(monkeyp
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     monkeypatch.setattr(live, "_owned_session", lambda _path: None)
 
-    live.advance_until("/tmp/renforge-stuck-pause", max_steps=5, timeout=0.5, screenshot=False)
+    live._advance_until("/tmp/renforge-stuck-pause", max_steps=5, timeout=0.5, screenshot=False)
 
     assert len(dismisses) == 1
     assert dismisses[0]["interaction"] == 7
@@ -426,7 +426,7 @@ def test_the_missing_control_recovery_stays_within_the_callers_deadline(monkeypa
         observed.append(deadline)
         return {"ok": True, "observation_id": "o2"}
 
-    monkeypatch.setattr(live, "act", fake_act)
+    monkeypatch.setattr(live, "_act", fake_act)
     monkeypatch.setattr(live, "_observe", fake_observe)
 
     start = clock.now

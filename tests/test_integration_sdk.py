@@ -1943,7 +1943,7 @@ label start:
 def test_live_act_edits_input_then_advances_to_a_decision(sdk, tmp_path: Path) -> None:
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
-    from renforge.tools.live import act, observe
+    from renforge.tools.live import _act, observe
 
     game_project = tmp_path / "play_fixture"
     (game_project / "game").mkdir(parents=True)
@@ -1985,7 +1985,7 @@ label start:
             time.sleep(0.1)
         assert snapshot is not None and inputs, snapshot
 
-        edited = act(str(game_project), snapshot["interaction"], inputs[0]["id"], text="Alex",
+        edited = _act(str(game_project), snapshot["interaction"], inputs[0]["id"], text="Alex",
                      session_id=snapshot["session_id"], observation_id=snapshot["observation_id"],
                      submit=False, screenshot=False, timeout=10)
         assert edited["ok"] and edited["observation_status"] == "ready", edited
@@ -1997,7 +1997,7 @@ label start:
         assert any(item["role"] == "input" for item in current["controls"])
         assert session.client.get_var("rf_name") == ""
 
-        progressed = act(str(game_project), current["interaction"], inputs[0]["id"], text="Alex",
+        progressed = _act(str(game_project), current["interaction"], inputs[0]["id"], text="Alex",
                          session_id=current["session_id"], observation_id=current["observation_id"],
                          timeout=20)
         assert progressed["ok"] and progressed["observation_status"] == "ready", progressed
@@ -2014,7 +2014,7 @@ label start:
 def test_live_bounded_progression_restores_preferences_and_stops_at_custom_hub(sdk, tmp_path):
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
-    from renforge.tools.live import advance_until
+    from renforge.tools.live import _advance_until
 
     project = tmp_path / "bounded_progression"
     (project / "game").mkdir(parents=True)
@@ -2046,7 +2046,7 @@ label start:
     return
 ''', encoding="utf-8")
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
-        result = advance_until(str(project), max_steps=20, timeout=20, screenshot=False)
+        result = _advance_until(str(project), max_steps=20, timeout=20, screenshot=False)
         assert result["stop"] == "choose", result
         assert result["mode"] == "skip"
         assert result["observation_status"] == "ready", result
@@ -2069,7 +2069,7 @@ label start:
 def test_live_native_skip_obeys_step_budget_and_returns_next_stable_line(sdk, tmp_path):
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
-    from renforge.tools.live import advance_until
+    from renforge.tools.live import _advance_until
     project = tmp_path / "step_budget"
     (project / "game").mkdir(parents=True)
     (project / "game" / "script.rpy").write_text('''
@@ -2093,13 +2093,13 @@ label start:
             return
 ''', encoding="utf-8")
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
-        first = advance_until(str(project), max_steps=2, timeout=10, screenshot=False)
+        first = _advance_until(str(project), max_steps=2, timeout=10, screenshot=False)
         assert first["stop"] == "max_steps" and first["steps"] == 2, first
         assert first["observation_status"] == "ready", first
         assert first["observation"]["dialogue"]["what"] == "Line 3."
         assert session.client.get_var("rf_line") == 3
         assert session.client.eval_expr("__import__('renpy').config.skipping") is None
-        second = advance_until(str(project), max_steps=20, timeout=15, screenshot=False)
+        second = _advance_until(str(project), max_steps=20, timeout=15, screenshot=False)
         assert second["stop"] == "choose", second
         assert second["crossed_truncated"] is False
         assert session.client.get_var("rf_finished") is False
@@ -2137,9 +2137,9 @@ label chapter:
 """ % ending, encoding="utf-8")
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
         monkeypatch.setitem(live._SESSIONS, live._key(project), session)
-        initial = live.advance_until(str(project), timeout=10, screenshot=False)
+        initial = live._advance_until(str(project), timeout=10, screenshot=False)
         start = next(control for control in initial["observation"]["controls"] if control["text"] == "Begin")
-        result = live.act(str(project), control_id=start["id"], interaction=initial["observation"]["interaction"],
+        result = live._act(str(project), control_id=start["id"], interaction=initial["observation"]["interaction"],
             timeout=10, screenshot=False)
         progress = result["progress"]
         assert progress["stop"] != "end", result
@@ -2151,7 +2151,7 @@ label chapter:
             session.process.wait(timeout=10)
             # A fresh query has verified termination, even if the first lost
             # reply preceded the OS exit notification.
-            status = live.advance_until(str(project), timeout=2, screenshot=False)
+            status = live._advance_until(str(project), timeout=2, screenshot=False)
             assert status["stop"] == ("exited" if terminal == "clean_exit" else "crash"), status
             assert status["ending"] is None
             assert status["process"]["exit_code"] == (0 if terminal == "clean_exit" else 1)

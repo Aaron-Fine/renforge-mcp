@@ -452,7 +452,7 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
     """Label changes and say lines, in the order the player reached them.
 
     ``events`` are bridge label and say records with ``seq``. ``frames`` are
-    the stable snapshots ``advance_until`` already read, each stamped with
+    the stable snapshots progression already read, each stamped with
     ``event_seq``. A say event and a frame that show the same line are one
     entry. The label is recorded only when it changes. Text tags are removed,
     except from a frame or event marked ``plain_text`` (the bridge removed
