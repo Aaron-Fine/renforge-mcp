@@ -1703,7 +1703,7 @@ def test_import_receipt_names_the_published_file_not_a_link_put_in_its_place(
     assert done["files_touched"] == [(dest.resolve() / "1-1-LT1.save").as_posix()]
 
 
-def _windows_receipt(project_root, path) -> str:
+def _windows_receipt(path) -> str:
     """``receipt_path`` as it answers on Windows: the same file under a drive, ``/``-separated."""
     return PureWindowsPath("C:\\", *Path(path).resolve().parts[1:]).as_posix()
 
@@ -1722,7 +1722,7 @@ def test_save_import_and_savedir_receipts_are_posix_paths(
     if windows:
         for module in (save_isolation, live):
             monkeypatch.setattr(module, "receipt_names",
-                                lambda project_root, targets, **_kwargs: [_windows_receipt(project_root, target) for target in targets])
+                                lambda root, targets: [_windows_receipt(target) for target in targets])
     project, host_saves = _host_project(tmp_path, host_save_root)
     (host_saves / "1-1-LT1.save").write_bytes(b"SLOT")
     (host_saves / "1-1-LT1.save.json").write_text("{}", encoding="utf-8")

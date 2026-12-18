@@ -1482,9 +1482,9 @@ def _save_slot_with_receipt(
             # its absolute POSIX path; ``savedir`` names the same directory in
             # native form. Both come from one resolution of its links.
             root = receipt_root(project_path)
-            target = receipt_target(project_path, savedir, root=root)
+            target = receipt_target(root, savedir)
             reply["savedir"] = str(target)
-            reply["files_touched"] = receipt_names(project_path, [target], root=root)
+            reply["files_touched"] = receipt_names(root, [target])
     return reply
 
 

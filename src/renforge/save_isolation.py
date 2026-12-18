@@ -926,8 +926,8 @@ def import_selected_slots(
         still named as published, never by the link's target.
         """
         root = receipt_root(project_root)
-        folder = receipt_target(project_root, dest, root=root)
-        return receipt_names(project_root, [folder / name for name in names], root=root)
+        folder = receipt_target(root, dest)
+        return receipt_names(root, [folder / name for name in names])
 
     def _failed(code: str, error: str) -> dict[str, Any]:
         result: dict[str, Any] = {
