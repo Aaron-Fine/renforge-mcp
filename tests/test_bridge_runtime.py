@@ -4820,6 +4820,7 @@ def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridg
     renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
     renpy.test.testmouse.click_mouse = lambda button, x, y: clicks.append((button, x, y))
     assert globs['_renforge_click_pointer'](44, 55) == 'renpy-test'
+    bridge.pointer_click.update(business_action='QuickSave', correlation='qs-9')
     bridge.current_request = None
     assert renpy.test.testmouse.mouse_pos == (44, 55)
     assert clicks == []
@@ -4828,10 +4829,14 @@ def test_unfocused_pointer_waits_for_hover_frame_and_reply_cleanup(running_bridg
     globs['_renforge_pointer_tick']()
     assert clicks == [(1, 44, 55)]
     assert not request.event.is_set()
+    assert not [e for e in list(bridge.events) if e['type'] == 'quick_save.completed']
     clock[0] = 100.22
     globs['_renforge_pointer_tick']()
     assert request.event.is_set()
     assert request.error is None
+    # A named click's event comes once the press is delivered, under its request's id.
+    business = [e for e in list(bridge.events) if e['type'] == 'quick_save.completed']
+    assert len(business) == 1 and business[0]['correlation_id'] == 'qs-9'
     assert renpy.test.testmouse.mouse_pos is None
     assert bridge.pointer_click is None
 
@@ -4855,6 +4860,7 @@ def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(ru
     renpy.test.testmouse.move_mouse = lambda x, y: setattr(renpy.test.testmouse, 'mouse_pos', (x, y))
     renpy.test.testmouse.click_mouse = lambda *args: clicks.append(args)
     globs['_renforge_click_pointer'](44, 55)
+    bridge.pointer_click.update(business_action='QuickSave', correlation='qs-9')
     bridge.current_request = None
     if reason == 'expiry':
         clock[0] = 101.0
@@ -4867,6 +4873,41 @@ def test_unfocused_pointer_cancels_before_delivering_into_another_interaction(ru
     assert request.error
     assert renpy.test.testmouse.mouse_pos is None
     assert bridge.pointer_click is None
+    # The press never happened, so neither did its effect.
+    assert not [e for e in list(bridge.events) if e['type'] == 'quick_save.completed']
+
+
+def test_a_queued_pointer_click_leaves_its_business_event_to_delivery(running_bridge, monkeypatch):
+    """click_element on a quick-save control that the pointer only queued emits nothing yet."""
+    import sys
+
+    running_bridge.stop_pump()
+    globs = running_bridge.globs
+    bridge = sys.modules['_renforge_runtime'].bridge
+    record = {"id": "quick_menu/QuickSave", "text": "Q.Save", "role": "button", "enabled": True,
+              "operations": ["click"], "bounds": {"x": 0, "y": 0, "width": 10, "height": 10},
+              "screen": "quick_menu", "action": "QuickSave"}
+    focus = types.SimpleNamespace(widget=None, screen=None)
+    request = types.SimpleNamespace(event=threading.Event(), error=None)
+
+    def queue(focus, element):
+        bridge.pointer_click = {"request": request, "position": (5, 5), "phase": "hover",
+                                "due": 0, "deadline": 1e12, "generation": bridge.observe_generation}
+        return 5, 5
+
+    monkeypatch.setitem(globs, "_renforge_focusable_elements", lambda *a, **k: [(focus, record)])
+    monkeypatch.setitem(globs, "_renforge_has_pointer_target", lambda *a: True)
+    monkeypatch.setitem(globs, "_renforge_click_focus", queue)
+    monkeypatch.setitem(globs, "_renforge_hit_stack", lambda *a, **k: {})
+    bridge.current_request, bridge.current_correlation_id = request, "qs-3"
+    try:
+        reply = globs["_renforge_h_click_element"]({"id": "quick_menu/QuickSave"})
+    finally:
+        bridge.current_request, bridge.current_correlation_id = None, None
+        pending, bridge.pointer_click = bridge.pointer_click, None
+    assert reply["ok"] is True
+    assert not [e for e in list(bridge.events) if e['type'] == 'quick_save.completed']
+    assert pending["business_action"] == "QuickSave" and pending["correlation"] == "qs-3"
 
 
 def test_completed_render_geometry_composes_clipping_rotation_and_repeated_placements(running_bridge):
@@ -7174,6 +7215,14 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         def __init__(self):
             self.name = "Max"
 
+    class Collider:
+        def __hash__(self):
+            return hash("name")
+
+        def __eq__(self, other):
+            ran.append("collider.eq")
+            return False
+
     class Pretender:
         dynamic = False
 
@@ -7196,6 +7245,14 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
             assert display_name(Plain(expr)) == expected, expr
         assert display_name(Speaker()) is None
         assert display_name(Pretender()) is None
+        # A key whose hash matches "name" is never compared.
+        colliding = Plain("Ada")
+        fields = {Collider(): "x"}  # first, so a lookup of "name" meets it first
+        fields["name"], fields["dynamic"] = "Ada", False  # inserting compares keys
+        colliding.__dict__ = fields
+        assert ran == ["collider.eq"]
+        del ran[:]
+        assert display_name(colliding) == "Ada"
     finally:
         for name in ("hidden", "hero", "loud", "names", "masked"):
             delattr(renpy.store, name)
