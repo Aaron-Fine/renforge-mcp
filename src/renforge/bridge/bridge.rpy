@@ -2595,6 +2595,20 @@ init python:
             return item_action
         return _renforge_focus_action_value(focus)
 
+    _RENFORGE_PLAIN_KEYS = (builtins.str, builtins.int, builtins.float, builtins.bool, builtins.type(None))
+
+    def _renforge_type_name(kind):
+        """``module.qualname`` of a class, read through type's own descriptors (no metaclass hook runs)."""
+        if builtins.type(kind) is not builtins.type:
+            return "?"
+        try:
+            module = builtins.type.__dict__["__module__"].__get__(kind, builtins.type)
+            qualname = builtins.type.__dict__["__qualname__"].__get__(kind, builtins.type)
+        except Exception:
+            return "?"
+        return (module if builtins.type(module) is builtins.str else "?") + "." + (
+            qualname if builtins.type(qualname) is builtins.str else "?")
+
     def _renforge_action_fingerprint(value, item, depth=0):
         """A JSON-ready summary of what an action does, equal for an equal rebuilt action.
 
@@ -2609,14 +2623,17 @@ init python:
             return "item"
         if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
             return value
-        kind = getattr(type(value), "__module__", "") + "." + getattr(type(value), "__qualname__", "")
+        kind = _renforge_type_name(builtins.type(value))
         if depth >= 3:
             return kind
         # dict's, list's and tuple's own methods, and fields read only from
         # a plain __dict__: a game class's overrides or properties could run
         # game code while observing.
         if isinstance(value, builtins.dict):
-            entries = builtins.sorted(builtins.dict.items(value), key=lambda pair: builtins.str(pair[0]))[:32]
+            # Plain keys only: str() of any other key could run game code.
+            entries = builtins.sorted(
+                [pair for pair in builtins.dict.items(value) if builtins.type(pair[0]) in _RENFORGE_PLAIN_KEYS],
+                key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
         if isinstance(value, builtins.list):
@@ -2627,8 +2644,14 @@ init python:
                            for entry in builtins.tuple.__getitem__(value, builtins.slice(0, 32))]]
         if isinstance(value, (types.FunctionType, types.MethodType)):
             # A function (Function(on_choice)): which one, not its globals.
-            return kind + ":" + builtins.str(getattr(value, "__module__", "")) + "." + builtins.str(
-                getattr(value, "__qualname__", ""))
+            # Its own fields, read through the function's own descriptors.
+            func = value.__func__ if isinstance(value, types.MethodType) else value
+            module = types.FunctionType.__dict__["__module__"].__get__(func) if isinstance(
+                func, types.FunctionType) else None
+            qualname = types.FunctionType.__dict__["__qualname__"].__get__(func) if isinstance(
+                func, types.FunctionType) else None
+            return kind + ":" + (module if builtins.type(module) is builtins.str else "?") + "." + (
+                qualname if builtins.type(qualname) is builtins.str else "?")
         fields = _renforge_plain_vars(value)
         if fields is None:
             return kind
@@ -4838,14 +4861,20 @@ init python:
         defines ``name`` (which may be a property).
         """
         kind = builtins.type(value)
+        # A metaclass's own hooks would run on reading the class's MRO or
+        # its attributes; type's own descriptor reads the MRO.
+        if builtins.type(kind) is not builtins.type:
+            return None
         slot = builtins.type(builtins.object.__getattribute__)
         # The C descriptors a class with instance attributes has for
         # ``__dict__``; a class may replace them with a property.
         plain_dict = (types.GetSetDescriptorType, types.MemberDescriptorType)
-        for klass in kind.__mro__:
+        for klass in builtins.type.__dict__["__mro__"].__get__(kind, builtins.type):
             if klass is builtins.object:
                 continue
-            own = builtins.vars(klass)
+            if builtins.type(klass) is not builtins.type:
+                return None
+            own = builtins.type.__dict__["__dict__"].__get__(klass, builtins.type)
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
             if (name is not None and name in own) or "__getattr__" in own or (
@@ -5038,13 +5067,8 @@ init python:
                 return False, None
             value = fields[parts[0]]
         for part in parts[1:]:
-            if isinstance(value, builtins.dict):
-                # dict's own methods: a subclass's __contains__ or
-                # __getitem__ could run game code.
-                if not builtins.dict.__contains__(value, part):
-                    return False, None
-                value = builtins.dict.__getitem__(value, part)
-                continue
+            # An attribute, as Ren'Py's eval reads ``names.nick``: a dict's
+            # key is not one, so a key-only name is unknown.
             found, value = _renforge_plain_field(value, part)
             if not found:
                 return False, None
@@ -8505,6 +8529,29 @@ init python:
         if history is not None:
             bridge.prev_history_index = history
 
+    def _renforge_nested_action_ended(bridge, req, exc=None):
+        """Report how an action answered early (``nested_interaction``) ended.
+
+        A ``nested_action.ended`` event with ``ok`` and the command, and on
+        a failure also a ``bridge.error`` event, both carrying the request's
+        correlation id. Never raises: the drain is unguarded.
+        """
+        try:
+            data = {"command": req.command, "ok": exc is None}
+            if exc is not None:
+                try:
+                    text = "%s: %s" % (type(exc).__name__, exc)
+                except Exception:
+                    text = type(exc).__name__
+                if len(text) > 300:
+                    text = text[:297] + "..."
+                data["error"] = text
+                bridge.push_event("bridge.error", {"where": "nested_action", "command": req.command,
+                                                   "error": text})
+            bridge.push_event("nested_action.ended", data)
+        except Exception:
+            pass
+
     def renforge_drain_bridge():
         """Run queued requests on the MAIN thread (a config.periodic_callbacks entry).
 
@@ -8575,9 +8622,12 @@ init python:
                         result = builtins.dict(result)
                         result.setdefault("interaction_id", explicit_correlation)
                     # A nested interaction may have answered already (the
-                    # listener can be sending that reply): leave it alone.
+                    # listener can be sending that reply): leave it alone,
+                    # and say how the action ended.
                     if not req.event.is_set():
                         req.result = result
+                    else:
+                        _renforge_nested_action_ended(bridge, req)
             except BaseException as exc:
                 answered = req.event.is_set()
                 if _renforge_is_script_control_flow(exc):
@@ -8590,10 +8640,16 @@ init python:
                         req.result = preserved_result
                     elif not answered:
                         req.result = {"ok": True, "ended_interaction": True}
+                    else:
+                        _renforge_nested_action_ended(bridge, req)
                     propagate = exc
                 else:
                     if not answered:
                         req.error = "%s: %s" % (type(exc).__name__, exc)
+                    else:
+                        # The caller had the early reply: the failure is
+                        # an event, which get_errors reports.
+                        _renforge_nested_action_ended(bridge, req, exc)
                     if not isinstance(exc, Exception):
                         # SystemExit and the like: answer, then let it through.
                         propagate = exc
