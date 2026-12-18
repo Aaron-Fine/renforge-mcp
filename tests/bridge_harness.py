@@ -14,12 +14,18 @@ from pathlib import Path
 
 
 def _load_bridge_body():
-    """Return the Python body of bridge.rpy's ``init python:`` block, dedented."""
+    """Return the Python body of the injected bridge, dedented.
+
+    The payload is bridge.rpy's ``init python:`` block followed by
+    explain.rpy's ``init 1 python:`` block; Ren'Py runs them in that order
+    with the store as their globals, and so does this one body.
+    """
     from renforge.bridge.launcher import bridge_payload
 
     lines = bridge_payload().decode("utf-8").splitlines()
     assert lines[0].strip() == "init python:"
-    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:])
+    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:]
+                     if not (line.startswith("init ") and line.rstrip().endswith("python:")))
 
 
 class _GameCharacter:
