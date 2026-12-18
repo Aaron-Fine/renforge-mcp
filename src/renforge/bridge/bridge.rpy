@@ -4225,32 +4225,15 @@ init python:
         args = getattr(value, "args", ())
         if _renforge_observe_is_sequence(args):
             for arg in args:
-                if isinstance(arg, bool):
-                    parts.append("True" if arg else "False")
-                    continue
-                quoted = _renforge_observe_quote(arg)
-                if quoted:
-                    parts.append(quoted)
-                    continue
-                token = _renforge_observe_object_token(arg)
+                token = _renforge_observe_quote(arg, allow_bool=True) or _renforge_observe_object_token(arg)
                 if token:
                     parts.append(token)
         kwargs = getattr(value, "kwargs", None)
         if isinstance(kwargs, builtins.dict):
-            names = []
-            for key in kwargs:
-                if isinstance(key, builtins.str):
-                    names.append(key)
+            names = [key for key in kwargs if isinstance(key, builtins.str)]
             for key in sorted(names):
                 item = kwargs[key]
-                if isinstance(item, bool):
-                    parts.append("%s=%s" % (key, "True" if item else "False"))
-                    continue
-                quoted = _renforge_observe_quote(item)
-                if quoted:
-                    parts.append("%s=%s" % (key, quoted))
-                    continue
-                token = _renforge_observe_object_token(item)
+                token = _renforge_observe_quote(item, allow_bool=True) or _renforge_observe_object_token(item)
                 if token:
                     parts.append("%s=%s" % (key, token))
         if not parts:
