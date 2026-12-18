@@ -142,9 +142,10 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
     for the game's main thread. The caller settles the final observation.
 
     ``nudge(interaction)`` is called once when one dismissible pause has
-    lasted ``STUCK_PAUSE_SECONDS``, timed from its first frame. It must post a guarded dismiss that accepts a
-    pending pause (``dismiss_if(..., allow_pause=True)``); the plain guard
-    refuses every unstable frame. A ``stale`` or ``unstable`` refusal posted
+    lasted ``STUCK_PAUSE_SECONDS``, timed from its first frame. It must post
+    a guarded dismiss that accepts a pending pause
+    (``dismiss_if(..., allow_pause=True)``); the plain guard refuses every
+    unstable frame. A ``stale`` or ``unstable`` refusal posted
     nothing, so the nudge is tried again on a later read, up to
     ``NUDGE_ATTEMPTS`` tries in all.
     """
@@ -182,50 +183,49 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
                 break
             snapshot = classify(raw)
             result["observation"] = snapshot
-            if not attempted:
-                if not snapshot["stable"]:
-                    now = time.monotonic()
-                    if snapshot.get("unstable_reason") == "pause" and snapshot.get("say_dismiss") == "dismiss":
-                        if pause_since is None or pause_interaction != snapshot["interaction"]:
-                            pause_interaction, pause_since = snapshot["interaction"], now
-                        # A {w=1.0}{nw} line stayed a "pause"
-                        # for the whole budget, yet one click moved it on.
-                        if nudge is not None and not nudged and now - pause_since > STUCK_PAUSE_SECONDS:
-                            sent = nudge(snapshot["interaction"])
-                            # A definite stale or unstable refusal posted
-                            # nothing: a later read may try again. Any other
-                            # outcome, a lost reply included, may have clicked.
-                            refused = (isinstance(sent, Mapping) and sent.get("ok") is False
-                                       and sent.get("error") in ("stale", "unstable"))
-                            nudge_refusals += 1 if refused else 0
-                            nudged = not refused or nudge_refusals >= NUDGE_ATTEMPTS
-                    else:
-                        pause_interaction, pause_since = None, None
-                    time.sleep(POLL_SECONDS)
+            if not snapshot["stable"]:
+                now = time.monotonic()
+                if snapshot.get("unstable_reason") == "pause" and snapshot.get("say_dismiss") == "dismiss":
+                    if pause_since is None or pause_interaction != snapshot["interaction"]:
+                        pause_interaction, pause_since = snapshot["interaction"], now
+                    # A line such as {w=1.0}{nw} can stay a "pause" for
+                    # the whole budget, yet one click moves it on.
+                    if nudge is not None and not nudged and now - pause_since > STUCK_PAUSE_SECONDS:
+                        sent = nudge(snapshot["interaction"])
+                        # A definite stale or unstable refusal posted
+                        # nothing: a later read may try again. Any other
+                        # outcome, a lost reply included, may have clicked.
+                        refused = (isinstance(sent, Mapping) and sent.get("ok") is False
+                                   and sent.get("error") in ("stale", "unstable"))
+                        nudge_refusals += 1 if refused else 0
+                        nudged = not refused or nudge_refusals >= NUDGE_ATTEMPTS
+                else:
+                    pause_interaction, pause_since = None, None
+                time.sleep(POLL_SECONDS)
+                continue
+            pause_interaction, pause_since = None, None
+            boundary = progression_boundary(snapshot)
+            if boundary is not None:
+                result["stop"] = boundary
+                break
+            if deadline - time.monotonic() < 0.05:
+                break
+            attempted = True
+            reply = client.progression("start", operation_id, max_steps=max_steps,
+                timeout=max(0.05, deadline - time.monotonic()),
+                expires_at=time.time() + max(0, deadline - time.monotonic()),
+                interaction=snapshot["interaction"], session_id=snapshot["session_id"],
+                observation_id=snapshot["observation_id"], deadline=deadline)
+            if reply.get("ok") is False:
+                if reply.get("error") == "expired":
+                    result["stop"] = "timeout"
+                    break
+                if reply.get("error") in ("stale", "unstable"):
+                    attempted = False
                     continue
-                pause_interaction, pause_since = None, None
-                boundary = progression_boundary(snapshot)
-                if boundary is not None:
-                    result["stop"] = boundary
-                    break
-                if deadline - time.monotonic() < 0.05:
-                    break
-                attempted = True
-                reply = client.progression("start", operation_id, max_steps=max_steps,
-                    timeout=max(0.05, deadline - time.monotonic()),
-                    expires_at=time.time() + max(0, deadline - time.monotonic()),
-                    interaction=snapshot["interaction"], session_id=snapshot["session_id"],
-                    observation_id=snapshot["observation_id"], deadline=deadline)
-                if reply.get("ok") is False:
-                    if reply.get("error") == "expired":
-                        result["stop"] = "timeout"
-                        break
-                    if reply.get("error") in ("stale", "unstable"):
-                        attempted = False
-                        continue
-                    result.update(ok=False, stop="unsupported", error=reply.get("error"))
-                    break
-                status = reply.get("progression", {})
+                result.update(ok=False, stop="unsupported", error=reply.get("error"))
+                break
+            status = reply.get("progression", {})
             if status.get("id") == operation_id and _finish_from_status(result, status):
                 break
             time.sleep(min(POLL_SECONDS, max(0, deadline - time.monotonic())))
