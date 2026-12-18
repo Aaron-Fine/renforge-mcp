@@ -7070,8 +7070,30 @@ def test_an_action_fingerprint_runs_no_game_code(running_bridge):
             ran.append("getitem")
             return []
 
+    class LoudKey:
+        def __str__(self):
+            ran.append("str")
+            return "k"
+
+        def __hash__(self):
+            return 1
+
+    class Meta(type):
+        def __getattribute__(cls, name):
+            ran.append("meta." + name)
+            return type.__getattribute__(cls, name)
+
+    class Odd(metaclass=Meta):
+        def __init__(self):
+            self.name = "odd"
+
     item = object()
     plain = fingerprint([SetVariable("picked", 1), item], item)
+    assert plain[1][0][1][1] == [["name", "picked"], ["value", 1]]
+    keyed = fingerprint({LoudKey(): 1, "kept": "yes"}, item)
+    assert keyed[1] == [["kept", "yes"]]
+    assert fingerprint(Odd(), item) == "?"
+    assert ran == []
     assert plain == fingerprint([SetVariable("picked", 1), item], item)
     assert plain != fingerprint([SetVariable("picked", 2), item], item)
     loud = LoudList([LoudDict(a=1), Hidden(), Shapeshifter(), item])
@@ -7121,17 +7143,30 @@ def test_a_dynamic_or_subclassed_speaker_is_read_without_running_game_code(runni
         def __init__(self, name):
             self.name, self.dynamic = name, True
 
+    class Meta(type):
+        def __getattribute__(cls, name):
+            ran.append("meta." + name)
+            return type.__getattribute__(cls, name)
+
+    class Masked(metaclass=Meta):
+        def __init__(self):
+            self.name = "Max"
+
     hero = Hero()
     hero.name = "Ada"
-    renpy.store.hidden, renpy.store.hero, renpy.store.loud = Hidden(), hero, Loud(nick="Lou")
-    renpy.store.names = {"first": "Bea"}
+    # Ren'Py's eval reads `loud.nick` as an attribute: Ada, not the key's Lou.
+    loud = Loud(nick="Lou")
+    loud.nick = "Ada"
+    renpy.store.hidden, renpy.store.hero, renpy.store.loud = Hidden(), hero, loud
+    renpy.store.names, renpy.store.masked = {"first": "Bea"}, Masked()
     try:
         for expr, expected in [("hidden.name", None), ("hero.title", None), ("hero.name", "Ada"),
-                               ("loud.nick", "Lou"), ("loud.other", None), ("names.first", "Bea")]:
+                               ("loud.nick", "Ada"), ("loud.other", None), ("names.first", None),
+                               ("masked.name", None)]:
             assert display_name(Plain(expr)) == expected, expr
         assert display_name(Speaker()) is None
     finally:
-        for name in ("hidden", "hero", "loud", "names"):
+        for name in ("hidden", "hero", "loud", "names", "masked"):
             delattr(renpy.store, name)
     assert ran == []
 
@@ -7520,6 +7555,16 @@ def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_
     assert bridge.current_request is not seen[0]
     assert seen[0].result["nested_interaction"] is True and "late" not in seen[0].result
     assert seen[0].error is None
+    # How the action ended is an event; a failure is also a bridge error.
+    ended = [event for event in list(bridge.events) if event["type"] == "nested_action.ended"]
+    errors = [event for event in list(bridge.events)
+              if event["type"] == "bridge.error" and event.get("where") == "nested_action"]
+    assert ended[-1]["command"] == "rf_nested"
+    if ending == "raises":
+        assert ended[-1]["ok"] is False and "failed later" in ended[-1]["error"]
+        assert "failed later" in errors[-1]["error"]
+    else:
+        assert ended[-1]["ok"] is True and not errors
 
 
 def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):

@@ -212,6 +212,17 @@ def test_a_click_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
     assert step["nested_interaction"] is True
 
 
+def test_a_click_at_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
+    """A coordinate click marks a still-running action as the named click does."""
+    monkeypatch.setattr(live, "click_at", lambda path, x, y, **kwargs: {
+        "ok": True, "nested_interaction": True, "command": "click_at"})
+    result = live.run_scenario(str(tmp_path), steps=[{"click_at": {"x": 10, "y": 20}}],
+                               capture_on_failure=False)
+    step = result["steps"][0]
+    assert step["status"] == "passed"
+    assert step["nested_interaction"] is True
+
+
 def test_a_choice_that_opens_a_nested_interaction_says_so(monkeypatch, tmp_path):
     """The early reply means the choice's action is still running, not that it finished."""
     monkeypatch.setattr(live, "select_choice", lambda path, **kwargs: {
