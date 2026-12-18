@@ -65,8 +65,7 @@ The command is the same for every client. Example JSON configuration:
 ```
 
 High-risk live tools, `renforge_validate` with `staged` bytes, and
-`renforge_wait_until` with an `expr` are
-classified at invocation time. The default is
+`renforge_wait_until` with an `expr` are classified at invocation time. The default is
 `RENFORGE_POLICY=off` (record only). To enforce denials, set
 `RENFORGE_POLICY=enforce` in the MCP server environment and pass
 `authorize=true` on destructive or open-world calls, or see
@@ -690,10 +689,9 @@ eligible because its placeholders let lint validate references.
 such as `8.5.3`; the result reports the resolved `sdk_version`. `timeout=0`
 derives
 `min(180, max(1, attestation_timeout*3))` (90 seconds with the default 30-second
-attestation budget). The tool accepts 0-600 seconds (601 is refused by the
-schema), and an explicit value below 1 second is raised to 1. `checks` is
-omitted, `null`, or a non-empty list of `"lint"` (a repeated entry lints once). Lint runs
-with `--error-code`, so reported lint errors produce a non-zero return code.
+attestation budget). The tool accepts 0-600 seconds, and an explicit value
+below 1 second is raised to 1. `checks` is omitted, `null`, or a non-empty
+list of `"lint"` (a repeated entry lints once). Lint runs with `--error-code`, so reported lint errors produce a non-zero return code.
 `ok` is false for a timeout. `renforge_validate` also reports `ok=false` for a
 truncated transcript, because it always uses `--error-code` and a report it
 cannot show is not a verdict it can return. Reported lint errors fail the tool.
@@ -771,15 +769,16 @@ return `files_deleted`. A cleanup that fails part-way still lists the paths that
 are actually gone, and `failed` names the resource it could not finish. Paths inside the project are project-relative POSIX
 (for example `game/screens.rpy`, `game/tl/french`, or `dialogue.txt`); paths
 outside the project (an external build destination or Ren'Py's savedir) stay
-absolute, also with `/` on every OS. A tool that cannot enumerate its outputs — `renforge_launch`, lint
-analysis, a failed build or translation, or a build that used Ren'Py's default
+absolute, also with `/` on every OS. A tool that cannot enumerate its
+outputs — `renforge_launch`, lint analysis, a failed build or translation, or a build that used Ren'Py's default
 destination because no `destination` was passed — omits the key instead of
 returning an empty list, so an empty list always means "wrote nothing". The
 journal's `files_touched_recorded` flag tells those two cases apart without
 having to remember which tools are which.
 `renforge_saves` additionally labels the savedir with `savedir`: the directory
-its receipt names, links resolved alike, in the OS's native form. `renforge_saves(action="import")` lists each slot
-file it copied into the session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
+its receipt names, links resolved alike, in the OS's native form.
+`renforge_saves(action="import")` lists each slot file it copied into the
+session savedir (absolute paths), including on `SAVE_IMPORT_FAILED`, where it
 names what was already written; a refused or failed import that wrote nothing
 returns an empty list.
 That directory is usually outside the project, so its receipt path is absolute and
