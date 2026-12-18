@@ -2498,30 +2498,48 @@ init python:
                         finished = True
                     else:
                         x, y = pending["position"]
+                        if pending.get("business_action"):
+                            # A redraw in the same interaction can put another
+                            # control under the point: the event then claims
+                            # nothing about what the press reaches.
+                            topmost = _renforge_hit_stack(x, y).get("topmost") or {}
+                            if topmost.get("action") != pending["business_action"]:
+                                pending["business_action"] = None
                         renpy.test.testmouse.click_mouse(1, x, y)
                         pending["phase"] = "clicked"
                         pending["due"] = now + 0.1
                 else:
                     finished = True
-                    # The press was delivered: a named click's business
-                    # event, under the request's own correlation id.
-                    business_action = pending.get("business_action")
-                    if business_action:
-                        outer = bridge.current_correlation_id
-                        bridge.current_correlation_id = pending.get("correlation")
-                        try:
-                            _renforge_click_business_event(business_action)
-                        finally:
-                            bridge.current_correlation_id = outer
         except Exception as exc:
             request.error = "%s: %s" % (type(exc).__name__, exc)
             finished = True
         finally:
             if finished:
-                bridge.pointer_click = None
-                _renforge_reset_testmouse_state()
-                request.event.set()
+                try:
+                    if pending["phase"] == "clicked":
+                        # The press was delivered, whether this tick ends it
+                        # on time, late or by cancellation: a named click's
+                        # business event, once, under its own correlation id.
+                        _renforge_pointer_business_event(bridge, pending)
+                except Exception as exc:
+                    request.error = "%s: %s" % (type(exc).__name__, exc)
+                finally:
+                    bridge.pointer_click = None
+                    _renforge_reset_testmouse_state()
+                    request.event.set()
         return not finished
+
+    def _renforge_pointer_business_event(bridge, pending):
+        """Emit a delivered pointer click's business event, at most once."""
+        business_action = pending.pop("business_action", None)
+        if not business_action:
+            return
+        outer = bridge.current_correlation_id
+        bridge.current_correlation_id = pending.get("correlation")
+        try:
+            _renforge_click_business_event(business_action)
+        finally:
+            bridge.current_correlation_id = outer
 
     def _renforge_custom_action_attr(widget):
         """The attribute a game's own displayable keeps its click action in.
@@ -4909,10 +4927,15 @@ init python:
                 continue
             if builtins.type(klass) is not builtins.type:
                 return None
-            # Exact str keys only, copied: a lookup in the class's own dict
-            # could call the __eq__ of a key whose hash matches.
-            own = {key: entry for key, entry in builtins.type.__dict__["__dict__"].__get__(
-                klass, builtins.type).items() if builtins.type(key) is builtins.str}
+            # Copied, with exact str keys: a lookup in the class's own dict
+            # could call the __eq__ of a key whose hash matches. Any other
+            # key refuses the class, since a str subclass named
+            # "__dict__" would otherwise hide a property from the checks.
+            pairs = builtins.list(builtins.type.__dict__["__dict__"].__get__(
+                klass, builtins.type).items())
+            if not builtins.all(builtins.type(pair[0]) is builtins.str for pair in pairs):
+                return None
+            own = builtins.dict(pairs)
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
             if (name is not None and name in own) or "__getattr__" in own or (
