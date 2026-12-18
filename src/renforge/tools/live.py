@@ -1853,7 +1853,8 @@ def click_element(
     When ``wait_for_effect`` is true, poll business events correlated to this
     click (e.g. ``quick_save.completed``) for up to ``effect_timeout`` seconds.
     Without ``interaction_id``, the click gets its own, returned with the
-    effect, so another click's event does not satisfy the wait.
+    effect. Only an event carrying the click's id satisfies the wait, not
+    another click's event or an uncorrelated one.
     """
 
     def _handler(client: BridgeClient) -> dict:
@@ -1895,6 +1896,9 @@ def click_element(
             interaction_id=str(iid) if iid is not None else None,
             expected_types=expected,
             timeout=effect_timeout,
+            # The bridge correlates every event a click emits; an uncorrelated
+            # one (a skip the game started itself) is not this click's.
+            require_correlation=iid is not None,
         )
         result = dict(reply)
         if effect.get("ok"):
