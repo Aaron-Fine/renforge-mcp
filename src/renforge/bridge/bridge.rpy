@@ -2649,6 +2649,14 @@ init python:
             return item_action
         return _renforge_focus_action_value(focus)
 
+    def _renforge_is(value, kinds):
+        """Whether ``value``'s real type is one of ``kinds``.
+
+        Unlike isinstance(), it never reads ``value.__class__``, which a
+        game class may make a property.
+        """
+        return builtins.issubclass(builtins.type(value), kinds)
+
     _RENFORGE_PLAIN_KEYS = (builtins.str, builtins.int, builtins.float, builtins.bool, builtins.type(None))
 
     def _renforge_type_name(kind):
@@ -2675,7 +2683,9 @@ init python:
         """
         if value is item:
             return "item"
-        if value is None or isinstance(value, (bool, builtins.int, builtins.float, builtins.str)):
+        # Classified by the value's real type: isinstance() could read a
+        # game class's __class__ property.
+        if value is None or _renforge_is(value, (bool, builtins.int, builtins.float, builtins.str)):
             return value
         kind = _renforge_type_name(builtins.type(value))
         if depth >= 3:
@@ -2683,7 +2693,7 @@ init python:
         # dict's, list's and tuple's own methods, and fields read only from
         # a plain __dict__: a game class's overrides or properties could run
         # game code while observing.
-        if isinstance(value, builtins.dict):
+        if _renforge_is(value, builtins.dict):
             # Plain keys only: str() of any other key could run game code.
             entries = builtins.sorted(
                 [pair for pair in builtins.dict.items(value)
@@ -2692,19 +2702,19 @@ init python:
                 key=lambda pair: builtins.str(pair[0]))[:32]
             return [kind, [[builtins.str(key), _renforge_action_fingerprint(entry, item, depth + 1)]
                            for key, entry in entries]]
-        if isinstance(value, builtins.list):
+        if _renforge_is(value, builtins.list):
             return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
                            for entry in builtins.list.__getitem__(value, builtins.slice(0, 32))]]
-        if isinstance(value, builtins.tuple):
+        if _renforge_is(value, builtins.tuple):
             return [kind, [_renforge_action_fingerprint(entry, item, depth + 1)
                            for entry in builtins.tuple.__getitem__(value, builtins.slice(0, 32))]]
-        if isinstance(value, (types.FunctionType, types.MethodType)):
+        if _renforge_is(value, (types.FunctionType, types.MethodType)):
             # A function (Function(on_choice)): which one, not its globals.
             # Its own fields, read through the function's own descriptors.
-            func = value.__func__ if isinstance(value, types.MethodType) else value
-            module = types.FunctionType.__dict__["__module__"].__get__(func) if isinstance(
+            func = value.__func__ if _renforge_is(value, types.MethodType) else value
+            module = types.FunctionType.__dict__["__module__"].__get__(func) if _renforge_is(
                 func, types.FunctionType) else None
-            qualname = types.FunctionType.__dict__["__qualname__"].__get__(func) if isinstance(
+            qualname = types.FunctionType.__dict__["__qualname__"].__get__(func) if _renforge_is(
                 func, types.FunctionType) else None
             return kind + ":" + (module if builtins.type(module) is builtins.str else "?") + "." + (
                 qualname if builtins.type(qualname) is builtins.str else "?")
@@ -4875,7 +4885,7 @@ init python:
         """
         if who is None:
             return None
-        if isinstance(who, builtins.str):
+        if _renforge_is(who, builtins.str):
             text = _renforge_render_say_text(who)
             return (text.strip() or None) if text else None
         # Read as fields: a game's Character subclass may make either a property.
@@ -4885,19 +4895,24 @@ init python:
         if dynamic:
             # Character.__call__ py_evals the name in the default store.
             found, value = _renforge_store_expression(name, characters=False)
-            if not found or not isinstance(value, builtins.str):
+            if not found or not _renforge_is(value, builtins.str):
                 return None
             text = _renforge_render_say_text(value)
             return (text.strip() or None) if text else None
-        if isinstance(name, builtins.str):
+        if _renforge_is(name, builtins.str):
             text = _renforge_render_say_text(name)
             return (text.strip() or None) if text else None
         if name is not None and name is not who:
             nested = _renforge_display_name(name)
             if nested:
                 return nested
+        # An engine displayable's own text; a game object's reads could run
+        # game code.
+        kind_name = _renforge_type_name(builtins.type(who))
+        if not kind_name.startswith("renpy."):
+            return None
         text = _renforge_focus_text(who)
-        if text and text != getattr(getattr(who, "__class__", None), "__name__", ""):
+        if text and text != kind_name.rsplit(".", 1)[-1]:
             return text
         return None
 
@@ -4933,7 +4948,8 @@ init python:
             fields = builtins.vars(value)
         except TypeError:
             return None
-        return fields if isinstance(fields, builtins.dict) else None
+        # A dict subclass's own methods would run on reading it.
+        return fields if builtins.type(fields) is builtins.dict else None
 
 
     def _renforge_plain_field(value, name):
@@ -5131,7 +5147,7 @@ init python:
         """
         if who_expr is None:
             return None
-        if not isinstance(who_expr, builtins.str):
+        if not _renforge_is(who_expr, builtins.str):
             return _renforge_display_name(who_expr)
         found, character = _renforge_store_expression(who_expr)
         if not found:
