@@ -5016,7 +5016,7 @@ init python:
         """Read completed render occurrences without invoking displayable.render.
 
         Plain builtins are used throughout: store literals are rollback-tracked
-        and made this walk about a third slower.
+        and would make this walk about a third slower.
 
         Render.reverse maps children into their parent's coordinate space;
         child offsets are applied after that transform, as in take_focuses.
@@ -5272,11 +5272,9 @@ init python:
     def _renforge_input_candidates(inventory, pairs):
         """Report opaque event implementations without interpreting game code."""
         handled = {id(getattr(focus, "widget", None)) for focus, record in pairs if record.get("operations")}
-        behavior = getattr(renpy.display, "behavior", None)
-        known = tuple(cls for cls in (getattr(behavior, "Button", None),
-            getattr(behavior, "Input", None), getattr(behavior, "Bar", None),
-            getattr(getattr(renpy.display, "viewport", None), "Viewport", None),
-            getattr(getattr(renpy.display, "dragdrop", None), "Drag", None)) if isinstance(cls, type))
+        known = tuple(cls for cls in (getattr(getattr(renpy.display, module, None), name, None)
+                                      for module, name, _role in _RENFORGE_ENGINE_WIDGETS)
+                      if isinstance(cls, type))
         candidates = []
         unclassified = False
         for node, layer, name, screen, _parents in inventory["nodes"]:
@@ -5400,10 +5398,10 @@ init python:
         if inventory is None:
             inventory = _renforge_scene_inventory()
         found = []
-        for node, _layer, screen_name, _screen_node, _parents in inventory["nodes"]:
+        for node, _layer, screen_name, screen_node, _parents in inventory["nodes"]:
             kind = _renforge_kinetic_kind(node)
             if kind is not None and id(node) not in seen_widgets:
-                found.append((node, screen_name, _screen_node, kind))
+                found.append((node, screen_name, screen_node, kind))
         records = []
         for ordinal, (widget, screen_name, screen_node, kind) in enumerate(found):
             enabled = _renforge_kinetic_enabled(widget, kind)
