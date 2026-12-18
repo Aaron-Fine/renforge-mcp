@@ -4,7 +4,7 @@ head: Aaron-Fine:upstream-pr/explain
 base: main (alex-jordan547/renforge-mcp)
 fork dry run: Aaron-Fine/renforge-mcp#42
 -->
-> PR 9 of 9 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: 7 (stacked on it).
+> PR 9 of 12 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: 7 (stacked on it).
 
 ## Summary
 
@@ -18,16 +18,17 @@ for games that ship only `.rpa`/`.rpyc` files.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6, and does not
 depend on PR 8 (act). A cross-fork PR can only target `main`, so it also
-shows PRs 6 and 7's 112 commits. This PR's own commits are the 31 from baf2e2d
+shows PRs 6 and 7's 115 commits. This PR's own commits are the 31 from baf2e2d
 (feat(explain): add renforge_explain, read from the loaded syntax trees) to
 dd12e08 (fix(bridge): explain leaves a screen's locals out of only that
-screen's conditions), and five review commits, e5063e5 to 326ca7c and
-09c1239. The 31
-were written on an earlier PR 7 commit. Nineteen merge commits,
-50fee50, 48ecc1d, bf3de6e, 61a40c1, f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121, f49864f, f4a157f, e1b883c, 71552e4, 2c1e5d0, 037448f and 0047d0d, bring in PR 7's later commits. They add nothing
+screen's conditions), and ten review commits, e5063e5 to 326ca7c, 09c1239,
+and 82b64f6 to 2bb170d. The 31
+were written on an earlier PR 7 commit. Twenty-one merge commits,
+50fee50, 48ecc1d, bf3de6e, 61a40c1, f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121, f49864f, f4a157f, e1b883c, 71552e4, 2c1e5d0, 037448f, 0047d0d, d6be957 and a204729, bring in PR 7's later commits. They add nothing
 of their own beyond keeping both sides where the two PRs add lines to the same
 place (the tool table in `docs/MCP.md` and the end of
-`tests/test_bridge_runtime.py`). Commit 2517a2e adds `renforge_explain` to the
+`tests/test_bridge_runtime.py`), and, in d6be957, renaming this PR's calls of
+PR 6's helpers to their new names. Commit 2517a2e adds `renforge_explain` to the
 covered tools in `docs/POLICY.md`. GitHub lists commits by date, so PR 7's later commits may
 appear among this PR's. To see only this PR's changes, compare
 `upstream-pr/observe` with `upstream-pr/explain`.
@@ -77,6 +78,13 @@ Refs #115 (item 3, the agent play loop).
   be read is an error entry of its own.
 - `limit` (1-2000, default 200) bounds statements, nodes or index entries;
   `renforge_observe`'s description points at `renforge_explain(id=...)`.
+- The explain code is in its own file, `src/renforge/bridge/explain.rpy`, so
+  this PR adds 11 lines to `bridge.rpy` rather than about 1,490.
+  `bridge_payload()` appends it to `bridge.rpy` as an `init 1 python:` block,
+  which Ren'Py runs after the bridge's block; it calls the bridge's helpers
+  and registers `explain` in `_RENFORGE_HANDLERS` itself. The game still gets
+  one injected bridge file, so the artifact manifest, its digest and cleanup
+  are unchanged, as for the editor's split panels.
 
 ## Validation
 
@@ -113,7 +121,7 @@ None
 ## Documentation
 
 `docs/MCP.md` (new Explain section and the tool rows), `docs/ARCHITECTURE.md`
-(tool count), `docs/POLICY.md` (covered tools), `CHANGELOG.md`, and the tool descriptions.
+(tool count, and how `explain.rpy` joins the injected bridge), `docs/POLICY.md` (covered tools), `CHANGELOG.md`, and the tool descriptions.
 
 ## Reviewer notes
 
@@ -126,6 +134,13 @@ None
   read-only and idempotent.
 - `source` has no host screen, so its conditions do not include the `use`
   that leads to it; `id` traces from the screen the control is shown in.
+- To review the move, run `git show --color-moved 9ecec0b`: apart from the
+  handler registration, every line is shown as moved. The next two commits
+  only rename explain's generic store names (`_RENFORGE_VALUE_*` →
+  `_RENFORGE_EXPLAIN_VALUE_*` and so on) and split the value reader into
+  enum, scalar, container and object helpers (and share the menu-choice
+  text that a label's walk and the search each built), with no change in
+  behaviour.
 
 ## Series
 
@@ -133,14 +148,18 @@ None
 half tests) and asked whether smaller pieces would be preferred, and the
 maintainer asked to settle shape and split first. Launch isolation (#125) and
 a first round of fixes (#131 to #137) have since merged. The rest comes here
-as nine PRs, one change each, so that each can be reviewed, merged, or
+as twelve PRs, one change each, so that each can be reviewed, merged, or
 declined on its own, and a question about one does not hold up the others.
-PRs 1-5 are launch, engine and contract fixes. PRs 6-9 are the agent play
-loop (item 3 of #115).
+PRs 1a-1d and 2-5 are launch, engine and contract fixes; 1a-1d began as one
+contract-fixes PR that held four independent changes. PRs 6-9 are the agent
+play loop (item 3 of #115).
 
 | # | PR | Depends on |
 |---|----|------------|
-| 1 | fix: contract fixes (policy for staged validate and wait_until expr, one receipt rule) | none |
+| 1a | fix(policy): staged validate and wait_until expr need authorize under enforce | none |
+| 1b | fix(receipts): one receipt rule for savedir and imported-save receipts | none |
+| 1c | fix(scenario): keep a save step's receipt in the scenario report | none |
+| 1d | fix(validate): the schema matches what the runtime accepts for checks and timeout | none |
 | 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
 | 3 | feat(launch): report a game's startup error at once | none |
 | 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |
@@ -153,9 +172,12 @@ loop (item 3 of #115).
 Apart from the stacked play-loop PRs, any order works. Each adds to the
 Unreleased section of CHANGELOG.md. Beyond that, PRs 2 to 5 overlap in
 `docs/MCP.md`, `src/renforge/bridge/launcher.py`, the `renforge_launch`
-description and its contract snapshot, and the launcher tests; PR 1 overlaps
-PR 2 in `docs/MCP.md` and the snapshot; and several PRs add tests at the end
-of the same test files. PRs 8 and 9 each add a tool on top of 7, so they
+description and its contract snapshot, and the launcher tests; 1b and 1c
+both change `run_scenario` in `src/renforge/tools/live.py`; 1a overlaps PR 2
+in the contract snapshot, and 1d overlaps it in `docs/MCP.md`; and several
+PRs add tests at the end of the same test files. 1a and 1d both change the
+`renforge_validate` definition and its snapshot entry, but on separate lines,
+so they merge cleanly. PRs 8 and 9 each add a tool on top of 7, so they
 overlap in most files they touch, including the tool count in
 `docs/ARCHITECTURE.md`. After each merge the remaining branches will be
 rebased on `main`, so none of these conflicts is left to the maintainer.

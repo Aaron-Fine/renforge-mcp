@@ -4,7 +4,7 @@ head: Aaron-Fine:upstream-pr/observe
 base: main (alex-jordan547/renforge-mcp)
 fork dry run: Aaron-Fine/renforge-mcp#40
 -->
-> PR 7 of 9 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: 6 (stacked on it).
+> PR 7 of 12 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: 6 (stacked on it).
 
 ## Summary
 
@@ -17,11 +17,13 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 27 commits. Review the 85 commits
+target `main`, so it also shows PR 6's 28 commits. Review the 87 commits
 that `upstream-pr/collector` does not have, starting at 733fa1a
-(feat(observe): add renforge_observe and act on observed controls): 84 of
-this PR's own and one merge, 919ea44, that brings in PR 6's review fixes. Or
-compare `upstream-pr/collector` with `upstream-pr/observe`.
+(feat(observe): add renforge_observe and act on observed controls): 85 of
+this PR's own and two merges, 919ea44, that brings in PR 6's review fixes,
+and c4e715a, that brings in PR 6's renamed helpers and renames this PR's
+calls of them to match. Or compare `upstream-pr/collector` with
+`upstream-pr/observe`.
 
 ## Motivation and related issue
 
@@ -157,6 +159,12 @@ collector's records), `CHANGELOG.md`, and the tool descriptions.
 - `observation_id` hashes the session, interaction, screens, controls,
   input candidates and lifecycle, not readout text, so a change to readout
   alone does not make a choice stale.
+- `_renforge_observe_dialogue` and `_renforge_observe_raw` hand each step to
+  a named helper: the say-screen scan, the stored-line fallback, the
+  statement and label, the game error, the elements, the observation id and
+  the screenshot. The callbacks `_renforge_install_callbacks` installs hand
+  the answer to a nested request and the root-gameplay check to helpers too.
+  The bridge runtime tests show screens through one `_showing()` helper.
 
 ## Series
 
@@ -164,14 +172,18 @@ collector's records), `CHANGELOG.md`, and the tool descriptions.
 half tests) and asked whether smaller pieces would be preferred, and the
 maintainer asked to settle shape and split first. Launch isolation (#125) and
 a first round of fixes (#131 to #137) have since merged. The rest comes here
-as nine PRs, one change each, so that each can be reviewed, merged, or
+as twelve PRs, one change each, so that each can be reviewed, merged, or
 declined on its own, and a question about one does not hold up the others.
-PRs 1-5 are launch, engine and contract fixes. PRs 6-9 are the agent play
-loop (item 3 of #115).
+PRs 1a-1d and 2-5 are launch, engine and contract fixes; 1a-1d began as one
+contract-fixes PR that held four independent changes. PRs 6-9 are the agent
+play loop (item 3 of #115).
 
 | # | PR | Depends on |
 |---|----|------------|
-| 1 | fix: contract fixes (policy for staged validate and wait_until expr, one receipt rule) | none |
+| 1a | fix(policy): staged validate and wait_until expr need authorize under enforce | none |
+| 1b | fix(receipts): one receipt rule for savedir and imported-save receipts | none |
+| 1c | fix(scenario): keep a save step's receipt in the scenario report | none |
+| 1d | fix(validate): the schema matches what the runtime accepts for checks and timeout | none |
 | 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
 | 3 | feat(launch): report a game's startup error at once | none |
 | 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |
@@ -184,9 +196,12 @@ loop (item 3 of #115).
 Apart from the stacked play-loop PRs, any order works. Each adds to the
 Unreleased section of CHANGELOG.md. Beyond that, PRs 2 to 5 overlap in
 `docs/MCP.md`, `src/renforge/bridge/launcher.py`, the `renforge_launch`
-description and its contract snapshot, and the launcher tests; PR 1 overlaps
-PR 2 in `docs/MCP.md` and the snapshot; and several PRs add tests at the end
-of the same test files. PRs 8 and 9 each add a tool on top of 7, so they
+description and its contract snapshot, and the launcher tests; 1b and 1c
+both change `run_scenario` in `src/renforge/tools/live.py`; 1a overlaps PR 2
+in the contract snapshot, and 1d overlaps it in `docs/MCP.md`; and several
+PRs add tests at the end of the same test files. 1a and 1d both change the
+`renforge_validate` definition and its snapshot entry, but on separate lines,
+so they merge cleanly. PRs 8 and 9 each add a tool on top of 7, so they
 overlap in most files they touch, including the tool count in
 `docs/ARCHITECTURE.md`. After each merge the remaining branches will be
 rebased on `main`, so none of these conflicts is left to the maintainer.

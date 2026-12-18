@@ -4,7 +4,7 @@ head: Aaron-Fine:upstream-pr/collector
 base: main (alex-jordan547/renforge-mcp)
 fork dry run: Aaron-Fine/renforge-mcp#39
 -->
-> PR 6 of 9 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: none.
+> PR 6 of 12 in a series split from #115 so each change can be reviewed on its own (see **Series** below). Depends on: none.
 
 ## Summary
 
@@ -133,7 +133,7 @@ discovery), `CHANGELOG.md`, and the tool descriptions listed above.
 
 ## Reviewer notes
 
-- Most of the size is `bridge.rpy` (about 2,900 added lines) and its tests.
+- Most of the size is `bridge.rpy` (about 2,500 added lines) and its tests.
   Inspection never runs a displayable's input handling or calls its render
   method; alpha checks rasterize the cached render.
 - Unhandled custom input is reported as an uncertain region. A game's own
@@ -144,6 +144,10 @@ discovery), `CHANGELOG.md`, and the tool descriptions listed above.
   released the pointer. `expected_frame_id` is checked when the request
   arrives, not again before the delayed press.
 - The `pyproject.toml` change affects only pytest.
+- The collector's helpers for reading actions, values and widget facts are
+  named `_renforge_control_*`, and the `(file, line)` normaliser
+  `_renforge_location_tuple`; observe (PR 7) and explain (PR 9) call them
+  under those names.
 
 ## Series
 
@@ -151,14 +155,18 @@ discovery), `CHANGELOG.md`, and the tool descriptions listed above.
 half tests) and asked whether smaller pieces would be preferred, and the
 maintainer asked to settle shape and split first. Launch isolation (#125) and
 a first round of fixes (#131 to #137) have since merged. The rest comes here
-as nine PRs, one change each, so that each can be reviewed, merged, or
+as twelve PRs, one change each, so that each can be reviewed, merged, or
 declined on its own, and a question about one does not hold up the others.
-PRs 1-5 are launch, engine and contract fixes. PRs 6-9 are the agent play
-loop (item 3 of #115).
+PRs 1a-1d and 2-5 are launch, engine and contract fixes; 1a-1d began as one
+contract-fixes PR that held four independent changes. PRs 6-9 are the agent
+play loop (item 3 of #115).
 
 | # | PR | Depends on |
 |---|----|------------|
-| 1 | fix: contract fixes (policy for staged validate and wait_until expr, one receipt rule) | none |
+| 1a | fix(policy): staged validate and wait_until expr need authorize under enforce | none |
+| 1b | fix(receipts): one receipt rule for savedir and imported-save receipts | none |
+| 1c | fix(scenario): keep a save step's receipt in the scenario report | none |
+| 1d | fix(validate): the schema matches what the runtime accepts for checks and timeout | none |
 | 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
 | 3 | feat(launch): report a game's startup error at once | none |
 | 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |
@@ -171,9 +179,12 @@ loop (item 3 of #115).
 Apart from the stacked play-loop PRs, any order works. Each adds to the
 Unreleased section of CHANGELOG.md. Beyond that, PRs 2 to 5 overlap in
 `docs/MCP.md`, `src/renforge/bridge/launcher.py`, the `renforge_launch`
-description and its contract snapshot, and the launcher tests; PR 1 overlaps
-PR 2 in `docs/MCP.md` and the snapshot; and several PRs add tests at the end
-of the same test files. PRs 8 and 9 each add a tool on top of 7, so they
+description and its contract snapshot, and the launcher tests; 1b and 1c
+both change `run_scenario` in `src/renforge/tools/live.py`; 1a overlaps PR 2
+in the contract snapshot, and 1d overlaps it in `docs/MCP.md`; and several
+PRs add tests at the end of the same test files. 1a and 1d both change the
+`renforge_validate` definition and its snapshot entry, but on separate lines,
+so they merge cleanly. PRs 8 and 9 each add a tool on top of 7, so they
 overlap in most files they touch, including the tool count in
 `docs/ARCHITECTURE.md`. After each merge the remaining branches will be
 rebased on `main`, so none of these conflicts is left to the maintainer.
