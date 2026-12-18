@@ -557,7 +557,10 @@ When the action opens a nested interaction (a menu screen outside the game
 menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe
 to see the new interaction. The action has not finished: it ends when that
-interaction does. A `renforge_run_scenario` `select_choice` or `click` step answered
+interaction does, and the bridge then emits a `nested_action.ended` event
+(`command`, `ok`, and `error` on a failure); a failure is also a
+`bridge.error` event, so `renforge_get_errors` reports it. A
+`renforge_run_scenario` `select_choice`, `click` or `click_at` step answered
 this way is marked `nested_interaction: true`.
 Other controls are clicked through the pointer (`via="pointer"` for
 `select_choice`), at their proven `click_point` when they have one. A control
