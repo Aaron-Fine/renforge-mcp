@@ -69,9 +69,9 @@ Refs #115 (item 3, the agent play loop).
   guard. A guarded selection, or a `frame` descriptor click, sent to a game
   whose running bridge predates the guards is refused with
   `GUARD_UNSUPPORTED` (the bridge's `ping` now names the guards it checks).
-  A `renforge_run_scenario` `select_choice` or `click` step whose action opens a
-  nested interaction is marked `nested_interaction: true` (also `click_at`),
-  and the bridge emits `nested_action.ended` (and `bridge.error` on a failure)
+  A `renforge_run_scenario` `select_choice`, `click` or `click_at` step whose
+  action opens a nested interaction is marked `nested_interaction: true`, and
+  the bridge emits `nested_action.ended` (and `bridge.error` on a failure)
   when that action ends.
 - **Clicks** (`renforge_click_element`): accepts ids from
   `renforge_observe`; runs a semantic control's action once the screen is
