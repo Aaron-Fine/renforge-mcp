@@ -108,6 +108,40 @@ class BridgeConfig:
     timeout: float = 5.0
 
 
+def act_payload(
+    *,
+    interaction: int | None = None,
+    control_id: str | None = None,
+    text: str | None = None,
+    key: str | None = None,
+    hold: bool | None = None,
+    value: int | float | None = None,
+    x: int | float | None = None,
+    y: int | float | None = None,
+    drop: str | None = None,
+    session_id: str | None = None,
+    observation_id: str | None = None,
+    input_value: Any = None,
+    submit: Any = True,
+) -> dict[str, Any]:
+    """The bridge's ``act`` payload: every field given, under its wire name.
+
+    Only ``None`` is left out: ``hold=False`` is a key-up and ``drop=""`` a
+    release onto nothing, so both stay on the wire. A string
+    ``input_value`` may become text on the bridge, so it carries ``submit``
+    too.
+    """
+    payload = {name: item for name, item in {
+        "interaction": interaction, "id": control_id, "text": text, "key": key,
+        "hold": hold, "value": value, "x": x, "y": y, "drop": drop,
+        "session_id": session_id, "observation_id": observation_id,
+        "input": input_value,
+    }.items() if item is not None}
+    if text is not None or isinstance(input_value, str):
+        payload["submit"] = submit
+    return payload
+
+
 class BridgeClient:
     """Client speaking one-request-per-connection newline-delimited JSON."""
 
@@ -354,34 +388,11 @@ class BridgeClient:
         ``input_value`` is the single value the bridge interprets by control
         type (text, bar value, viewport ``{"x", "y"}``, or drop target id).
         """
-        payload: dict[str, Any] = {} if interaction is None else {"interaction": interaction}
-        if session_id is not None:
-            payload["session_id"] = session_id
-        if observation_id is not None:
-            payload["observation_id"] = observation_id
-        # A string input may become text on the bridge, so it carries submit too.
-        if text is not None or isinstance(input_value, str):
-            payload["submit"] = submit
-        if control_id is not None:
-            payload["id"] = control_id
-        if text is not None:
-            payload["text"] = text
-        if key is not None:
-            payload["key"] = key
-        # Omitted hold is a tap. False is key-up only, so it must stay on the wire.
-        if hold is not None:
-            payload["hold"] = hold
-        if value is not None:
-            payload["value"] = value
-        if x is not None:
-            payload["x"] = x
-        if y is not None:
-            payload["y"] = y
-        # Empty drop is a release onto nothing, so it has to stay on the wire.
-        if drop is not None:
-            payload["drop"] = drop
-        if input_value is not None:
-            payload["input"] = input_value
+        payload = act_payload(
+            interaction=interaction, control_id=control_id, text=text, key=key, hold=hold, value=value,
+            x=x, y=y, drop=drop, session_id=session_id, observation_id=observation_id,
+            input_value=input_value, submit=submit,
+        )
         return self.send_act(payload, deadline=deadline)
 
     def send_act(self, payload: Mapping[str, Any], *, deadline: float | None = None) -> dict:

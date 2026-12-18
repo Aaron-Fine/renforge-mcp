@@ -29,7 +29,7 @@ from ..autopilot import autopilot as _autopilot
 from ..interaction import classify, crossed_transcript, is_real_number, progression_boundary, validate_act_payload
 from ..observe import apply_screenshot
 from ..progression import failure_status, process_exit, run_native_skip, settle
-from ..bridge.client import BridgeClient, BridgeError, BridgeNotRunningError, poll_command
+from ..bridge.client import BridgeClient, BridgeError, BridgeNotRunningError, act_payload, poll_command
 from ..bridge.launcher import (
     BridgeSession,
     launch_with_bridge,
@@ -1561,15 +1561,11 @@ def act(
     must never retry a successful action simply because the progression after
     it timed out.
     """
-    payload = {name: item for name, item in {
-        "interaction": interaction, "id": control_id, "text": text, "key": key,
-        "hold": hold, "value": value, "x": x, "y": y, "drop": drop,
-        "session_id": session_id, "observation_id": observation_id,
-        "input": input_value,
-    }.items() if item is not None}
-    # A string input may become text on the bridge, so it carries submit too.
-    if text is not None or isinstance(input_value, str):
-        payload["submit"] = submit
+    payload = act_payload(
+        interaction=interaction, control_id=control_id, text=text, key=key, hold=hold, value=value,
+        x=x, y=y, drop=drop, session_id=session_id, observation_id=observation_id,
+        input_value=input_value, submit=submit,
+    )
     refusal = validate_act_payload(payload)
     if refusal:
         return {"ok": False, "error": refusal}
