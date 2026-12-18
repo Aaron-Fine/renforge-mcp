@@ -18,11 +18,11 @@ for games that ship only `.rpa`/`.rpyc` files.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6, and does not
 depend on PR 8 (act). A cross-fork PR can only target `main`, so it also
-shows PRs 6 and 7's 101 commits. This PR's own commits are the 31 from baf2e2d
+shows PRs 6 and 7's 102 commits. This PR's own commits are the 31 from baf2e2d
 (feat(explain): add renforge_explain, read from the loaded syntax trees) to
 dd12e08 (fix(bridge): explain leaves a screen's locals out of only that
-screen's conditions). They were written on an earlier PR 7 commit. Seventeen merge commits after them,
-50fee50, 48ecc1d, bf3de6e, 61a40c1, f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121, f49864f, f4a157f, e1b883c, 71552e4 and 2c1e5d0, bring in PR 7's later commits. They add nothing
+screen's conditions). They were written on an earlier PR 7 commit. Eighteen merge commits after them,
+50fee50, 48ecc1d, bf3de6e, 61a40c1, f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121, f49864f, f4a157f, e1b883c, 71552e4, 2c1e5d0 and 037448f, bring in PR 7's later commits. They add nothing
 of their own beyond keeping both sides where the two PRs add lines to the same
 place (the tool table in `docs/MCP.md` and the end of
 `tests/test_bridge_runtime.py`). Commit 2517a2e adds `renforge_explain` to the
@@ -86,11 +86,11 @@ Refs #115 (item 3, the agent play loop).
     removes its `.rpy` files, and checks the label index, a label's menu
     conditions, bounded variable reads, and the conditions traced for a
     control on a used screen and inside a tuple `for` loop.
-- CI on the fork at 2c1e5d0: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+- CI on the fork at 037448f: the Linux (Python 3.11 and 3.12) and Windows jobs and the
   engine integration job (Ren'Py 8.5.3) passed. At dd12e08, before the merges of PR
   7's later commits, the Linux (Python 3.11 and 3.12), Windows and macOS jobs
   and the engine integration job (Ren'Py 8.5.3) passed.
-- macOS: passed at 2c1e5d0.
+- macOS: passed at 037448f.
 
 ## User-facing changes
 
