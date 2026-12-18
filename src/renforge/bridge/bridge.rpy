@@ -2503,6 +2503,16 @@ init python:
                         pending["due"] = now + 0.1
                 else:
                     finished = True
+                    # The press was delivered: a named click's business
+                    # event, under the request's own correlation id.
+                    business_action = pending.get("business_action")
+                    if business_action:
+                        outer = bridge.current_correlation_id
+                        bridge.current_correlation_id = pending.get("correlation")
+                        try:
+                            _renforge_click_business_event(business_action)
+                        finally:
+                            bridge.current_correlation_id = outer
         except Exception as exc:
             request.error = "%s: %s" % (type(exc).__name__, exc)
             finished = True
@@ -2940,7 +2950,15 @@ init python:
         hit = _renforge_hit_stack(x, y, elements)
         topmost = hit.get("topmost")
         action_name = element.get("action")
-        _renforge_click_business_event(action_name)
+        bridge = _renforge_runtime.bridge
+        pending = getattr(bridge, "pointer_click", None)
+        if pending is not None and pending.get("request") is getattr(bridge, "current_request", None):
+            # Only queued: the event follows the press, which a new
+            # interaction or the lease can still cancel (_renforge_pointer_tick).
+            pending["business_action"] = action_name
+            pending["correlation"] = getattr(bridge, "current_correlation_id", None)
+        else:
+            _renforge_click_business_event(action_name)
         result = {
             "ok": True,
             "id": element.get("id"),
@@ -4883,7 +4901,10 @@ init python:
                 continue
             if builtins.type(klass) is not builtins.type:
                 return None
-            own = builtins.type.__dict__["__dict__"].__get__(klass, builtins.type)
+            # Exact str keys only, copied: a lookup in the class's own dict
+            # could call the __eq__ of a key whose hash matches.
+            own = {key: entry for key, entry in builtins.type.__dict__["__dict__"].__get__(
+                klass, builtins.type).items() if builtins.type(key) is builtins.str}
             # A C type's own slot (types.SimpleNamespace before Python
             # 3.13) runs no Python; a Python-level one may.
             if (name is not None and name in own) or "__getattr__" in own or (
@@ -4907,9 +4928,14 @@ init python:
         value (``_renforge_plain_vars``).
         """
         fields = _renforge_plain_vars(value, name)
-        if fields is None or name not in fields:
+        if fields is None:
             return False, None
-        return True, fields[name]
+        # Exact str keys only: ``name in fields`` would call the __eq__ of
+        # a key whose hash matches.
+        for key, entry in builtins.dict.items(fields):
+            if builtins.type(key) is builtins.str and key == name:
+                return True, entry
+        return False, None
 
     def _renforge_interpolation_is_data(field):
         """Whether ``field`` (``name`` or ``pc.name``) reads a plain value without running game code.
