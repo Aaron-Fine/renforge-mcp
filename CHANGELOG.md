@@ -124,7 +124,8 @@ versioning.
   a quick save, quick load or rollback run this way emits its business event
   as a pointer click does, so `wait_for_effect` resolves. A pointer click
   emits it once the press is delivered, if the point still holds a control
-  with that action; a waiting click without an `interaction_id` gets its own.
+  with that action; a waiting click without an `interaction_id` gets its own,
+  and only an event carrying the click's id ends the wait.
 - `renforge_click_element` clicks a control's proven `click_point` when it
   has one.
 - `renforge_select_choice` reports refusals as `ok: false` with an `error`
