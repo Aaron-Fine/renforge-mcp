@@ -2708,11 +2708,12 @@ def test_a_bridge_that_publishes_just_before_the_grace_check_wins(monkeypatch, t
     session.close(timeout=0.1)
 
 
-def test_a_bridge_timeout_carries_the_log_tail(monkeypatch, tmp_path: Path) -> None:
+def test_a_bridge_timeout_carries_the_log_tail_and_keeps_its_suggested_fix(monkeypatch, tmp_path: Path) -> None:
     error = _launch_error(monkeypatch, tmp_path, _writes(
         "log.txt", "Screen sizes: virtual=(1920, 1080)\nWindowed mode.\n"), timeout=1.0)
     assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
     assert error.details["log_tail"][-1] == "Windowed mode."
+    assert error.suggested_fix == "Increase timeout, check the project launches manually, or inspect log.txt."
 
 
 def test_log_tail_reads_only_the_end_of_a_long_log(tmp_path: Path) -> None:
@@ -3112,12 +3113,6 @@ def test_the_games_text_in_a_startup_error_is_bounded_and_has_no_control_charact
     assert error.details["report"].endswith("RED") and error.details["stdout"].endswith("out\n")
 
 
-def test_a_bridge_timeout_keeps_its_suggested_fix(monkeypatch, tmp_path: Path) -> None:
-    error = _launch_error(monkeypatch, tmp_path, _writes("log.txt", "Windowed mode.\n"), timeout=1.0)
-    assert error.code == "BRIDGE_CONNECTION_TIMEOUT"
-    assert error.suggested_fix == "Increase timeout, check the project launches manually, or inspect log.txt."
-
-
 @pytest.mark.parametrize("file,text", [
     ("traceback.txt", "I'm sorry, but an uncaught exception occurred.\n\nWhile loading the script.\n"
                       "Exception: an error in a python early block\n"),
@@ -3157,8 +3152,10 @@ def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, t
     assert len(pings) == 3
 
 
-def test_an_exit_whose_output_names_an_audio_failure_keeps_upstreams_audio_code(monkeypatch, tmp_path: Path) -> None:
-    """Without a report, the early-exit audio check is kept as it was: "audio" with "fail" or "error"."""
+def test_an_exit_without_a_report_whose_output_names_an_audio_failure_is_an_audio_error(
+    monkeypatch, tmp_path: Path
+) -> None:
+    """Without a report, output naming "audio" with "fail" or "error" is an audio failure."""
     error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(
         stderr=b"ALSA: Couldn't open audio device: error\n"))
     assert error.code == "AUDIO_INITIALIZATION_FAILED", error.to_dict()
