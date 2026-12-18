@@ -5732,9 +5732,8 @@ class _ThreadingWithoutThreads:
 def test_start_closes_the_listener_when_starting_it_fails(
     tmp_path: Path, monkeypatch, fail: str
 ) -> None:
-    # A failed bind left the socket open; so did a failed getsockname() or
-    # accept thread, which also left the listener set, so every later
-    # start() returned that dead endpoint.
+    # A listener left set after a failed start would make every later
+    # start() return that dead endpoint.
     from renforge.editor import coordinator as coordinator_mod
 
     project, _source = _make_project(tmp_path)

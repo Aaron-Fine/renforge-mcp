@@ -2462,7 +2462,20 @@ class _RecordingLock:
         self.released.set()
 
 
-class _FakeClock:
+def _removal_failing_once(error: Exception) -> tuple[Any, list[int]]:
+    """A ``remove_bridge_artifacts`` that raises ``error`` on its first call only, and its call log."""
+    calls: list[int] = []
+
+    def remove(*_args, **_kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            raise error
+        return True
+
+    return remove, calls
+
+
+class _ReaperClock:
     """A clock whose sleep only moves time forward."""
 
     def __init__(self) -> None:
@@ -2484,7 +2497,7 @@ class _Reapers:
     """
 
     def __init__(self, monkeypatch, launcher) -> None:
-        self.clock = _FakeClock()
+        self.clock = _ReaperClock()
         self.threads: list[threading.Thread | None] = []
         real_start = launcher._start_reaper
         real_finish = launcher._finish_failed_launch_cleanup
@@ -2520,9 +2533,8 @@ class _Reapers:
 def test_failed_launch_cleanup_gives_up_on_stuck_artifacts_but_frees_root_and_lock(
     monkeypatch, tmp_path: Path, removal_error: Exception
 ) -> None:
-    # The reaper retried forever and removed the session root only after the
-    # bridge files, so an ownership conflict kept the temp folder and the
-    # project lock until RenForge exited.
+    # An ownership conflict never clears: the cleanup gives up after its
+    # bound, and neither the session folder nor the project lock waits on it.
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2554,9 +2566,9 @@ def test_a_failed_launch_retries_a_session_folder_its_first_removal_left(
     monkeypatch, tmp_path: Path
 ) -> None:
     # The game is gone and the bridge files came off, but one file in the
-    # session folder was held open at the first removal. Nothing retried it.
-    # The folder is RenForge's own: retrying it must not keep the project
-    # lock, or the automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
+    # session folder was held open at the first removal. The folder is
+    # RenForge's own: retrying it must not keep the project lock, or the
+    # automatic relaunch fails with BRIDGE_PROJECT_LOCKED.
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2591,7 +2603,7 @@ def test_failed_launch_cleanup_retries_a_session_folder_held_for_a_moment(
     monkeypatch, tmp_path: Path
 ) -> None:
     # A file in the session folder held open for a moment (a virus scan, an
-    # indexer) left the folder behind after a single removal attempt.
+    # indexer) clears on a later attempt.
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2605,7 +2617,7 @@ def test_failed_launch_cleanup_retries_a_session_folder_held_for_a_moment(
 
     monkeypatch.setattr(launcher, "_remove_session_root", held_three_times)
     monkeypatch.setattr(launcher, "remove_bridge_artifacts", lambda *_a, **_k: True)
-    clock = _FakeClock()
+    clock = _ReaperClock()
 
     left = launcher._finish_failed_launch_cleanup(
         tmp_path,
@@ -2631,16 +2643,9 @@ def test_failed_launch_cleanup_reports_a_session_folder_it_cannot_remove(
     session_root = tmp_path / "session"
     session_root.mkdir()
     monkeypatch.setattr(launcher, "_remove_session_root", lambda _path: False)
-    artifact_calls: list[int] = []
-
-    def artifacts_clear_on_second_try(*_args, **_kwargs):
-        artifact_calls.append(1)
-        if len(artifact_calls) == 1:
-            raise RuntimeError("held open")
-        return True
-
-    monkeypatch.setattr(launcher, "remove_bridge_artifacts", artifacts_clear_on_second_try)
-    clock = _FakeClock()
+    remove, artifact_calls = _removal_failing_once(RuntimeError("held open"))
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
+    clock = _ReaperClock()
 
     with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
         left = launcher._finish_failed_launch_cleanup(
@@ -2681,9 +2686,9 @@ class _ThreadingWithoutThreads:
 def test_a_cleanup_thread_that_cannot_start_does_not_replace_the_launch_error(
     monkeypatch, tmp_path: Path, caplog, artifacts_clear: bool
 ) -> None:
-    # Thread.start() raising (at interpreter shutdown, say) escaped from the
-    # teardown, which runs inside ``except LaunchError:``, so the caller saw a
-    # RuntimeError instead of why the launch failed.
+    # Thread.start() can raise (at interpreter shutdown, say). The teardown
+    # runs inside ``except LaunchError:``, so raising would hide why the
+    # launch failed.
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2717,9 +2722,9 @@ def test_a_deferred_reaper_frees_the_lock_once_only_the_session_folder_is_left(
     monkeypatch, tmp_path: Path
 ) -> None:
     # The first removal of the bridge files failed, so the reaper took the
-    # lock. A retry removed them, but a held session folder kept the lock
-    # until the window ended: another launch failed with
-    # BRIDGE_PROJECT_LOCKED for no reason in the project.
+    # lock. Once a retry removes them, a held session folder must not keep
+    # the lock: another launch would fail with BRIDGE_PROJECT_LOCKED for no
+    # reason in the project.
     from renforge.bridge import launcher
 
     session_root = tmp_path / "session"
@@ -2727,20 +2732,14 @@ def test_a_deferred_reaper_frees_the_lock_once_only_the_session_folder_is_left(
     process.returncode = 0
     lock = _RecordingLock()
     locked_at_root_attempt: list[bool] = []
-    artifact_calls: list[int] = []
 
     def held_root(_path):
         locked_at_root_attempt.append(not lock.released.is_set())
         return len(locked_at_root_attempt) > 4
 
-    def clear_on_second_try(*_args, **_kwargs):
-        artifact_calls.append(1)
-        if len(artifact_calls) == 1:
-            raise RuntimeError("held open")
-        return True
-
+    remove, artifact_calls = _removal_failing_once(RuntimeError("held open"))
     monkeypatch.setattr(launcher, "_remove_session_root", held_root)
-    monkeypatch.setattr(launcher, "remove_bridge_artifacts", clear_on_second_try)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
     reapers = _Reapers(monkeypatch, launcher)
 
     launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
@@ -2790,25 +2789,19 @@ def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
     monkeypatch, tmp_path: Path
 ) -> None:
     # release() closes the lock file even when unlocking raises, so the lock
-    # is free; the reaper skipped forgetting it and kept the object for good.
+    # is free and the reaper must forget it.
     from renforge.bridge import launcher
 
     process = _FakeProcess()
     process.returncode = 0
-    artifact_calls: list[int] = []
-
-    def clear_on_second_try(*_args, **_kwargs):
-        artifact_calls.append(1)
-        if len(artifact_calls) == 1:
-            raise RuntimeError("held open")
-        return True
+    remove, _calls = _removal_failing_once(RuntimeError("held open"))
 
     class _UnlockFails(_RecordingLock):
         def release(self) -> None:
             super().release()
             raise OSError("unlock failed")
 
-    monkeypatch.setattr(launcher, "remove_bridge_artifacts", clear_on_second_try)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
     _run_reaper_inline(monkeypatch, launcher)
     lock = _UnlockFails()
 
@@ -2821,21 +2814,14 @@ def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
 def test_failed_launch_cleanup_retries_bridge_files_a_race_left(
     monkeypatch, tmp_path: Path
 ) -> None:
-    # A file that vanished between its check and its removal raised
-    # FileNotFoundError before the manifest was removed. That counted as
-    # removed: the retries stopped, with the manifest left and no warning.
+    # A file that vanishes between its check and its removal raises
+    # FileNotFoundError before the manifest is removed; that is not "removed",
+    # so the cleanup retries.
     from renforge.bridge import launcher
 
-    artifact_calls: list[int] = []
-
-    def race_then_clear(*_args, **_kwargs):
-        artifact_calls.append(1)
-        if len(artifact_calls) == 1:
-            raise FileNotFoundError(errno.ENOENT, "sibling vanished")
-        return True
-
-    monkeypatch.setattr(launcher, "remove_bridge_artifacts", race_then_clear)
-    clock = _FakeClock()
+    remove, artifact_calls = _removal_failing_once(FileNotFoundError(errno.ENOENT, "sibling vanished"))
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
+    clock = _ReaperClock()
 
     left = launcher._finish_failed_launch_cleanup(
         tmp_path,
@@ -2854,15 +2840,15 @@ def test_failed_launch_cleanup_retries_bridge_files_a_race_left(
 def test_failed_launch_cleanup_names_the_error_that_kept_the_bridge_files(
     monkeypatch, tmp_path: Path, caplog
 ) -> None:
-    # The warning named only the folder, not whether an ownership conflict
-    # or a file held open kept the files: the one thing a user can act on.
+    # Whether an ownership conflict or a file held open kept the files is
+    # the one thing a user can act on, so the warning names the error.
     from renforge.bridge import launcher
 
     def conflict(*_args, **_kwargs):
         raise RuntimeError("BRIDGE_ARTIFACT_OWNERSHIP_CONFLICT: digest changed")
 
     monkeypatch.setattr(launcher, "remove_bridge_artifacts", conflict)
-    clock = _FakeClock()
+    clock = _ReaperClock()
 
     with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
         left = launcher._finish_failed_launch_cleanup(

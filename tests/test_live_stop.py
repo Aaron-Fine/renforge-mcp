@@ -1256,7 +1256,7 @@ def test_stop_game_reports_the_close_error_itself(tmp_path: Path) -> None:
     task.session = session
     live._LAUNCHES[key] = task
     try:
-        # It used to surface as UnboundLocalError from the cleanup code.
+        # The error close() raised, not an UnboundLocalError from the cleanup code.
         with pytest.raises(OSError, match="bridge socket gone"):
             live.stop_game(str(project))
         assert task.lifecycle == "closing"

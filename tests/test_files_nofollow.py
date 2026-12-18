@@ -602,8 +602,8 @@ def test_windows_read_chains_need_only_traverse_on_the_way(
 def test_windows_read_chains_open_the_anchor_without_list_access(
     monkeypatch: pytest.MonkeyPatch, target: str, writable: bool, listable: bool, anchor_lists: bool
 ) -> None:
-    # A drive or share root that allows traversal but denies listing failed
-    # the whole read at its first open.
+    # A drive or share root may allow traversal but deny listing; a read
+    # through it must not ask the root for list access.
     anchors: list[int | None] = []
 
     def open_anchor(_path, *, action="atomic-write", writable=False, access=None):
@@ -900,8 +900,8 @@ def test_an_exclusive_write_keeps_its_error_when_the_partial_file_is_held(
     tmp_path: Path, monkeypatch, fsync, expected: type[BaseException]
 ) -> None:
     # On Windows a scanner can hold the new file open, so removing the
-    # partial file fails. That PermissionError used to replace the write's
-    # own error (a full disk here); the interrupt must survive it as well.
+    # partial file fails. That PermissionError must not replace the write's
+    # own error (a full disk here), nor an interrupt.
     class _HeldPath(type(Path())):
         def unlink(self, missing_ok: bool = False) -> None:
             raise PermissionError("file is held open")
