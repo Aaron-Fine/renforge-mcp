@@ -2619,7 +2619,7 @@ def run_scenario(
     started = time.monotonic()
     deadline = started + float(timeout)
     results: list[dict[str, Any]] = []
-    # Write receipts in step order; a save's arrive formatted and are kept as given.
+    # Write receipts in step order; a save step's receipt is already formatted.
     receipts: list[str] = []
     last_action: str | None = None
     overall_ok = True
