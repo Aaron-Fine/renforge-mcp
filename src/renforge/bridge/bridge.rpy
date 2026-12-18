@@ -7855,9 +7855,8 @@ init python:
                 return {"ok": False, "error": refusal, "interaction": interaction, "observation": raw}
         if payload.get("key") is not None:
             return _renforge_act_key(payload, interaction, bridge)
-        wanted = payload.get("id")
-        if not isinstance(wanted, builtins.str) or not wanted:
-            return _renforge_act_refusal("missing", interaction)
+        # validate_act_payload left a non-empty control id here.
+        wanted = payload["id"]
         match = next(((focus, control) for focus, control in pairs if control.get("id") == wanted), None)
         if match is None:
             return _renforge_act_refusal("missing", interaction, wanted)
@@ -7932,9 +7931,8 @@ init python:
             result["y"] = y
             return result
         if "text" in operations:
-            text = payload.get("text")
-            if not isinstance(text, str):
-                return _renforge_act_refusal("text_required", interaction, wanted)
+            # guard_act refused a text control without a string.
+            text = payload["text"]
             if pygame is None:
                 return {"ok": False, "error": "pygame_sdl2 event API is unavailable"}
             widget = getattr(focus, "widget", None)
@@ -9465,10 +9463,10 @@ init python:
                         _renforge_progress_finish("error")
 
             def apply_transitions_off():
-                """Once per launch, turn transitions off when the launcher asks for it."""
+                """Once per launch, turn transitions off when the launcher asks for it.
+
+                It asks only when the session's preferences are its own, never the player's."""
                 if not getattr(bridge, "transitions_applied", False):
-                    # Once per launch: the launcher asks for it only when the
-                    # session's preferences are its own, never the player's.
                     bridge.transitions_applied = True
                     import os as _os  # a reload_script store wipe removes module globals
                     if _os.environ.get("RENFORGE_BRIDGE_TRANSITIONS") == "off":
