@@ -748,4 +748,3 @@ def test_validate_refuses_a_project_on_an_engine_older_than_8(monkeypatch, tmp_p
     assert result["details"]["project_path"] == str(project)
     assert result["details"]["minimum_version"] == "8.0.0"
     assert result["checks"] == ["lint"]
-
