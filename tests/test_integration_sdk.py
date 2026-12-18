@@ -2107,19 +2107,19 @@ label start:
         assert session.client.eval_expr("__import__('renpy').config.skipping") is None
 
 
-@pytest.mark.skipif(not os.environ.get('DISPLAY'), reason='live bridge needs a display')
-@pytest.mark.parametrize('terminal', ['custom_screen', 'clean_exit', 'nonzero_exit'])
+@pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display")
+@pytest.mark.parametrize("terminal", ["custom_screen", "clean_exit", "nonzero_exit"])
 def test_live_terminal_boundaries_do_not_invent_story_endings(sdk, tmp_path, monkeypatch, terminal):
     from renforge.bridge.launcher import launch_with_bridge
     from renforge.project import RenpyProject
     from renforge.tools import live
 
-    project = tmp_path / 'terminal_boundary'
-    (project / 'game').mkdir(parents=True)
-    ending = {'custom_screen': 'call screen terminal',
-              'clean_exit': '$ renpy.quit(status=0)',
-              'nonzero_exit': '$ renpy.quit(status=1)'}[terminal]
-    (project / 'game' / 'script.rpy').write_text('''
+    project = tmp_path / "terminal_boundary"
+    (project / "game").mkdir(parents=True)
+    ending = {"custom_screen": "call screen terminal",
+              "clean_exit": "$ renpy.quit(status=0)",
+              "nonzero_exit": "$ renpy.quit(status=1)"}[terminal]
+    (project / "game" / "script.rpy").write_text("""
 screen main_menu():
     textbutton "Begin" action Start("chapter")
 screen say(who, what):
@@ -2134,27 +2134,27 @@ label start:
 label chapter:
     "Final line."
     %s
-''' % ending, encoding='utf-8')
+""" % ending, encoding="utf-8")
     with launch_with_bridge(sdk, RenpyProject(project), startup_timeout=90, editor=False) as session:
         monkeypatch.setitem(live._SESSIONS, live._key(project), session)
         initial = live.advance_until(str(project), timeout=10, screenshot=False)
-        start = next(control for control in initial['observation']['controls'] if control['text'] == 'Begin')
-        result = live.act(str(project), control_id=start['id'], interaction=initial['observation']['interaction'],
+        start = next(control for control in initial["observation"]["controls"] if control["text"] == "Begin")
+        result = live.act(str(project), control_id=start["id"], interaction=initial["observation"]["interaction"],
             timeout=10, screenshot=False)
-        progress = result['progress']
-        assert progress['stop'] != 'end', result
-        assert progress['ending'] is None, result
-        if terminal == 'custom_screen':
-            assert progress['stop'] == 'none', result
-            assert result['observation']['lifecycle'] == {'phase': 'playing', 'ending': None}
+        progress = result["progress"]
+        assert progress["stop"] != "end", result
+        assert progress["ending"] is None, result
+        if terminal == "custom_screen":
+            assert progress["stop"] == "none", result
+            assert result["observation"]["lifecycle"] == {"phase": "playing", "ending": None}
         else:
             session.process.wait(timeout=10)
             # A fresh query has verified termination, even if the first lost
             # reply preceded the OS exit notification.
             status = live.advance_until(str(project), timeout=2, screenshot=False)
-            assert status['stop'] == ('exited' if terminal == 'clean_exit' else 'crash'), status
-            assert status['ending'] is None
-            assert status['process']['exit_code'] == (0 if terminal == 'clean_exit' else 1)
+            assert status["stop"] == ("exited" if terminal == "clean_exit" else "crash"), status
+            assert status["ending"] is None
+            assert status["process"]["exit_code"] == (0 if terminal == "clean_exit" else 1)
 
 
 @pytest.mark.skipif(not os.environ.get("DISPLAY"), reason="live bridge needs a display (set DISPLAY, or run under xvfb)")
