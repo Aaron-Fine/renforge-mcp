@@ -7524,20 +7524,13 @@ init python:
         return shared
 
 
-    def _renforge_explain_statement_reply(node, screen_name, conditions, screens, scoped=None):
-        """The reply for a statement found in ``screen_name``; ``screens`` are
-        the screens on its paths, whose parameters and defaults ``values`` skips.
+    def _renforge_explain_statement_reply(node, screen_name, conditions, bound=(), scoped=None):
+        """The reply for a statement found in ``screen_name``; ``bound`` are
+        the names local to that screen, which ``values`` skips.
 
         ``scoped``, when given, pairs each condition ``values`` reads with
         the names local to the screen it is read in, so a name local to one
         screen is still read from the store for a condition of another."""
-        bound = builtins.set()
-        if scoped is None:
-            seen = builtins.set()
-            for screen in screens:
-                if id(screen) not in seen:
-                    seen.add(id(screen))
-                    bound |= _renforge_explain_screen_locals(screen)
         where = _renforge_explain_loc(node) or {}
         return {
             "defined_in_screen": screen_name,
@@ -7588,12 +7581,9 @@ init python:
                 read = found if len(paths) > 1 else [(None, found[0][1][:len(shared)], found[0][2], found[0][3])]
                 scoped = [[[text, scope_locals(item[2][scope][2])] for text, scope in zip(item[1], item[3])]
                           for item in read]
-                reply = _renforge_explain_statement_reply(
-                    node, screens[-1][0], shared,
-                    [screen[2] for item in found for screen in item[2]], scoped)
+                reply = _renforge_explain_statement_reply(node, screens[-1][0], shared, scoped=scoped)
                 if len(paths) > 1:
                     reply["paths"] = paths
-                    reply["_paths"] = paths
                 if ctx["more"]:
                     reply["paths_truncated"] = True
                 return reply
@@ -7605,7 +7595,8 @@ init python:
             seen.add(id(ast))
             found = _renforge_explain_find(getattr(ast, "children", None), wanted, [])
             if found is not None:
-                return _renforge_explain_statement_reply(found[0], screen_name, found[1], [screen])
+                return _renforge_explain_statement_reply(
+                    found[0], screen_name, found[1], bound=_renforge_explain_screen_locals(screen))
         return {"statement": None, "reason": "location not found in screen definitions"}
 
 
@@ -8231,8 +8222,8 @@ init python:
         """Current values of the variables behind the conditions in a result.
 
         ``conditions`` are the conditions enclosing an explained control
-        (``"if x > 3"``, ``"for i in items"``), or ``_paths`` holds them for
-        each path when there are several; ``_conditions`` and ``_bound``
+        (``"if x > 3"``, ``"for i in items"``), or ``_scoped`` holds them for
+        each path with the names local to each screen; ``_conditions`` and ``_bound``
         are the raw conditions and loop targets a label, screen or script
         walk recorded. A name whose read fails is left out; the names whose
         value was cut short, or left out once the values pass
@@ -8246,9 +8237,7 @@ init python:
             # Each condition with the names local to the screen it is read in.
             paths = [[(text, builtins.frozenset(local)) for text, local in path] for path in scoped]
         else:
-            # A statement reached by several paths reads the conditions of each.
-            paths = [[(text, builtins.frozenset()) for text in path]
-                     for path in result.get("_paths") or [result.get("conditions") or ()]]
+            paths = [[(text, builtins.frozenset()) for text in result.get("conditions") or ()]]
         for path in paths:
             for text, local in path:
                 if text.startswith("for "):
@@ -8334,7 +8323,7 @@ init python:
                 reads[str(name)] = read
             return {"ok": True, "variables": reads, "truncated": spent or len(names) > len(wanted)}
         result = _renforge_h_explain_selected(payload)
-        if isinstance(result, builtins.dict) and result.get("ok") is not False:
+        if result.get("ok") is not False:
             cut = []
             values = _renforge_explain_condition_values(result, cut)
             if values:
@@ -8343,12 +8332,10 @@ init python:
             if cut:
                 # Values cut short; variables=[...] reads them alone, with their cut paths.
                 result["values_truncated"] = cut
-        if isinstance(result, builtins.dict):
-            # Walk notes feed values only; they are not part of the reply.
-            result.pop("_conditions", None)
-            result.pop("_bound", None)
-            result.pop("_paths", None)
-            result.pop("_scoped", None)
+        # Walk notes feed values only; they are not part of the reply.
+        result.pop("_conditions", None)
+        result.pop("_bound", None)
+        result.pop("_scoped", None)
         return result
 
     def _renforge_h_explain_selected(payload):
