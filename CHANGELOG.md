@@ -45,8 +45,8 @@ versioning.
   screens no longer hides an ending.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
-  possibly scaled, image, and a descriptor from another session or of another
-  capture size is refused.
+  possibly scaled, image, and a descriptor from another session, of another
+  capture size, or missing a field is refused.
 - `renforge_explain` (read-only) says where game content is defined and what
   it does, from the running game's loaded syntax trees, without evaluating
   their code (`id` finds the control as `renforge_observe` does, asking each
@@ -69,8 +69,6 @@ versioning.
   `truncated` and `cut` say what was left out) and cycle-safe, and a name
   that cannot be read is an error entry of its own. Output is bounded by
   `limit` (1-2000, default 200).
-  possibly scaled, image, and a descriptor from another session, of another
-  capture size, or missing a field is refused.
 
 ### Changed
 
