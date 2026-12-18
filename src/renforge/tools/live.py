@@ -20,6 +20,7 @@ import math
 import os
 import threading
 import time
+import uuid
 from collections import deque
 from pathlib import Path
 from typing import Any, Callable, Mapping
@@ -2353,15 +2354,22 @@ def click_element(
 
     When ``wait_for_effect`` is true, poll business events correlated to this
     click (e.g. ``quick_save.completed``) for up to ``effect_timeout`` seconds.
+    Without ``interaction_id``, the click gets its own, returned with the
+    effect, so another click's event does not satisfy the wait.
     """
 
     def _handler(client: BridgeClient) -> dict:
         cursor = 0
+        own_id = interaction_id
         if wait_for_effect:
             try:
                 cursor = int(client.poll_events(0).get("cursor") or 0)
             except Exception:
                 cursor = 0
+            if own_id is None:
+                # The wait accepts only this click's events, not a matching
+                # event from another click on the same game.
+                own_id = f"click_element-{uuid.uuid4().hex}"
         kwargs: dict[str, Any] = {
             "text": text,
             "id": id,
@@ -2371,12 +2379,12 @@ def click_element(
         }
         if expected_frame_id is not None:
             kwargs["expected_frame_id"] = expected_frame_id
-        if interaction_id is not None:
-            kwargs["interaction_id"] = interaction_id
+        if own_id is not None:
+            kwargs["interaction_id"] = own_id
         reply = client.click_element(**kwargs)
         if not wait_for_effect or not isinstance(reply, dict) or not reply.get("ok", True):
             return reply
-        iid = reply.get("interaction_id") or interaction_id
+        iid = reply.get("interaction_id") or own_id
         action_name = None
         element = reply.get("element") if isinstance(reply.get("element"), dict) else {}
         action_name = reply.get("action") or element.get("action")
