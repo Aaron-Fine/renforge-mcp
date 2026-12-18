@@ -831,3 +831,20 @@ def get_or_install_sdk(
                     shutil.rmtree(quarantine, ignore_errors=True)
 
     return RenpySdk(version=resolved_version, root=cache_root)
+
+
+def resolve_supported_sdk(
+    version: str = "stable",
+    *,
+    project_root: Path,
+    project_sdks: bool = True,
+) -> RenpySdk:
+    """The SDK to run the project at ``project_root`` on, after the runtime check.
+
+    :func:`require_supported_runtime` first, so a refused game or a malformed
+    selector raises its :class:`~renforge.launch_env.LaunchError` before any
+    download; then :func:`get_or_install_sdk` on the engine record that check
+    read. ``project_sdks`` is passed through.
+    """
+    engine = require_supported_runtime(version, project_root=project_root)
+    return get_or_install_sdk(version, project_root=project_root, project_sdks=project_sdks, engine=engine)

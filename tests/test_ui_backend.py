@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from renforge import sdk as sdk_module
 from renforge.ui import activity as activity_module
 from renforge.ui import graph
 from renforge.ui import poller
@@ -702,7 +703,7 @@ def test_story_map_caches_after_first_build(tmp_path: Path, monkeypatch) -> None
         "RenpyProject",
         lambda root: SimpleNamespace(abs_root=Path(root).resolve()),
     )
-    monkeypatch.setattr(graph, "get_or_install_sdk", lambda **_kwargs: "sdk")
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: "sdk")
 
     first = graph.build_story_map(project)
     second = graph.build_story_map(project)

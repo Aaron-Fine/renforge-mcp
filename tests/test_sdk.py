@@ -790,7 +790,7 @@ def test_one_shot_commands_refuse_a_pre_8_game_before_resolving_an_sdk(
     from renforge.tools import project_ops
 
     project = _pre_8_project(tmp_path / "game7")
-    for module in (lint, project_ops):
+    for module in (sdk, project_ops):
         monkeypatch.setattr(module, "get_or_install_sdk",
                             lambda *_a, **_k: pytest.fail("must not resolve an SDK below 8.0"))
     calls = {
@@ -814,7 +814,7 @@ def test_the_story_map_of_a_pre_8_game_skips_the_native_dump(monkeypatch, tmp_pa
     from renforge.ui import graph
 
     project = _pre_8_project(tmp_path / "game7")
-    monkeypatch.setattr(graph, "get_or_install_sdk", lambda *_a, **_k: pytest.fail("must not resolve an SDK"))
+    monkeypatch.setattr(sdk, "get_or_install_sdk", lambda *_a, **_k: pytest.fail("must not resolve an SDK"))
     monkeypatch.setattr(graph, "run_native_dump", lambda *_a, **_k: pytest.fail("must not run Ren'Py"))
 
     story_map = graph.build_story_map(str(project))
@@ -835,7 +835,7 @@ def test_a_corrected_pin_rebuilds_a_story_map_cached_without_the_dump(monkeypatc
         resolved.append(kwargs["project_root"])
         raise RuntimeError("no SDK in this test")
 
-    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    monkeypatch.setattr(sdk, "get_or_install_sdk", resolve)
     assert graph.build_story_map(str(project))["ok"] is True
     assert graph.build_story_map(str(project))["ok"] is True
     assert resolved == []  # refused, then served from the cache
@@ -867,7 +867,7 @@ def test_a_runtime_added_to_a_dual_build_rebuilds_a_story_map_cached_without_the
         resolved.append(kwargs["project_root"])
         raise RuntimeError("no SDK in this test")
 
-    monkeypatch.setattr(graph, "get_or_install_sdk", resolve)
+    monkeypatch.setattr(sdk, "get_or_install_sdk", resolve)
     assert graph.build_story_map(str(project))["ok"] is True
     assert graph.build_story_map(str(project))["ok"] is True
     assert resolved == []  # 7.4 is refused, then served from the cache
@@ -900,7 +900,7 @@ def test_a_hostile_renforge_json_never_escapes_as_a_raw_exception(monkeypatch, t
     def no_sdk(*_args, **_kwargs):
         raise ReachedSdk
 
-    for module in (lint, live, project_ops, validate, graph):
+    for module in (sdk, live, project_ops):
         monkeypatch.setattr(module, "get_or_install_sdk", no_sdk)
     monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
 
@@ -1000,7 +1000,7 @@ def test_every_entry_point_selects_the_sdk_from_the_record_it_checked(monkeypatc
         seen.append(kwargs.get("engine"))
         raise Stop
 
-    for module in (lint, live, project_ops, validate, graph):
+    for module in (sdk, live, project_ops):
         monkeypatch.setattr(module, "get_or_install_sdk", capture)
     monkeypatch.setattr(graph, "_STORY_MAP_CACHE", {})
     calls = {

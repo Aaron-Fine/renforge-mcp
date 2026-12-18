@@ -14,7 +14,7 @@ from .. import translation as _tr
 from ..assets import analyze_assets
 from ..launch_env import LaunchError
 from ..project import RenpyProject
-from ..sdk import RenpySdk, get_or_install_sdk, require_supported_runtime
+from ..sdk import RenpySdk, get_or_install_sdk, resolve_supported_sdk
 
 
 def _project(project_path: str) -> tuple[RenpyProject | None, dict | None]:
@@ -34,11 +34,9 @@ def _sdk_project(project_path: str, version: str) -> tuple[RenpySdk | None, Renp
     if err:
         return None, None, err
     try:
-        engine = require_supported_runtime(version, project_root=project.abs_root)
+        return resolve_supported_sdk(version, project_root=project.abs_root), project, None
     except LaunchError as exc:
         return None, None, exc.to_dict()
-    try:
-        return get_or_install_sdk(version, project_root=project.abs_root, engine=engine), project, None
     except Exception as exc:
         return None, None, {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 

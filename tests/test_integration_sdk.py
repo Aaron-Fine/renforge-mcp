@@ -1364,6 +1364,7 @@ def _minimal_game(root: Path, script: str) -> Path:
 def test_lint_leaves_the_players_persistent_data_alone(sdk, tmp_path: Path, monkeypatch) -> None:
     """Ren'Py writes persistent data whenever it starts, lint included."""
     from renforge import lint
+    from renforge import sdk as sdk_module
 
     game = _minimal_game(tmp_path / "lint_game", """
 define config.save_directory = "renforge-lint-canary"
@@ -1373,7 +1374,7 @@ label start:
 """)
     home = tmp_path / "home"
     home.mkdir()
-    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
     monkeypatch.setenv("HOME", str(home))
     monkeypatch.setenv("APPDATA", str(home / "AppData" / "Roaming"))
 
@@ -1389,6 +1390,7 @@ label start:
 def test_lint_keeps_its_private_savedir_when_the_game_sets_one_early(sdk, tmp_path: Path, monkeypatch) -> None:
     """A game's python early may point config.savedir at the player's folder; lint still reads and writes none of it."""
     from renforge import lint
+    from renforge import sdk as sdk_module
 
     player = tmp_path / "player-saves"
     player.mkdir()
@@ -1409,7 +1411,7 @@ label start:
     marker = tmp_path / "savedir-used.txt"
     monkeypatch.setenv("RENFORGE_TEST_PLAYER_SAVEDIR", str(player))
     monkeypatch.setenv("RENFORGE_TEST_SAVEDIR_MARKER", str(marker))
-    monkeypatch.setattr(lint, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
+    monkeypatch.setattr(sdk_module, "get_or_install_sdk", lambda *_args, **_kwargs: sdk)
 
     result = lint.run_lint(game, timeout=180)
 
