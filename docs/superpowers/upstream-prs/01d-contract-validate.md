@@ -1,5 +1,5 @@
 <!--
-title: fix(validate): the schema matches what the runtime accepts for checks and timeout
+title: fix(validate): the schema refuses an empty checks list and states the timeout range
 head: Aaron-Fine:upstream-pr/contract-validate
 base: main (alex-jordan547/renforge-mcp)
 fork dry run: Aaron-Fine/renforge-mcp#52
@@ -8,7 +8,7 @@ fork dry run: Aaron-Fine/renforge-mcp#52
 
 ## Summary
 
-`renforge_validate`'s schema now matches what the runtime accepts: it
+`renforge_validate`'s schema now refuses what the runtime refuses: it
 refuses an empty `checks` list, and the `timeout` text states the 0-600
 range instead of promising to clamp values the schema already refuses.
 
@@ -80,6 +80,10 @@ parameters (contract snapshot regenerated).
 
 - `minItems` applies to the array branch only, so omitted and `null` stay
   valid.
+- The `checks` items keep upstream's `"lint"` enum, which is stricter than
+  the runtime: the runtime strips and lowercases each name, so it also takes
+  `"LINT"` or `" lint "`. The schema keeps naming the one spelling a client
+  should send, and this PR leaves that as it was.
 - 1a changes other lines of the `renforge_validate` definition and its
   snapshot entry (the description and a new `authorize`); the two merge
   cleanly in either order.
@@ -101,7 +105,7 @@ play loop (item 3 of #115).
 | 1a | fix(policy): staged validate and wait_until expr need authorize under enforce | none |
 | 1b | fix(receipts): one receipt rule for savedir and imported-save receipts | none |
 | 1c | fix(scenario): keep a save step's receipt in the scenario report | none |
-| 1d | fix(validate): the schema matches what the runtime accepts for checks and timeout | none |
+| 1d | fix(validate): the schema refuses an empty checks list and states the timeout range | none |
 | 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
 | 3 | feat(launch): report a game's startup error at once | none |
 | 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |

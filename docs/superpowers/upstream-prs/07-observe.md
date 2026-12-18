@@ -183,7 +183,7 @@ play loop (item 3 of #115).
 | 1a | fix(policy): staged validate and wait_until expr need authorize under enforce | none |
 | 1b | fix(receipts): one receipt rule for savedir and imported-save receipts | none |
 | 1c | fix(scenario): keep a save step's receipt in the scenario report | none |
-| 1d | fix(validate): the schema matches what the runtime accepts for checks and timeout | none |
+| 1d | fix(validate): the schema refuses an empty checks list and states the timeout range | none |
 | 2 | feat(sdk): run each game on the Ren'Py minor it was made for | none |
 | 3 | feat(launch): report a game's startup error at once | none |
 | 4 | feat(launch): a configurable 180 s startup deadline, and no editor window on a crash | none |
