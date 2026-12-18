@@ -45,8 +45,8 @@ versioning.
   screens no longer hides an ending.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
-  possibly scaled, image, and a descriptor from another session or of another
-  capture size is refused.
+  possibly scaled, image, and a descriptor from another session, of another
+  capture size, or missing a field is refused.
 - `renforge_act(project_path, observation_id, id, value, screenshot, timeout)`
   acts on one control from an observation (with a `value`: text, a number,
   `{x, y}` for a viewport, or a drop target id), presses a `key/<name>`, or
@@ -69,8 +69,6 @@ versioning.
 - `RENFORGE_VSYNC=on` keeps vsync for launched games, and
   `RENFORGE_TRANSITIONS=on` keeps transitions in sessions with isolated
   preferences.
-  possibly scaled, image, and a descriptor from another session, of another
-  capture size, or missing a field is refused.
 
 ### Changed
 
