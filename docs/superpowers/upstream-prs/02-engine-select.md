@@ -76,7 +76,7 @@ Part of #115, item 2 (the engine half). Refs #115.
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1707 passed, 67 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1708 passed, 67 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no change under `ui/`;
   `src/renforge/ui/graph.py` is the Python dashboard backend)
 - Manual verification:
@@ -85,7 +85,7 @@ Part of #115, item 2 (the engine half). Refs #115.
     launcher refuses a 7.x SDK before it takes the project lock;
   - the demo-based tests in `test_integration_sdk.py` and the Live Editor
     acceptance file run on the engine the demo pins.
-- CI on the fork at 8e07134: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 95cb7a5: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 

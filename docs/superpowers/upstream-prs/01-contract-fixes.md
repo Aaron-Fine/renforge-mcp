@@ -75,7 +75,7 @@ Follow-up to #116 (write receipts) and #125. Refs #115.
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1650 passed, 66 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1648 passed, 66 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no change under `ui/`)
 - Manual verification:
   - a denied staged validate never reaches `validate_project`, and a denied
@@ -83,7 +83,7 @@ Follow-up to #116 (write receipts) and #125. Refs #115.
   - receipt tests compare against literal paths, Windows path shapes, a
     savedir inside the project, a savedir reached through a link, and a link
     loop.
-- CI on the fork at 0d2f28f: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 278b9b1: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 

@@ -13,7 +13,9 @@ A failed launch no longer keeps the project lock until RenForge exits, and
 The cleanup after a failed launch retries for at most 60 seconds once the game
 has exited, then logs what it left behind. An incomplete stop returns
 `ok: false` with `BRIDGE_TEARDOWN_INCOMPLETE` and can be retried. Three
-smaller fixes keep a failed step from leaving files or sockets behind.
+smaller fixes keep a failed step from leaving files or sockets behind, and
+one lets read-only paths work under a Windows drive or share root that denies
+listing.
 
 ## Motivation and related issue
 
@@ -73,7 +75,7 @@ Refs #115 (launch reliability).
     releases the lock after the bound, and a session folder left alone is
     retried without the lock;
   - a simulated interrupt during a bridge file write leaves no partial file.
-- CI on the fork at 43264d6: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 01c6266: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 - macOS: passed on the final commit.

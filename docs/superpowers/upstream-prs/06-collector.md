@@ -90,7 +90,7 @@ Refs #115 (item 3, the agent play loop).
     click on a custom displayable that decides hover while rendering; a
     scaled, scrolling menu on a custom layer; autopilot finishing past a menu
     with clipped entries.
-- CI on the fork at 7ea8d86: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at c27c192: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 - macOS: passed on the final commit.
@@ -136,8 +136,9 @@ discovery), `CHANGELOG.md`, and the tool descriptions listed above.
 - Most of the size is `bridge.rpy` (about 2,900 added lines) and its tests.
   Inspection never runs a displayable's input handling or calls its render
   method; alpha checks rasterize the cached render.
-- No game class names, action-field conventions or labels classify custom
-  displayables; unhandled custom input is reported as an uncertain region.
+- Unhandled custom input is reported as an uncertain region. A game's own
+  displayable is listed as a control only when its `action` (or one `*click*`
+  attribute) holds Ren'Py Actions; class names are a fallback for roles.
 - A coordinate click that rests 0.1 s is serialized in the bridge, held to a
   0.75 s lease and an interaction-generation guard, and replies after it has
   released the pointer. `expected_frame_id` is checked when the request

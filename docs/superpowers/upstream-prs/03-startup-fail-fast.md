@@ -70,7 +70,7 @@ All in `bridge/launcher.py`:
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1689 passed, 69 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1688 passed, 69 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no change under `ui/`)
 - Manual verification:
   - unit tests run the launcher against a fake game on a clock that moves
@@ -80,7 +80,7 @@ All in `bridge/launcher.py`:
   - two new real-engine tests in `test_integration_sdk.py`: an init error
     fails within 30 seconds with the report and leaves no injected files, and
     a `DISPLAY` that cannot open keeps `DISPLAY_START_FAILED`.
-- CI on the fork at 597ca4c: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 86636e0: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 

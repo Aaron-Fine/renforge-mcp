@@ -42,8 +42,8 @@ Refs #115 (launch reliability).
 - **No-op editor** (`bridge/no_editor.py`): an `Editor` with no-op `begin`,
   `open` and `end`, set as `RENPY_EDIT_PY` for launched games. A
   `RENPY_EDIT_PY` already set in the server environment is kept.
-- `scripts/smoke_renpy_launch.py` uses the configured deadline unless one is
-  passed.
+- `scripts/smoke_renpy_launch.py` and `scripts/smoke_renpy_env.sh` use the
+  configured deadline unless one is passed.
 - The `renforge_launch` `timeout` description names the new default
   (contract snapshot regenerated).
 
@@ -56,7 +56,7 @@ Refs #115 (launch reliability).
   - unit tests cover the default, a valid and an invalid
     `RENFORGE_STARTUP_TIMEOUT`, the no-op editor and a kept
     `RENPY_EDIT_PY`, and the deadline a delegated launch sends.
-- CI on the fork at 2c31e57: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at c9a7556: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 
