@@ -80,6 +80,14 @@ the `builtins` module, so they survive `renpy.reload_script()` wiping the
 store. Names Ren'Py rebinds in the store on purpose (its revertable containers,
 `eval`, `str`, `open`, `print`, `input`) keep their store meaning.
 
+The bridge's source is split as the Live Editor's panels are:
+`bridge_payload()` appends `bridge/explain.rpy` (the `renforge_explain`
+handlers) to `bridge/bridge.rpy` as an `init 1 python:` block, which Ren'Py
+runs after the bridge's `init python:` block; it calls the bridge's helpers
+and adds its command to the bridge's handler table. The game still gets one
+injected bridge file, with one manifest entry, digest, and cleanup path, and
+the bridge runtime tests run the same two blocks in order.
+
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the
 `starting`, `ready`, or `failed` result, and `renforge_stop` signals the launch
