@@ -570,7 +570,8 @@ menu), the tool replies early with `{"ok": true, "nested_interaction": true,
 "command", "note"}` (plus `interaction_id` when the caller sent one); observe
 to see the new interaction. The action has not finished: it ends when that
 interaction does, and the bridge then emits a `nested_action.ended` event
-(`command`, `ok`, and `error` on a failure); a failure is also a
+(`command`, `ok`, and `error` on a failure, whether the action raised or
+returned `ok: false`); a failure is also a
 `bridge.error` event, so `renforge_get_errors` reports it. A
 `renforge_run_scenario` `select_choice`, `click` or `click_at` step answered
 this way is marked `nested_interaction: true`.

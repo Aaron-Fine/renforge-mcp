@@ -807,14 +807,15 @@ class BridgeClient:
         click is sent to Ren'Py. A frame descriptor cannot be combined with
         ``expected_screenshot`` or ``expected_screenshot_hash``: it also sets
         the coordinate space, so the combination is refused rather than one
-        guard silently dropped. A descriptor sent to a bridge that cannot
-        check it is refused with ``GUARD_UNSUPPORTED``.
+        guard silently dropped. A descriptor, in either field, sent to a
+        bridge that cannot check it is refused with ``GUARD_UNSUPPORTED``.
         """
         is_descriptor = is_frame_descriptor(expected_frame_id)
         if is_descriptor and (expected_screenshot is not None or expected_screenshot_hash is not None):
             return {"ok": False, "error": "a frame descriptor in expected_frame_id cannot be combined "
                                           "with expected_screenshot or expected_screenshot_hash"}
-        if is_descriptor:
+        if is_descriptor or is_frame_descriptor(expected_screenshot):
+            # The bridge takes a descriptor from either field.
             # An older bridge takes a descriptor for a hash guard: it checks
             # neither the session nor the delivered size.
             refusal = self._refuse_unchecked_guard("click_at_frame_descriptor")

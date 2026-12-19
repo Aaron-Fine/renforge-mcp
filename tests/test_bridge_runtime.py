@@ -6911,6 +6911,28 @@ def test_a_sayer_that_records_no_line_is_not_the_previous_speaker(running_bridge
         ("Aside", "An unrecorded line."), (None, "A line from Python.")]
 
 
+@pytest.mark.parametrize("sayer", ["extend", "more"])
+def test_an_extend_line_keeps_the_speaker_it_is_shown_with(running_bridge, monkeypatch, sayer):
+    """`extend` has no name; Ren'Py shows its line as _last_say_who's (record_say=False keeps that)."""
+    renpy = running_bridge.renpy
+    renpy.store.hero = types.SimpleNamespace(name="Hero")
+    renpy.store.extend = types.SimpleNamespace(record_say=False)
+    renpy.store.more = renpy.store.extend  # define more = extend
+    renpy.store._last_say_who = "hero"
+    _running_say(renpy, monkeypatch, sayer)
+    callback = renpy.config.all_character_callbacks[0]
+    callback("begin", what="Hello. And more.")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert (says[-1]["who"], says[-1]["what"]) == ("Hero", "Hello. And more.")
+    callback("end")
+    # Another nameless sayer is still no speaker.
+    renpy.store.nameless = types.SimpleNamespace(record_say=False)
+    _running_say(renpy, monkeypatch, "nameless")
+    callback("begin", what="Who says this?")
+    says = [e for e in running_bridge.client.poll_events()["events"] if e["type"] == "say"]
+    assert (says[-1]["who"], says[-1]["what"]) == (None, "Who says this?")
+
+
 def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(running_bridge, monkeypatch):
     """_last_say_who may name the previous speaker, so a failed lookup names none."""
     renpy = running_bridge.renpy
@@ -7651,7 +7673,7 @@ def test_a_request_drained_inside_a_nested_interaction_restores_the_outer_contex
     assert request is not None and request.command == "rf_outer"
 
 
-@pytest.mark.parametrize("ending", ["returns", "raises"])
+@pytest.mark.parametrize("ending", ["returns", "raises", "returns_failure"])
 def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_bridge, ending):
     """The listener may already be sending the nested reply; the handler's own end leaves it alone."""
     import sys
@@ -7669,6 +7691,9 @@ def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_
         release.wait(5)
         if ending == "raises":
             raise RuntimeError("the nested interaction failed later")
+        if ending == "returns_failure":
+            # A handler that catches its action's error and answers with it.
+            return {"ok": False, "error": "RuntimeError: the action failed later", "late": True}
         return {"ok": True, "late": True}
 
     globs["_RENFORGE_HANDLERS"]["rf_nested"] = handler
@@ -7690,7 +7715,7 @@ def test_an_early_nested_reply_is_not_overwritten_when_the_handler_ends(running_
     errors = [event for event in list(bridge.events)
               if event["type"] == "bridge.error" and event.get("where") == "nested_action"]
     assert ended[-1]["command"] == "rf_nested"
-    if ending == "raises":
+    if ending != "returns":
         assert ended[-1]["ok"] is False and "failed later" in ended[-1]["error"]
         assert "failed later" in errors[-1]["error"]
     else:
