@@ -18,7 +18,8 @@ versioning.
   is listed with `enabled: false`.
 - `renforge_scene_tree` reports `input_candidates`: custom displayables that
   handle input themselves, with no inferred action. Controls beyond the
-  collector's cap of 400 are counted in `omitted.by_reason.max_controls`, with
+  collector's cap of 400 are counted in `omitted.by_reason.max_controls`, and
+  menu entries past it in `omitted.by_reason.max_menu_entries`, with
   `truncated: true`.
 - `renforge_observe` returns one compact snapshot of the current interaction:
   `session_id`, `interaction`, `observation_id`, stability, dialogue,
@@ -123,7 +124,7 @@ versioning.
   name included) and applies its allow/exclude/length filters; the reply
   carries `replaced: true`, and `text=""` clears the input. Text the input
   refuses returns `text_rejected`, and an error raised by the input's value or
-  callback is returned.
+  callback is returned, leaving the input's text as it was.
 - `renforge_click_at` accepts fractional coordinates, and a point outside the
   screenshot (`coordinate_space="screenshot"`, also for `renforge_hit_test`
   and `renforge_send_input` scroll) returns `point is outside the screenshot`.
