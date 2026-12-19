@@ -824,3 +824,17 @@ def test_a_frame_descriptor_click_is_refused_by_a_bridge_that_cannot_check_it(mo
     client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
     assert client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor) == {"ok": True}
     assert sent[-1][0] == "click_at"
+
+
+def test_a_frame_descriptor_in_expected_screenshot_needs_the_same_capability(monkeypatch):
+    """The bridge takes a descriptor from either field, so either one is checked before sending."""
+    partial = {"frame_id": "f", "width": 50, "height": 25, "original_height": 50,
+               "logical_width": 1000, "logical_height": 500, "session_id": "s"}
+    client, sent = _scripted_client(monkeypatch, None)
+    reply = client.click_at(10, 10, coordinate_space="screenshot", expected_screenshot=partial)
+    assert reply["ok"] is False and reply["error"] == "GUARD_UNSUPPORTED"
+    assert [command for command, _payload in sent] == ["ping"]
+    # A hash-only guard object still goes to an older bridge.
+    assert client.click_at(10, 10, expected_screenshot={"sha256": "ab" * 32}) == {"ok": True}
+    assert client.click_at(10, 10, expected_screenshot={"frame_id": "ab" * 32}) == {"ok": True}
+    assert [command for command, _payload in sent] == ["ping", "click_at", "click_at"]

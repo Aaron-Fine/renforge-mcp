@@ -37,7 +37,8 @@ versioning.
   opens a nested interaction (a menu screen outside the game menu), with the
   caller's `interaction_id` when one was sent; observe to see it. When the
   action ends, a `nested_action.ended` event (`command`, `ok`, `error`) says
-  how; a failure is also a `bridge.error` event for `renforge_get_errors`.
+  how; a failure, raised or returned, is also a `bridge.error` event for
+  `renforge_get_errors`.
 - `renforge_poll_events` reports an `ending` event (`reason:
   "script_return"`) once a root script return reaches the main menu, and a
   `bridge.error` event (`where`, `error` cut to 300 characters), which
@@ -122,7 +123,7 @@ versioning.
 - `renforge_list_choices` returns the `observation_id` of the frame it listed
   the choices from, to send with a listed index to `renforge_select_choice`.
 - A guarded `renforge_select_choice`, or a `renforge_click_at` with a `frame`
-  descriptor, sent to a game whose bridge predates those guards (a process
+  descriptor in either guard field, sent to a game whose bridge predates those guards (a process
   `renforge_launch` reused) is refused with `GUARD_UNSUPPORTED` before it
   reaches the game; the bridge's `ping` names the guards it checks.
 - `renforge_click_element` refuses a control listed as `covered` or with
@@ -131,8 +132,8 @@ versioning.
   true` when the engine hit a widget the control list does not hold.
 - Live tools called without a running game return `code: "NO_RUNNING_GAME"`
   (start one with `renforge_launch`), or `GAME_STARTING` while it starts.
-- Say events carry the speaker's display name as `who`, and a line shown
-  twice is recorded twice.
+- Say events carry the speaker's display name as `who` (for `extend`, the
+  speaker it continues), and a line shown twice is recorded twice.
 - Autopilot selects a menu entry by its caption, and by its listed index
   when the caption repeats, so entries that share a caption are both
   explored. A caption that another listed control (not a menu entry) shares

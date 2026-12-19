@@ -7210,20 +7210,27 @@ init python:
         if history is not None:
             bridge.prev_history_index = history
 
-    def _renforge_nested_action_ended(bridge, req, exc=None):
+    def _renforge_nested_action_ended(bridge, req, exc=None, result=None):
         """Report how an action answered early (``nested_interaction``) ended.
 
         A ``nested_action.ended`` event with ``ok`` and the command, and on
         a failure also a ``bridge.error`` event, both carrying the request's
-        correlation id. Never raises: the drain is unguarded.
+        correlation id. A failure is ``exc`` raised by the handler, or a
+        ``result`` it returned with ``ok`` False. Never raises: the drain is
+        unguarded.
         """
         try:
-            data = {"command": req.command, "ok": exc is None}
-            if exc is not None:
+            failed_result = (exc is None and isinstance(result, builtins.dict)
+                             and result.get("ok") is False)
+            data = {"command": req.command, "ok": exc is None and not failed_result}
+            if exc is not None or failed_result:
                 try:
-                    text = "%s: %s" % (type(exc).__name__, exc)
+                    if exc is not None:
+                        text = "%s: %s" % (type(exc).__name__, exc)
+                    else:
+                        text = "%s" % (result.get("error") or "the action failed",)
                 except Exception:
-                    text = type(exc).__name__
+                    text = type(exc).__name__ if exc is not None else "the action failed"
                 if len(text) > 300:
                     text = text[:297] + "..."
                 data["error"] = text
@@ -7308,7 +7315,7 @@ init python:
                     if not req.event.is_set():
                         req.result = result
                     else:
-                        _renforge_nested_action_ended(bridge, req)
+                        _renforge_nested_action_ended(bridge, req, result=result)
             except BaseException as exc:
                 answered = req.event.is_set()
                 if _renforge_is_script_control_flow(exc):
@@ -8444,6 +8451,19 @@ init python:
             return getattr(node, "who", None)
         return None
 
+    def _renforge_sayer_is_extend(who_expr):
+        """Whether a say statement's sayer is Ren'Py's ``extend`` (or a name bound to it)."""
+        if not _renforge_is(who_expr, builtins.str):
+            return False
+        try:
+            extend = vars(renpy.store).get("extend")
+        except Exception:
+            return False
+        if extend is None:
+            return False
+        found, sayer = _renforge_store_expression(who_expr)
+        return found and sayer is extend
+
     def _renforge_callback_fault(bridge, where, exc):
         """Report a bridge fault in an engine callback as one ``bridge.error`` event.
 
@@ -8565,7 +8585,13 @@ init python:
                 bridge.say_unknown = False
                 previous_say = bridge.last_say
                 bridge.last_say = what
-                who = _renforge_character_display_name(_renforge_say_who_expr())
+                sayer = _renforge_say_who_expr()
+                if _renforge_sayer_is_extend(sayer):
+                    # `extend` shows its line as the last recorded speaker's
+                    # (_last_say_who); it has no name of its own.
+                    who = _renforge_store_speaker(bridge)
+                else:
+                    who = _renforge_character_display_name(sayer)
                 if not isinstance(who, builtins.str):
                     who = None
                 bridge.last_who = who
