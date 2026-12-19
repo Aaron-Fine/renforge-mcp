@@ -1188,6 +1188,13 @@ def test_identity_guards_include_session_and_rebuilt_controls():
     assert guard_act(snapshot, 4, "say/go", observation_id="revision-b") == "stale"
 
 
+def test_a_click_only_control_refuses_text_or_a_value_instead_of_clicking():
+    snapshot = classify(_raw(elements=[_element(widget_id="go")]))
+    assert guard_act(snapshot, 4, "say/go") is None
+    for extra in ({"text": ""}, {"text": "Jun"}, {"value": 1}, {"x": 3}, {"y": 0}):
+        assert guard_act(snapshot, 4, "say/go", **extra) == "unsupported", extra
+
+
 def test_act_reports_followup_failure_without_retrying_successful_input(monkeypatch):
     from renforge.tools import live
     from renforge.bridge.client import BridgeError

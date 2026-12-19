@@ -870,6 +870,12 @@ def guard_act(
         return "covered"
     operations = found.get("operations") or []
     if "click" in operations and drop is None:
+        # Text or a value the control cannot take is refused, not dropped
+        # on the way to a click.
+        if text is not None and "text" not in operations:
+            return "unsupported"
+        if any(item is not None for item in (value, x, y)) and "value" not in operations:
+            return "unsupported"
         return None
     if "text" in operations:
         if not isinstance(text, str):

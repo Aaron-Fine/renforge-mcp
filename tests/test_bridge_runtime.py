@@ -8322,6 +8322,12 @@ def test_act_runs_the_button_action_and_image_only_splits_siblings(running_bridg
     assert by_id["sandbox/Function(NextHour)"]["image"] == "dial_tile.png"
     assert by_id["sandbox/Return/ok.png"]["image"] == "ok.png"
 
+    # A click-only control refuses text or a value rather than clicking.
+    for extra in ({"text": ""}, {"value": 1}):
+        refused = running_bridge.client.act(interaction=5, control_id="sandbox/Function(NextHour)", **extra)
+        assert refused.get("ok") is False and refused.get("error") == "unsupported", refused
+    assert advance.calls == 0
+
     reply = running_bridge.client.act(
         interaction=5,
         control_id="sandbox/Function(NextHour)",
