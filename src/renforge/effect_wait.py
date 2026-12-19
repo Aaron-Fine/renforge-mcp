@@ -53,9 +53,12 @@ def event_matches(
     """True when ``event`` is one of ``expected_types`` for this interaction.
 
     An event without a correlation id matches any interaction unless
-    ``require_correlation`` is set.
+    ``require_correlation`` is set. ``require_correlation`` with no
+    ``interaction_id`` has nothing to correlate with, so nothing matches.
     """
     if not isinstance(event, dict):
+        return False
+    if require_correlation and interaction_id is None:
         return False
     expected = set(expected_types)
     event_type = str(event.get("type") or event.get("event") or "")
@@ -83,8 +86,15 @@ def wait_for_effect(
 ) -> dict[str, Any]:
     """Poll until a matching business event appears or the timeout elapses.
 
-    ``require_correlation`` accepts only events that carry ``interaction_id``.
+    ``require_correlation`` accepts only events that carry ``interaction_id``,
+    and is refused without one, before any poll.
     """
+    if require_correlation and interaction_id is None:
+        return {
+            "ok": False,
+            "error": "require_correlation needs an interaction_id",
+            "interaction_id": None,
+        }
     expected = tuple(expected_types)
     if not expected:
         return {
