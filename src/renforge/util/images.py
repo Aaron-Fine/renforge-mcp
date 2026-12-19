@@ -9,17 +9,20 @@ MCP_PNG_MAX_BYTES = 384 * 1024
 
 
 def _check_png_chunks(png: bytes) -> None:
-    """Raise ValueError unless every chunk is whole with a correct CRC, and the
-    first IEND is empty and ends the data.
+    """Raise ValueError unless every chunk is whole, named by four ASCII
+    letters, with a correct CRC, and the first IEND is empty and ends the data.
 
     Pillow stops at the IEND type without reading its CRC, so a cut or damaged
-    end chunk passes verify(), load() and convert().
+    end chunk passes verify(), load() and convert(); load() also skips a
+    misnamed chunk after the image data, which verify() refused.
     """
     offset = 8
     while True:
         if offset + 12 > len(png):
             raise ValueError("not a whole PNG image: data ends inside a chunk, before IEND")
         length, kind = struct.unpack(">I4s", png[offset:offset + 8])
+        if not all(65 <= byte <= 90 or 97 <= byte <= 122 for byte in kind):
+            raise ValueError("not a whole PNG image: chunk type %r is not four ASCII letters" % kind)
         end = offset + 12 + length
         if end > len(png):
             raise ValueError("not a whole PNG image: chunk %r is cut short" % kind)
