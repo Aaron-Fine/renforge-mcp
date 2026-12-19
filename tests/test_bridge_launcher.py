@@ -2785,8 +2785,18 @@ def test_a_deferred_reaper_frees_the_lock_when_its_cleanup_raises(
     assert lock not in launcher._DEFERRED_LOCKS
 
 
+class _UnlockFails(_RecordingLock):
+    """A lock whose unlock raises, like ``ProjectBridgeLock.release()``: once, then a no-op."""
+
+    def release(self) -> None:
+        if self.released.is_set():
+            return
+        super().release()
+        raise OSError("unlock failed")
+
+
 def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
-    monkeypatch, tmp_path: Path
+    monkeypatch, tmp_path: Path, caplog
 ) -> None:
     # release() closes the lock file even when unlocking raises, so the lock
     # is free and the reaper must forget it.
@@ -2795,19 +2805,50 @@ def test_a_deferred_reaper_forgets_the_lock_when_release_raises(
     process = _FakeProcess()
     process.returncode = 0
     remove, _calls = _removal_failing_once(RuntimeError("held open"))
-
-    class _UnlockFails(_RecordingLock):
-        def release(self) -> None:
-            super().release()
-            raise OSError("unlock failed")
-
     monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
     _run_reaper_inline(monkeypatch, launcher)
     lock = _UnlockFails()
 
-    with pytest.raises(OSError, match="unlock failed"):
+    with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
         launcher._teardown_failed_launch(process, False, tmp_path, None, lock)
 
+    assert "OSError: unlock failed" in caplog.text
+    assert lock not in launcher._DEFERRED_LOCKS
+
+
+def test_a_deferred_reaper_keeps_retrying_the_session_folder_when_release_raises(
+    monkeypatch, tmp_path: Path, caplog
+) -> None:
+    # The lock is released as soon as the bridge files are gone, from inside
+    # the retry loop. An unlock error there must not end the session folder's
+    # retries or skip the warning that names what was left.
+    from renforge.bridge import launcher
+
+    session_root = tmp_path / "session"
+    process = _FakeProcess()
+    process.returncode = 0
+    root_attempts: list[int] = []
+
+    def held_root(_path):
+        root_attempts.append(1)
+        return False
+
+    remove, artifact_calls = _removal_failing_once(RuntimeError("held open"))
+    monkeypatch.setattr(launcher, "_remove_session_root", held_root)
+    monkeypatch.setattr(launcher, "remove_bridge_artifacts", remove)
+    reapers = _Reapers(monkeypatch, launcher)
+    lock = _UnlockFails()
+
+    with caplog.at_level("WARNING", logger="renforge.bridge.launcher"):
+        launcher._teardown_failed_launch(process, False, tmp_path, session_root, lock)
+        reapers.join()
+
+    assert len(artifact_calls) == 2
+    assert "OSError: unlock failed" in caplog.text
+    # Retried after the failed release until the window was over, then reported.
+    assert len(root_attempts) > 2
+    assert reapers.clock.now >= launcher._REAP_ARTIFACT_SECONDS
+    assert f"session folder {session_root}" in caplog.text
     assert lock not in launcher._DEFERRED_LOCKS
 
 

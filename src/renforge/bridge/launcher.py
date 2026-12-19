@@ -1434,8 +1434,16 @@ def _finish_failed_launch_cleanup(
             artifact_error = _remove_failed_launch_artifacts(project_root, session_id)
             artifacts_removed = artifact_error is None
         if artifacts_removed and on_artifacts_removed is not None:
-            on_artifacts_removed()
-            on_artifacts_removed = None
+            callback, on_artifacts_removed = on_artifacts_removed, None
+            try:
+                callback()
+            except Exception as exc:
+                # Releasing the lock must not end the session folder's retries.
+                _LOG.warning(
+                    "Could not release the project lock after a failed launch (%s: %s)",
+                    type(exc).__name__,
+                    exc,
+                )
         if (root_removed and artifacts_removed) or clock() >= deadline:
             break
         sleep(delay)
