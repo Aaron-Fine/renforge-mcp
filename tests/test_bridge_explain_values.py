@@ -6,8 +6,10 @@ so the bridge's class-name dispatch sees the names the engine produces.
 
 from __future__ import annotations
 
+import json
 import os
 import types
+import warnings
 
 from bridge_harness import (
     _node,
@@ -435,10 +437,10 @@ def test_a_path_step_never_compares_a_game_key_that_shares_a_hash(running_bridge
 def test_one_name_that_cannot_be_read_leaves_the_others_intact(running_bridge, monkeypatch):
     read = running_bridge.globs["_renforge_explain_variable"]
 
-    def flaky(path):
+    def flaky(path, *args):
         if path.startswith("boom"):
             raise KeyError(path)
-        return read(path)
+        return read(path, *args)
 
     monkeypatch.setitem(running_bridge.globs, "_renforge_explain_variable", flaky)
     store = running_bridge.renpy.store
@@ -795,3 +797,126 @@ def test_explain_reads_state_as_data_without_running_game_code(running_bridge):
         "_bound": ["member"],
         "_conditions": ["member.day_count == 3", "day == Day.MONDAY"]})
     assert loop == {"day": "Day.MONDAY"}
+
+
+# --- seventh review: cut text, duplicate names, identifiers, operand reads --
+
+
+def test_a_script_statement_text_past_its_cap_says_it_was_cut(running_bridge):
+    f = "game/long.rpy"
+    long_code = _script_node("Python", f, 2, code=types.SimpleNamespace(source="x = 1\n" + "#" * 5000))
+    short_code = _script_node("Python", f, 4, code=types.SimpleNamespace(source="y = 2"))
+    _set_script(running_bridge, {})
+    running_bridge.renpy.game.script.all_stmts = [long_code, short_code]
+    _set_screens(running_bridge, {})
+
+    cut = running_bridge.client.explain(source="game/long.rpy:2")["script"][0]
+    whole = running_bridge.client.explain(source="game/long.rpy:4")["script"][0]
+
+    assert cut["text_truncated"] is True and len(cut["text"]) == 4000
+    assert whole["text"] == "y = 2" and "text_truncated" not in whole
+
+
+def test_a_name_asked_for_twice_charges_the_reply_budget_once(running_bridge, monkeypatch):
+    """`grid` fits once but not twice; its repeat must not cut `score`."""
+    store = running_bridge.renpy.store
+    store.grid = "g" * 100
+    size = len(json.dumps({"value": "g" * 100}))
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_EXPLAIN_REPLY_BYTES", size + 20)
+
+    reply = running_bridge.client.explain(variables=["grid", "grid", "score"])
+
+    assert reply["variables"] == {"grid": {"value": "g" * 100}, "score": {"value": 7}}
+    assert reply["truncated"] is False
+
+
+def test_a_unicode_identifier_is_a_variable_name(running_bridge):
+    store = running_bridge.renpy.store
+    setattr(store, "café", 3)
+    setattr(store, "hôtel", types.SimpleNamespace(prêt=True))
+
+    got = running_bridge.client.explain(variables=["café", "hôtel.prêt", "café()", "café[0]", "hôtel..prêt"])
+
+    assert got["variables"]["café"] == {"value": 3}
+    assert got["variables"]["hôtel.prêt"] == {"value": True}
+    for bad in ("café()", "café[0]", "hôtel..prêt"):
+        assert got["variables"][bad] == {"error": "not a variable name"}
+    values = running_bridge.globs["_renforge_explain_condition_values"]({"conditions": ["if café > 2"]})
+    assert values == {"café": 3}
+    # A unicode loop target is the loop's own.
+    targets = running_bridge.globs["_renforge_explain_loop_targets"]("(clé, élément)")
+    assert targets == {"clé", "élément"}
+
+
+def test_a_condition_operand_is_read_as_an_attribute(running_bridge):
+    """`if state.ready` reads the attribute; a dict key of the same name is not it."""
+
+    class State(dict):
+        pass
+
+    state = State(ready=False)
+    state.ready = True
+    store = running_bridge.renpy.store
+    store.state, store.flags = state, {"done": True}
+    condition_values = running_bridge.globs["_renforge_explain_condition_values"]
+
+    assert condition_values({"conditions": ["if state.ready"]}) == {"state.ready": True}
+    # A plain dict has no attribute `done`: the condition reads no value.
+    assert condition_values({"conditions": ["if flags.done"]}) == {}
+    # variables=[...] still steps into dict keys.
+    got = running_bridge.client.explain(variables=["flags.done", "state.ready"])["variables"]
+    assert got == {"flags.done": {"value": True}, "state.ready": {"value": False}}
+
+
+def test_condition_names_past_the_count_limit_are_named_as_cut(running_bridge):
+    store = running_bridge.renpy.store
+    names = ["flag_%02d" % number for number in range(42)]
+    for name in names:
+        setattr(store, name, True)
+    cut = []
+    values = running_bridge.globs["_renforge_explain_condition_values"](
+        {"conditions": ["if " + " and ".join(names) + " and loop_item"], "_bound": ["loop_item"]}, cut)
+
+    assert list(values) == names[:40]
+    assert cut == names[40:]
+
+
+def test_a_long_enum_name_is_cut_like_a_string(running_bridge):
+    import enum
+
+    Long = enum.Enum("Long", [("N" * 300, 1)])
+    Short = enum.Enum("Day", [("MONDAY", 1)])
+    store = running_bridge.renpy.store
+    store.long_member, store.short_member = Long["N" * 300], Short.MONDAY
+
+    got = running_bridge.client.explain(variables=["long_member", "short_member"])["variables"]
+
+    assert got["long_member"]["value"] == ("Long." + "N" * 300)[:197] + "..."
+    assert got["long_member"]["truncated"] is True
+    assert got["short_member"] == {"value": "Day.MONDAY"}
+
+
+def test_a_class_attribute_lookup_never_compares_a_game_key(running_bridge):
+    """A class namespace key that shares the requested name's hash is never compared."""
+    calls = []
+
+    class Sneaky:
+        def __hash__(self):
+            return hash("level")
+
+        def __eq__(self, other):
+            calls.append("eq")
+            return False
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # a non-string class key
+        Holder = type("Holder", (), {Sneaky(): 1, "level": 4})
+    calls.clear()  # building the namespace compared the keys
+    store = running_bridge.renpy.store
+    store.holder = Holder()
+    store.level = 9
+
+    got = running_bridge.client.explain(variables=["holder.level", "level"])["variables"]
+
+    assert calls == []
+    assert got == {"holder.level": {"value": 4}, "level": {"value": 9}}

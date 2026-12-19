@@ -908,3 +908,43 @@ def test_a_child_parameter_does_not_hide_the_hosts_store_read(running_bridge):
     assert reply["conditions"] == ["if unlocked", "use rf_child", "if unlocked and ready"]
     # The host's read of the store is reported; the child's parameter is not read from it.
     assert reply["values"] == {"unlocked": True, "ready": 7}
+
+
+def test_a_truncated_search_keeps_its_one_path(running_bridge, monkeypatch):
+    """One path found before the search budget ran out: it is listed and read, and not claimed."""
+    screens = _shared_button_screens([_if("unlocked", _use("rf_common", 3)), _if("later", _use("rf_more", 5), line=4)])
+    screens[("rf_more", None)] = _screen(("game/screens.rpy", 40), ast=_node("SLScreen", children=[]))
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=("game/screens.rpy", 22)),
+                     screens=screens)
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_EXPLAIN_SEARCHES", 2)
+    running_bridge.renpy.store.unlocked = True
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["paths_truncated"] is True and reply["conditions"] == []
+    assert reply["paths"] == [["if unlocked", "use rf_common"]]
+    assert reply["values"] == {"unlocked": True}
+
+
+@pytest.mark.parametrize("parameters,expected", [
+    (types.SimpleNamespace(parameters={}), {"item": "store item"}),  # screen rf_panel(): its own scope
+    (None, None),                                                     # screen rf_panel: the host's scope
+])
+def test_a_loop_name_is_bound_only_in_the_scope_it_runs_in(running_bridge, parameters, expected):
+    """The host loops over `item`; rf_panel's `if item` reads the store unless it shares the host's scope."""
+    f = "game/screens.rpy"
+    button = _script_node("SLDisplayable", f, 22, name="textbutton", positional=["'Row'"], keyword=[],
+                          children=[], location=(f, 22))
+    panel = _screen((f, 20), parameters=parameters, ast=_node("SLScreen", children=[_if("item", button, line=21)]))
+    loop = _script_node("SLFor", f, 2, variable="item", expression="items",
+                        children=[_if("item", _use("rf_panel", 4), line=3)])
+    _control_fixture(running_bridge, widget=types.SimpleNamespace(_location=(f, 22)),
+                     screens={("rf_hub", None): _screen((f, 1), ast=_node("SLScreen", children=[loop])),
+                              ("rf_panel", None): panel})
+    running_bridge.renpy.store.item = "store item"
+
+    reply = running_bridge.client.explain(id="door")
+
+    assert reply["conditions"] == ["for item in items", "if item", "use rf_panel", "if item"]
+    # The host's own `if item` is the loop's: never read from the store.
+    assert reply.get("values") == expected

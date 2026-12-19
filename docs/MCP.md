@@ -764,16 +764,18 @@ Ren'Py itself does on every interaction. Pass at most one selector:
   branch is claimed: `conditions` holds only the leading conditions all the
   paths share (a shared condition after a point where they differ is not
   repeated there), `paths` lists each distinct path (at most 8), and when
-  paths were left out `paths_truncated` is true and `conditions` is empty,
-  since a path not shown may share none of them. Either way `values` reads
+  paths were left out `paths_truncated` is true, `paths` lists those found
+  (even just one) and `conditions` is empty, since a path not shown may share
+  none of them. Either way `values` reads
   the conditions of every listed path. A control built in Python
   has `statement: null` and a `reason`;
 - `source`: a `file:line`, such as a control's or input candidate's `source`.
   A screen-language statement is answered as for `id`, except that no host
   screen is known: each screen's own tree is searched, so the conditions do
   not include a host's or the `use` that leads there; a script statement
-  comes back under `script` with its full text, and a menu, `if` or `while`
-  also lists what each branch does;
+  comes back under `script` with its text (cut at 4,000 characters, with
+  `text_truncated: true`), and a menu, `if` or `while` also lists what each
+  branch does;
 - `search`: case-insensitive text in every loaded statement (dialogue, Python
   source, conditions, menu choices, jump targets, and screen-language
   arguments and properties), each match with `file:line` and the enclosing
@@ -788,13 +790,17 @@ screen, control, or source carry `values`: the current values of the plain
 variables their conditions read. A screen's loop variables, parameters,
 `default` names and the names its `$`/`python` blocks assign belong to the
 screen, not the store, and are left out of that screen's conditions (a host
-screen's condition on the same name still reads the store); when no
-variable could be read there is no `values` key. `values_truncated`
-names any value cut short, or left out once the reply's values reach 16 MiB
-encoded (read those alone). A name whose read fails is left out of
-`values`. `variables=["day", "player.day"]` reads named store
-variables or dotted fields directly. Pass `variables` alone: combined with
-`label`, `screen`, `id`, `source`, `search` or `query` it is refused, and
+screen's condition on the same name still reads the store; a loop's names
+also reach a screen it `use`s when that screen has no parameter list, as in
+Ren'Py); when no variable could be read there is no `values` key. A dotted
+operand (`state.ready`) is read as an attribute, as the condition reads it.
+`values_truncated` names any value cut short, or left out once the reply's
+values reach 16 MiB encoded or 40 names (read those alone). A name whose
+read fails is left out of `values`. `variables=["day", "player.day"]` reads
+named store variables or dotted fields (Python identifiers, `café`
+included) directly; a dotted step there also reads a dict's key. Pass
+`variables` alone: combined with `label`, `screen`, `id`, `source`,
+`search` or `query` it is refused, and
 an empty list is refused as `variables must not be empty`. It
 reads at most 100 names, and stops once its values reach 16 MiB encoded;
 names left out either way make the reply carry `truncated: true`. A

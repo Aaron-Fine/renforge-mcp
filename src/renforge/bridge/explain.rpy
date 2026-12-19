@@ -648,7 +648,8 @@ init 1 python:
 
         ``scoped``, when given, pairs each condition ``values`` reads with
         the names local to the screen it is read in, so a name local to one
-        screen is still read from the store for a condition of another."""
+        screen is still read from the store for a condition of another, and
+        with the scope whose loops it sees."""
         where = _renforge_explain_loc(node) or {}
         return {
             "defined_in_screen": screen_name,
@@ -666,6 +667,16 @@ init 1 python:
             "_bound": builtins.sorted(bound),
             **({"_scoped": scoped} if scoped is not None else {}),
         }
+
+
+    def _renforge_explain_loop_scope(screens, scope):
+        """The index in ``screens`` whose loops' names a condition read in
+        ``screens[scope]`` sees: a used screen with no parameter list runs
+        in a copy of its user's scope (Ren'Py's ``use``), one with a
+        parameter list in its own."""
+        while scope > 0 and getattr(screens[scope][2], "parameters", None) is None:
+            scope -= 1
+        return scope
 
 
     def _renforge_explain_statement(wanted, host=None):
@@ -694,13 +705,16 @@ init 1 python:
                         locals_of[id(screen)] = builtins.sorted(_renforge_explain_screen_locals(screen))
                     return locals_of[id(screen)]
 
-                # values reads every path's conditions when there are several,
+                # values reads every listed path's conditions when there are
+                # several, or when paths were left out (none is then claimed),
                 # else the shared ones, each in its own screen's scope.
-                read = found if len(paths) > 1 else [(None, found[0][1][:len(shared)], found[0][2], found[0][3])]
-                scoped = [[[text, scope_locals(item[2][scope][2])] for text, scope in zip(item[1], item[3])]
+                listed = len(paths) > 1 or ctx["more"]
+                read = found if listed else [(None, found[0][1][:len(shared)], found[0][2], found[0][3])]
+                scoped = [[[text, scope_locals(item[2][scope][2]), _renforge_explain_loop_scope(item[2], scope)]
+                           for text, scope in zip(item[1], item[3])]
                           for item in read]
                 reply = _renforge_explain_statement_reply(node, screens[-1][0], shared, scoped=scoped)
-                if len(paths) > 1:
+                if listed:
                     reply["paths"] = paths
                 if ctx["more"]:
                     reply["paths_truncated"] = True
@@ -776,6 +790,9 @@ init 1 python:
         return dict(found, ok=True, source=source)
 
 
+    # Characters of a script statement's text that ``source`` returns.
+    _RENFORGE_EXPLAIN_STATEMENT_TEXT = 4000
+
     def _renforge_explain_script_statement(wanted, limit=200):
         """The script statements at ``(file, line)``, with their full text.
 
@@ -789,8 +806,11 @@ init 1 python:
             if where is None or (where["file"], where["line"]) != wanted:
                 continue
             texts = _renforge_explain_node_texts(node)
-            entry = {"kind": node.__class__.__name__,
-                     "text": "\n".join(text for _kind, text in texts)[:4000]}
+            text = "\n".join(text for _kind, text in texts)
+            entry = {"kind": node.__class__.__name__, "text": text[:_RENFORGE_EXPLAIN_STATEMENT_TEXT]}
+            if len(text) > _RENFORGE_EXPLAIN_STATEMENT_TEXT:
+                # Apart from the branch rows' ``truncated``: the text itself is cut.
+                entry["text_truncated"] = True
             if entry["kind"] in ("Menu", "If", "While"):
                 # What each branch does, as explain(label) would list it.
                 start = len(state["entries"])
@@ -965,7 +985,6 @@ init 1 python:
         return {"ok": True, "search": needle, "matches": matches, "truncated": truncated}
 
 
-    _RENFORGE_EXPLAIN_VARIABLE_RE = r"[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*"
     # Bounds on one value read: entries per container and fields per object,
     # nesting depth, characters per string, values in all, paths named in cut.
     _RENFORGE_EXPLAIN_VALUE_FIELDS = 40
@@ -1008,8 +1027,11 @@ init 1 python:
         ``getattr``, so no ``__getattr__``, property or descriptor runs."""
         for klass in _RENFORGE_EXPLAIN_TYPE_MRO.__get__(cls):
             namespace = _RENFORGE_EXPLAIN_TYPE_DICT.__get__(klass)
-            if name in namespace:
-                return True, namespace[name]
+            # Exact string keys only: ``in`` would compare a game-defined key
+            # that shares the hash of ``name``.
+            for key, item in namespace.items():
+                if type(key) is builtins.str and key == name:
+                    return True, item
         return False, None
 
     def _renforge_explain_fields(value):
@@ -1107,7 +1129,7 @@ init 1 python:
         cls = type(value)
         # An enum member first: an IntEnum or StrEnum is also an int or str.
         if issubclass(cls, _enum.Enum):
-            return _renforge_explain_enum_value(value)
+            return _renforge_explain_enum_value(value, state, path)
         if _renforge_explain_is_one_of(cls, _RENFORGE_EXPLAIN_PLAIN_SCALARS) or issubclass(
                 cls, (builtins.str, builtins.int, builtins.float)):
             return _renforge_explain_scalar_value(value, state, path)
@@ -1118,17 +1140,22 @@ init 1 python:
             return "<%s>" % _renforge_explain_type_name(value)
         return _renforge_explain_object_value(value, depth, state, path)
 
-    def _renforge_explain_enum_value(value):
+    def _renforge_explain_enum_value(value, state, path):
         """An enum member as ``Type.NAME``, its name read from the instance
-        ``__dict__``, so no ``name`` property of the enum class runs."""
+        ``__dict__``, so no ``name`` property of the enum class runs; cut to
+        ``_RENFORGE_EXPLAIN_VALUE_TEXT`` characters like a string."""
         fields = _renforge_explain_fields(value)
         if fields is None:
             fields = {}
         # Scanned for the exact string key: a lookup would compare a
         # game-defined key that shares the hash of "_name_".
         _found, member = _renforge_explain_entry(fields, "_name_")
-        return "%s.%s" % (_renforge_explain_type_name(value),
+        text = "%s.%s" % (_renforge_explain_type_name(value),
                           member if type(member) is builtins.str else "?")
+        if len(text) > _RENFORGE_EXPLAIN_VALUE_TEXT:
+            _renforge_explain_cut(state, path)
+            text = text[:_RENFORGE_EXPLAIN_VALUE_TEXT - 3] + "..."
+        return text
 
     def _renforge_explain_scalar_value(value, state, path):
         """A string, number, bool or None, read through the builtin type's own
@@ -1215,7 +1242,19 @@ init 1 python:
             state["open"].discard(id(value))
         return {"type": _renforge_explain_type_name(value), "fields": simple}
 
-    def _renforge_explain_variable(path):
+    def _renforge_explain_path_parts(path):
+        """A dotted variable path's names, each a Python identifier as the
+        compiler stores it (NFKC-normalized); None when ``path`` is not one
+        (a call, a subscript or an empty segment)."""
+        import unicodedata as _unicodedata
+        if type(path) is not builtins.str:
+            return None
+        parts = [_unicodedata.normalize("NFKC", part) for part in path.strip().split(".")]
+        if not builtins.all(part.isidentifier() for part in parts):
+            return None
+        return parts
+
+    def _renforge_explain_variable(path, attributes=False):
         """Read one store variable or dotted attribute path, never running game code.
 
         The walk stays in game data: it never steps into a module (renpy is in
@@ -1225,22 +1264,23 @@ init 1 python:
         and may start with ``_``. Attributes are looked up statically, in the
         instance ``__dict__`` and the class namespaces, so no ``__getattr__``,
         property, descriptor or method of a game class runs; a dict is read
-        through the builtin dict's own methods. The value is bounded as
+        through the builtin dict's own methods; with ``attributes`` (a
+        condition's operand, which Python reads as an attribute) a dict's
+        keys are not steps. The value is bounded as
         ``_renforge_explain_value`` describes: ``size`` and ``truncated`` mark
         a long top-level container, and ``cut`` names deeper values cut short."""
-        import re as _re
-        if type(path) is not builtins.str or not _re.fullmatch(_RENFORGE_EXPLAIN_VARIABLE_RE, path.strip()):
+        parts = _renforge_explain_path_parts(path)
+        if parts is None:
             return {"error": "not a variable name"}
-        parts = path.strip().split(".")
-        store = vars(renpy.store)
-        if parts[0] not in store:
+        # Scanned for the exact string key, as in a dict step below.
+        found, value = _renforge_explain_entry(vars(renpy.store), parts[0])
+        if not found:
             return {"error": "not defined"}
-        value = store[parts[0]]
         for part in parts[1:]:
             cls = type(value)
             if issubclass(cls, types.ModuleType):
                 return {"error": "not data (%s)" % _renforge_explain_type_name(value)}
-            if issubclass(cls, builtins.dict):
+            if not attributes and issubclass(cls, builtins.dict):
                 found, entry = _renforge_explain_entry(value, part)
                 if found:
                     value = entry
@@ -1276,11 +1316,11 @@ init 1 python:
                 result["cut"] = cut
         return result
 
-    def _renforge_explain_read(path):
+    def _renforge_explain_read(path, attributes=False):
         """``_renforge_explain_variable``, with a failed read reported for that
         name alone: ``{"error": "not readable (<exception type>)"}``."""
         try:
-            return _renforge_explain_variable(path)
+            return _renforge_explain_variable(path, attributes)
         except Exception as exc:
             return {"error": "not readable (%s)" % _renforge_explain_type_name(exc)}
 
@@ -1347,7 +1387,10 @@ init 1 python:
     def _renforge_explain_loop_targets(target):
         """Names a ``for`` target binds: ``i``, ``(key, value)``, ``a, (b, c)``."""
         import re as _re
-        return builtins.set(_re.findall(r"[A-Za-z_][A-Za-z0-9_]*", _renforge_explain_str(target)))
+        import unicodedata as _unicodedata
+        words = _re.findall(r"\w+", _renforge_explain_str(target))
+        return builtins.set(_unicodedata.normalize("NFKC", word) for word in words
+                            if _unicodedata.normalize("NFKC", word).isidentifier())
 
     def _renforge_explain_note(state, condition=None, binds=None):
         """Record a walked condition, or a loop target, for explain's ``values``.
@@ -1382,14 +1425,21 @@ init 1 python:
         bound = builtins.set(result.get("_bound") or ())
         scoped = result.get("_scoped")
         if scoped is not None:
-            # Each condition with the names local to the screen it is read in.
-            paths = [[(text, builtins.frozenset(local)) for text, local in path] for path in scoped]
+            # Each condition with the names local to the screen it is read
+            # in, and the scope whose loops it sees (_renforge_explain_loop_scope).
+            paths = [[(text, builtins.frozenset(local), scope) for text, local, scope in path] for path in scoped]
         else:
-            paths = [[(text, builtins.frozenset()) for text in result.get("conditions") or ()]]
+            paths = [[(text, builtins.frozenset(), 0) for text in result.get("conditions") or ()]]
         for path in paths:
-            for text, local in path:
+            # A loop's names belong to the conditions it encloses: the ones
+            # after it on the path that see its scope.
+            loops = {}
+            for text, local, scope in path:
                 if text.startswith("for "):
-                    bound.update(_renforge_explain_loop_targets(text[4:].split(" in ", 1)[0]))
+                    loops.setdefault(scope, builtins.set()).update(
+                        _renforge_explain_loop_targets(text[4:].split(" in ", 1)[0]))
+                elif scope in loops:
+                    texts.append((text, local | loops[scope]))
                 else:
                     texts.append((text, local))
         texts.extend((text, builtins.frozenset()) for text in result.get("_conditions") or ())
@@ -1398,9 +1448,16 @@ init 1 python:
         for text, local in texts:
             for name in _renforge_explain_condition_names(text):
                 root = name.split(".")[0]
-                if name in values or len(values) >= _RENFORGE_EXPLAIN_VALUE_FIELDS or root in bound or root in local:
+                if name in values or root in bound or root in local:
                     continue
-                read = _renforge_explain_read(name)
+                if len(values) >= _RENFORGE_EXPLAIN_VALUE_FIELDS:
+                    # Past the count of names one reply reads: named as cut,
+                    # without reading it; read it alone.
+                    if cut is not None and name not in cut:
+                        cut.append(name)
+                    continue
+                # A condition reads ``state.ready`` as an attribute.
+                read = _renforge_explain_read(name, attributes=True)
                 if "value" not in read:
                     continue
                 if not _renforge_explain_spend(budget, read["value"]):
@@ -1463,6 +1520,9 @@ init 1 python:
             budget = [_RENFORGE_EXPLAIN_REPLY_BYTES]
             spent = False
             for name in wanted:
+                if str(name) in reads:
+                    # Asked for again: the reply holds it once, so it costs nothing more.
+                    continue
                 read = _renforge_explain_read(name)
                 if not _renforge_explain_spend(budget, read):
                     # The reply's byte budget is spent: this name and the rest are left out.
