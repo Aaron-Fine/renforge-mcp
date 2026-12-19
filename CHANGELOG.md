@@ -52,6 +52,32 @@ versioning.
   possibly scaled, image, and a descriptor from another session, of another
   capture size, or missing a field is refused. A descriptor is matched by its
   `frame_id` alone, never by a `sha256` added to it.
+- `renforge_explain` (read-only) says where game content is defined and what
+  it does, from the running game's loaded syntax trees, without evaluating
+  their code (`id` finds the control as `renforge_observe` does, asking each
+  button's action whether it is selected or sensitive), so it works for
+  games that ship only `.rpa`/`.rpyc`. With no selector it indexes labels
+  and screens (`query` filters by name); `label`, `screen`, `id` (a control
+  from `renforge_observe`), `source` (`file:line`) and `search` explain one
+  item, with the enclosing `if`/`for`/`use` conditions and, for menus, `if`
+  and `while`, what each branch does. When several `use` paths lead to an
+  `id` control, `paths` lists each and `conditions` keeps only their shared
+  leading conditions (`paths_truncated` when some were left out, and then no
+  condition is claimed, even for a single listed path). Results carry
+  `values`, the current values of the variables their conditions read (a
+  dotted operand read as an attribute, a loop's names left out only where the
+  loop encloses them; left out when none could be read, and past 40 names
+  named in `values_truncated`);
+  `variables=[...]` reads up to 100 store variables or dotted fields as data
+  (passed alone, and never through a module or a `_`-private field). Values
+  are read without running game code (no function, method, property or
+  `__getattr__` of the game's own classes), are bounded (40 entries per
+  container, 3 levels, 200 characters per string or dict key, 400 values, an
+  int wider than 1024 bits as a marker, 16 MiB of encoded values per reply;
+  `truncated` and `cut` say what was left out) and cycle-safe, and a name
+  that cannot be read is an error entry of its own. A script statement's text
+  from `source` is cut at 4,000 characters (`text_truncated`). Output is
+  bounded by `limit` (1-2000, default 200).
 
 ### Changed
 

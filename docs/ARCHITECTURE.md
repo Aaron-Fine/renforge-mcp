@@ -6,7 +6,7 @@
 src/renforge/
   cli.py            # argparse entrypoint (inspect / serve / ui)
   server.py         # MCP app bootstrap + FastMCP/fallback; delegates tool registration
-  tool_definitions.py # canonical 57-tool public contract (names, schemas, annotations)
+  tool_definitions.py # canonical 58-tool public contract (names, schemas, annotations)
   tool_schema.py    # shared JSON Schema fragments used by the contract catalog
   tool_registration/
     registry.py     # backend-aware ToolRegistrar; clones wrappers before annotating
@@ -58,7 +58,7 @@ never mutates shared `__annotations__` or `__doc__`, then applies description,
 unknown names, parameter drift, duplicate registrations, and backends that
 cannot accept required metadata raise instead of shipping a partial catalog.
 
-The public 57-tool contract is snapshotted in
+The public 58-tool contract is snapshotted in
 `tests/snapshots/mcp_public_tool_contract.json`. Intentional API changes must
 update that file; accidental ones fail CI.
 
@@ -79,6 +79,14 @@ copy so each builtin read, and each top-level bridge import, uses a private
 the `builtins` module, so they survive `renpy.reload_script()` wiping the
 store. Names Ren'Py rebinds in the store on purpose (its revertable containers,
 `eval`, `str`, `open`, `print`, `input`) keep their store meaning.
+
+The bridge's source is split as the Live Editor's panels are:
+`bridge_payload()` appends `bridge/explain.rpy` (the `renforge_explain`
+handlers) to `bridge/bridge.rpy` as an `init 1 python:` block, which Ren'Py
+runs after the bridge's `init python:` block; it calls the bridge's helpers
+and adds its command to the bridge's handler table. The game still gets one
+injected bridge file, with one manifest entry, digest, and cleanup path, and
+the bridge runtime tests run the same two blocks in order.
 
 MCP launch calls wait no more than 20 seconds. Slow startups continue in a
 daemon launch task tracked per project; `renforge_launch_status` exposes the

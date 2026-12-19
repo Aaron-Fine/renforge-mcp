@@ -38,7 +38,7 @@ Covered tools:
 - `renforge_editor` — classified by `action` (`status` observational, `select`/`save` mutating)
 - `renforge_eval` — always `open_world` when `expr` is a non-empty string
 - `renforge_run_scenario` — classified by the highest-risk step, including nested `control` actions
-- `renforge_observe` — always `observational`
+- `renforge_observe`, `renforge_explain` — always `observational`
 
 ## Authorization
 
