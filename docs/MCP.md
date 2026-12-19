@@ -461,7 +461,8 @@ Notes:
 - If `truncated` is true, `omitted.by_reason` identifies a traversal cap and
   `limits` reports the effective bound; do not treat that response as a complete
   inventory. `max_controls` counts controls left out by the control collector's
-  own cap of 400, which applies whatever `max_nodes` is.
+  own cap of 400, which applies whatever `max_nodes` is, and `max_menu_entries`
+  counts active-menu entries past that cap, which are not read as menu entries.
 - `max_text_chars` bounds node text, screen names, roles, actions, tags, layers,
   and types; truncated values retain up to that many characters and end with `…`.
   IDs use a fixed 256-character cap so they remain stable across output budgets

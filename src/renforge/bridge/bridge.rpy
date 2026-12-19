@@ -833,20 +833,33 @@ init python:
             return False
         update = getattr(widget, "update_text", None)
         if callable(update):
+            previous_content = getattr(widget, "content", None)
+            previous_caret = getattr(widget, "caret_pos", None)
             try:
                 widget.caret_pos = len(filtered)
             except Exception:
                 pass
             try:
-                update(filtered, True, True)
-            except TypeError as exc:
-                # Retry without check_size only when the call itself was
-                # refused: that TypeError has no frame inside update_text.
-                # Ren'Py's Input takes check_size on every supported 8.x.
-                traceback = exc.__traceback__
-                if traceback is None or traceback.tb_next is not None:
-                    raise
-                update(filtered, True)
+                try:
+                    update(filtered, True, True)
+                except TypeError as exc:
+                    # Retry without check_size only when the call itself was
+                    # refused: that TypeError has no frame inside update_text.
+                    # Ren'Py's Input takes check_size on every supported 8.x.
+                    traceback = exc.__traceback__
+                    if traceback is None or traceback.tb_next is not None:
+                        raise
+                    update(filtered, True)
+            except Exception:
+                # update_text stores the new content before it runs the game's
+                # setter, and skips the setter when content is unchanged; put
+                # the old text back so a retry runs the setter again.
+                try:
+                    widget.content = previous_content
+                    widget.caret_pos = previous_caret
+                except Exception:
+                    pass
+                raise
             current = getattr(widget, "content", None)
             if current != filtered:
                 return False
@@ -1893,13 +1906,18 @@ init python:
         inside its rectangle). Apply that to where ``owner`` was drawn. A
         widget drawn in several places is hidden only if every copy is.
         With ``point`` (x, y), ask instead whether a later modal takes that
-        point from ``owner``. Returns None when there is no completed render
-        to judge from.
+        point from ``owner``, judging only the copies drawn at that point.
+        Returns None when there is no completed render to judge from, or no
+        copy of ``owner`` was drawn at ``point``.
         """
         geometry = inventory["geometry"]
         if not geometry.get("available"):
             return None
         occurrences = geometry["occurrences"].get(id(owner)) or ()
+        if point is not None:
+            # A copy elsewhere, drawn after the modal, does not free this point.
+            occurrences = [item for item in occurrences
+                           if _renforge_bounds_contain(item.get("bounds") or {}, point[0], point[1])]
         if not occurrences:
             return None
         modals = geometry.get("modals") or ()
@@ -4383,6 +4401,9 @@ init python:
         # The control collector's own cap, apart from max_nodes.
         if inventory.get("controls_omitted"):
             omit_by_reason["max_controls"] = inventory["controls_omitted"]
+        # Menu entries past the same cap, which the collector did not read.
+        if inventory.get("menu_omitted"):
+            omit_by_reason["max_menu_entries"] = inventory["menu_omitted"]
 
         return {
             "ok": True,
@@ -5459,7 +5480,11 @@ init python:
 
 
     def _renforge_menu_entries(inventory):
-        """(screen, index, caption, action) for each item of an active menu screen's ``items``."""
+        """(screen, index, caption, action) for each item of an active menu screen's ``items``.
+
+        Entries past _RENFORGE_CONTROL_MAX_CONTROLS are not read; how many
+        there were is kept in ``inventory["menu_omitted"]``.
+        """
         screens = []
         seen = set()
         for node, _layer, _name, screen, _parents in inventory["nodes"]:
@@ -5472,6 +5497,7 @@ init python:
                 screens.append(screen)
                 seen.add(id(screen))
         entries = []
+        omitted = 0
         for screen in screens:
             scope = getattr(screen, "scope", None) or {}
             items = scope.get("items") if isinstance(scope, builtins.dict) else None
@@ -5479,12 +5505,15 @@ init python:
                 continue
             index = 0
             for item_number, item in enumerate(items):
-                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
-                    inventory["menu_truncated"] = True
-                    break
                 action = getattr(item, "action", None)
                 caption = getattr(item, "caption", None)
                 if action is None or caption is None:
+                    continue
+                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                    # Count the rest without reading them, so scene_tree can
+                    # say the menu was cut.
+                    inventory["menu_truncated"] = True
+                    omitted += 1
                     continue
                 # Show the caption as the screen does, with [variables] substituted.
                 substitute = getattr(getattr(renpy, "substitutions", None), "substitute", None)
@@ -5496,6 +5525,7 @@ init python:
                 # Read as the player sees it: "{size=60}No.{/size}" is "No.".
                 entries.append((screen, index, _renforge_strip_say_tags(str(caption)) or str(caption), action))
                 index += 1
+        inventory["menu_omitted"] = omitted
         return entries
 
 
