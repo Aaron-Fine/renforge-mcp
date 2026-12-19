@@ -657,3 +657,56 @@ def test_a_requested_screenshot_the_bridge_did_not_capture_is_reported(monkeypat
     assert result["ok"] is True and result["progress"]["ok"] is True, result
     assert result["observation"]["observation_id"] == "obs-A"
     assert "_png" not in result
+
+
+def test_a_bridge_lost_after_the_click_past_a_line_is_kept_with_no_budget_left(monkeypatch) -> None:
+    """The dismiss was accepted, then the next look lost the connection with under 10 ms left."""
+    clock = _Clock()
+    _fake_time(monkeypatch, clock)
+    line = {"observation_id": "o1", "interaction": 3, "forward": "choose", "say_dismiss": "dismiss"}
+    looks = iter([dict(line), {"ok": False, "error": "connection reset", "status": "transport_error"}])
+
+    def fake_observe(_path, *, screenshot=True, deadline=None, mark=True):
+        look = next(looks)
+        if look.get("ok") is False:
+            clock.now = deadline - 0.005
+        return look
+
+    class _Client:
+        def dismiss_if(self, **_kwargs):
+            return {"ok": True}
+
+    def fake_advance(*_args, **_kwargs):
+        raise AssertionError("no budget is left for progression")
+
+    monkeypatch.setattr(live, "_observe", fake_observe)
+    monkeypatch.setattr(live, "_with_client", lambda _path, fn: fn(_Client()))
+    monkeypatch.setattr(live, "_advance", fake_advance)
+
+    result = live.play("/tmp/renforge-lost-after-click", "o1", timeout=1.0)
+
+    assert result["clicked_past_line"] is True
+    assert result["ok"] is False, result
+    assert result["progress"]["ok"] is False and result["progress"]["stop"] == "transport_error"
+    assert result["observation_status"] == "transport_error"
+    assert "connection reset" in result["progress"]["error"]
+
+
+def test_plays_own_look_names_a_lost_request_and_observe_is_unchanged(monkeypatch) -> None:
+    from renforge.bridge.client import BridgeError
+
+    class _Client:
+        config = SimpleNamespace(host="127.0.0.1", port=9, token="lost-look")
+
+        def observe(self, screenshot=False, deadline=None):
+            raise BridgeError("connection reset")
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+
+    look = live._observe("/tmp/renforge-lost-look", screenshot=False, deadline=None, mark=False)
+    assert look == {"ok": False, "error": "connection reset", "status": "transport_error"}
+    public = live.observe("/tmp/renforge-lost-look", screenshot=False)
+    assert public == {"ok": False, "error": "connection reset"}
+    # play's first look reports the failure as before, with no status.
+    assert live.play("/tmp/renforge-lost-look", "o1", timeout=1.0) == {"ok": False, "error": "connection reset"}

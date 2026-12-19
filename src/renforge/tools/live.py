@@ -1523,11 +1523,19 @@ def _observe(project_path: str, *, screenshot: bool, deadline: float | None, mar
 
     Only an observation the agent receives is marked. ``play``'s own looks
     (before continuing, and while a clicked-past line ends) are not, so the
-    lines they pass stay in the progression's ``crossed`` transcript.
+    lines they pass stay in the progression's ``crossed`` transcript. A
+    request one of those looks lost carries ``status``, as progression's
+    reads do (:func:`failure_status`).
     """
 
     def _handler(client: BridgeClient) -> dict:
-        reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
+        try:
+            reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
+        except BridgeError as exc:
+            if mark:
+                raise
+            return {"ok": False, "error": str(exc),
+                    "status": failure_status(exc, _owned_process(project_path, client))}
         snapshot = _observation_from_reply(reply if isinstance(reply, dict) else {})
         if screenshot and snapshot.get("ok") is True and "_png" not in snapshot:
             return {"ok": False, "error": "screenshot capture failed; observe again, "
@@ -1705,12 +1713,15 @@ def _play_continue(project_path: str, observation_id: str, *, screenshot: bool, 
     deadline = time.monotonic() + timeout
     current = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
     if current.get("ok") is False:
+        current.pop("status", None)
         return current
     # Continuing never picks a choice: progression stops at the next
     # decision from wherever the game is, so a stale observation is safe
     # here (a line that moves on by itself often makes it stale).
     stale = current.get("observation_id") != observation_id
     clicked_past = None
+    # A look after the click that lost the bridge or the game.
+    lost = None
     if current.get("forward") == "choose" and current.get("say_dismiss") == "dismiss":
         # A line with optional buttons beside it: continuing clicks past
         # the line as a reader would. Menus and inputs never accept this.
@@ -1725,13 +1736,20 @@ def _play_continue(project_path: str, observation_id: str, *, screenshot: bool, 
             until = min(deadline, time.monotonic() + min(2.0, timeout / 2))
             while time.monotonic() < until:
                 now = _observe(project_path, screenshot=False, deadline=deadline, mark=False)
+                if now.get("ok") is False and now.get("status") in ("transport_error", "exited", "crash"):
+                    lost = now
                 if now.get("ok") is False or now.get("interaction") != current["interaction"]:
                     break
                 time.sleep(0.02)
     # Progression gets what the observe and the dismiss left of the
     # budget, even less than the public minimum: it still settles.
     remaining = deadline - time.monotonic()
-    if remaining < _MIN_SETTLE_SECONDS:
+    if remaining < _MIN_SETTLE_SECONDS and lost is not None:
+        # No time to look again, but the last look already lost the bridge
+        # or the game: that is the outcome, not a budget timeout.
+        progress = {"ok": False, "stop": lost["status"], "steps": 0, "observation": None,
+                    "observation_status": lost["status"], "error": lost.get("error")}
+    elif remaining < _MIN_SETTLE_SECONDS:
         progress = {"ok": True, "stop": "timeout", "steps": 0, "observation": None,
                     "observation_status": "timeout"}
     else:
