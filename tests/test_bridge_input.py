@@ -632,6 +632,33 @@ def test_scene_tree_reports_menu_entries_past_the_control_cap(running_bridge, mo
     assert tree["truncated"] is False and tree["omitted"]["by_reason"] == {}
 
 
+def test_an_unreadable_menu_item_past_the_cap_leaves_the_count_incomplete(running_bridge, monkeypatch):
+    """An item past the cap whose action raises is counted apart; the listed entries stay."""
+    renpy = running_bridge.renpy
+
+    class Unreadable:
+        caption = "Broken"
+
+        @property
+        def action(self):
+            raise RuntimeError("store is gone")
+
+    _custom_widget_scene(running_bridge, [])
+    screen = renpy.display.render.screen_render.render_of[0]
+    items = [types.SimpleNamespace(caption="Item %d" % index, action=object()) for index in range(3)]
+    screen.scope = {"items": items[:2] + [Unreadable(), items[2]]}
+    renpy.display.focus.focus_list[:] = []
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
+    inventory = running_bridge.globs["_renforge_scene_inventory"]()
+    entries = running_bridge.globs["_renforge_menu_entries"](inventory)
+    assert [caption for _screen, _index, caption, _action in entries] == ["Item 0", "Item 1"]
+    assert inventory["menu_omitted"] == 1 and inventory["menu_omitted_unread"] == 1
+
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_menu_entries": 1, "max_menu_entries_unread": 1}
+
+
 class IgnoreLayers(Exception):
     """Named like Ren'Py's: a modal render grabbed the point."""
 

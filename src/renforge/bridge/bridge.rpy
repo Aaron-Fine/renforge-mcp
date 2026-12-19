@@ -3986,6 +3986,10 @@ init python:
         # Menu entries past the same cap, which the collector did not read.
         if inventory.get("menu_omitted"):
             omit_by_reason["max_menu_entries"] = inventory["menu_omitted"]
+        # Items past the cap whose action or caption raised: the count above
+        # may be short by up to this many.
+        if inventory.get("menu_omitted_unread"):
+            omit_by_reason["max_menu_entries_unread"] = inventory["menu_omitted_unread"]
 
         return {
             "ok": True,
@@ -4604,7 +4608,9 @@ init python:
         """(screen, index, caption, action) for each item of an active menu screen's ``items``.
 
         Entries past _RENFORGE_CONTROL_MAX_CONTROLS are not read; how many
-        there were is kept in ``inventory["menu_omitted"]``.
+        there were is kept in ``inventory["menu_omitted"]``, and how many of
+        them could not be told apart from a non-entry (their ``action`` or
+        ``caption`` raised) in ``inventory["menu_omitted_unread"]``.
         """
         screens = []
         seen = set()
@@ -4619,6 +4625,7 @@ init python:
                 seen.add(id(screen))
         entries = []
         omitted = 0
+        unread = 0
         for screen in screens:
             scope = getattr(screen, "scope", None) or {}
             items = scope.get("items") if isinstance(scope, builtins.dict) else None
@@ -4626,15 +4633,25 @@ init python:
                 continue
             index = 0
             for item_number, item in enumerate(items):
+                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                    # Count the rest without reading them as entries, so
+                    # scene_tree can say the menu was cut. A read that raises
+                    # here only leaves the count incomplete: it must not lose
+                    # the entries already collected.
+                    try:
+                        actionable = (getattr(item, "action", None) is not None
+                                      and getattr(item, "caption", None) is not None)
+                    except Exception:
+                        inventory["menu_truncated"] = True
+                        unread += 1
+                        continue
+                    if actionable:
+                        inventory["menu_truncated"] = True
+                        omitted += 1
+                    continue
                 action = getattr(item, "action", None)
                 caption = getattr(item, "caption", None)
                 if action is None or caption is None:
-                    continue
-                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
-                    # Count the rest without reading them, so scene_tree can
-                    # say the menu was cut.
-                    inventory["menu_truncated"] = True
-                    omitted += 1
                     continue
                 # Show the caption as the screen does, with [variables] substituted.
                 substitute = getattr(getattr(renpy, "substitutions", None), "substitute", None)
@@ -4647,6 +4664,7 @@ init python:
                 entries.append((screen, index, _renforge_strip_say_tags(str(caption)) or str(caption), action))
                 index += 1
         inventory["menu_omitted"] = omitted
+        inventory["menu_omitted_unread"] = unread
         return entries
 
 

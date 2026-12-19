@@ -20,7 +20,8 @@ versioning.
   handle input themselves, with no inferred action. Controls beyond the
   collector's cap of 400 are counted in `omitted.by_reason.max_controls`, and
   menu entries past it in `omitted.by_reason.max_menu_entries`, with
-  `truncated: true`.
+  `truncated: true`; items past the cap that cannot be read are counted in
+  `max_menu_entries_unread` instead of stopping the scan.
 
 ### Changed
 
