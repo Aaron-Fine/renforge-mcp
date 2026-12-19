@@ -90,7 +90,7 @@ Refs #115 (item 3, the agent play loop).
     click on a custom displayable that decides hover while rendering; a
     scaled, scrolling menu on a custom layer; autopilot finishing past a menu
     with clipped entries.
-- CI on the fork at 24dc1a4: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at b874e8c: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 - macOS: passed on the final commit.
