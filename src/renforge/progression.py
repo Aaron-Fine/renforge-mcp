@@ -239,7 +239,13 @@ def run_native_skip(client: Any, fetch: Fetch, *, max_steps: int, deadline: floa
                     record = stopped.get("progression") or {}
                     result["steps"] = record.get("steps", result["steps"])
                     result["cleanup"] = "complete"
-                    if record.get("error") and result.get("ok"):
+                    if result.get("ok") and record.get("active") is False and record.get("stop"):
+                        # The operation's terminal stop: its own when it ended
+                        # after the last poll (max_steps, loop, a bridge
+                        # fault with its error), else the reason this stop
+                        # gave it. A host failure keeps its own stop.
+                        _finish_from_status(result, record)
+                    elif record.get("error") and result.get("ok"):
                         # A bridge fault ended the operation after the last
                         # poll: report it, not the host's own stop reason.
                         result.update(ok=False, stop=record.get("stop") or "error", error=record["error"])

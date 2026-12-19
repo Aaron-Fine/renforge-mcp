@@ -1523,6 +1523,9 @@ def test_a_stuck_pause_nudge_refused_on_every_read_stops_after_a_few_tries(monke
      {"ok": False, "stop": "error", "steps": 3, "error": "RuntimeError: walk failed"}),
     # The host's own budget stop stays a timeout when the bridge reports no fault.
     ({"id": "op", "active": False, "stop": "timeout", "steps": 3}, {"ok": True, "stop": "timeout", "steps": 3}),
+    # The run reached its own end before the stop arrived: that end, not timeout.
+    ({"id": "op", "active": False, "stop": "max_steps", "steps": 5}, {"ok": True, "stop": "max_steps", "steps": 5}),
+    ({"id": "op", "active": False, "stop": "loop", "steps": 4}, {"ok": True, "stop": "loop", "steps": 4}),
 ])
 def test_cleanup_reports_a_bridge_fault_the_last_poll_missed(monkeypatch, record, expected):
     """The last status poll saw the operation running; the bridge faulted before the stop arrived."""
