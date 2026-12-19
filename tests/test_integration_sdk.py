@@ -2179,7 +2179,10 @@ def test_live_play_loop_reaches_the_gate_refuses_stale_marks_repeats_and_chooses
             time.sleep(0.1)
         raise AssertionError(snapshot)
 
-    with launch_with_bridge(sdk, RenpyProject(demo_copy), startup_timeout=90, editor=False) as session:
+    # The copy keeps the demo's save directory name: an isolated savedir
+    # keeps the "start" slot out of the real demo's saves.
+    with launch_with_bridge(sdk, RenpyProject(demo_copy), startup_timeout=90, editor=False,
+                            savedir="temporary") as session:
         first = first_line()
         assert first["seen"] is False, first
         assert session.client.save_slot("start")["ok"]

@@ -1307,17 +1307,19 @@ def test_settle_rejects_departing_stable_frame(monkeypatch):
     assert result["interaction"] == 2
 
 
-def test_settle_with_less_than_one_poll_left_still_sees_the_second_frame():
+def test_settle_with_less_than_one_poll_left_still_sees_the_second_frame(monkeypatch):
     """With under POLL_SECONDS left after the first stable frame, settle looks again instead of sleeping out the budget."""
     from renforge.progression import POLL_SECONDS, settle
-    import time
+    # A fake clock that only a sleep moves: a descheduled runner cannot run
+    # out the budget, and sleeping it out still ends in timeout.
+    clock = _progression_clock(monkeypatch)
     calls = []
 
     def fetch(shot):
         calls.append(shot)
         return _raw(interaction=7, observation_id="same")
 
-    result, status, error = settle(fetch, time.monotonic() + POLL_SECONDS / 2, screenshot=False)
+    result, status, error = settle(fetch, clock["now"] + POLL_SECONDS / 2, screenshot=False)
     assert status == "ready" and error is None
     assert result["interaction"] == 7
     assert len(calls) == 2
