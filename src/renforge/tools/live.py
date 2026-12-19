@@ -1410,11 +1410,16 @@ def observe(project_path: str, *, screenshot: bool = True, deadline: float | Non
     """Read one interaction snapshot. ``stable`` false is still returned.
 
     ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    A requested screenshot the bridge could not capture is an error.
     """
 
     def _handler(client: BridgeClient) -> dict:
         reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
-        return _observation_from_reply(reply if isinstance(reply, dict) else {})
+        observation = _observation_from_reply(reply if isinstance(reply, dict) else {})
+        if screenshot and observation.get("ok") is True and "_png" not in observation:
+            return {"ok": False, "error": "screenshot capture failed; observe again, "
+                                          "or pass screenshot=false for the snapshot alone"}
+        return observation
 
     return _with_client(project_path, _handler)
 

@@ -462,7 +462,9 @@ Notes:
   `limits` reports the effective bound; do not treat that response as a complete
   inventory. `max_controls` counts controls left out by the control collector's
   own cap of 400, which applies whatever `max_nodes` is, and `max_menu_entries`
-  counts active-menu entries past that cap, which are not read as menu entries.
+  counts active-menu entries past that cap, which are not read as menu entries;
+  `max_menu_entries_unread` counts items past the cap whose `action` or
+  `caption` could not be read, by which that count may be short.
 - `max_text_chars` bounds node text, screen names, roles, actions, tags, layers,
   and types; truncated values retain up to that many characters and end with `…`.
   IDs use a fixed 256-character cap so they remain stable across output budgets
@@ -681,7 +683,9 @@ entry of `keys` names its `screen`, `binding` and `action`; mouse bindings and
 interface bindings (menus, rollback) are left out.
 
 `screenshot=true` (the default) attaches a PNG, scaled down to at most 384 KiB
-of PNG data when large, so large scenes do not exceed MCP event limits. `frame_hash` is the SHA-256 of the attached image and
+of PNG data when large, so large scenes do not exceed MCP event limits; a
+capture that fails is an error (`screenshot capture failed`), so observe again
+or pass `screenshot=false` for the snapshot alone. `frame_hash` is the SHA-256 of the attached image and
 `frame` describes the capture: `frame_id` (the SHA-256 of the full-size
 capture), `session_id`, the delivered `width`/`height`, the capture's
 `original_width`/`original_height`, and the game's `logical_width`/
