@@ -51,8 +51,10 @@ All in `bridge/launcher.py`:
   own message (`No available video device`, `x11 not available`,
   `Couldn't open X11 display` and similar, `Could not set video mode.`), or
   when this launch's `log.txt` says the display never opened. Otherwise a
-  report makes it `GAME_STARTUP_ERROR`; without one, an audio failure message
-  keeps `AUDIO_INITIALIZATION_FAILED` as on main, and anything else is
+  report makes it `GAME_STARTUP_ERROR`; without one, SDL's or ALSA's own
+  audio failure message (`Couldn't open audio device`, `No available audio
+  device`, `Audio target '...' not available`) makes it
+  `AUDIO_INITIALIZATION_FAILED`, and anything else is
   `RENPY_PROCESS_EXITED`, whose fix now points at `details.log_tail` first.
   `stdout` and `stderr` have control characters and terminal escapes removed
   and are cut to 4,000 characters, keeping the end.
@@ -80,7 +82,7 @@ All in `bridge/launcher.py`:
   - two new real-engine tests in `test_integration_sdk.py`: an init error
     fails within 30 seconds with the report and leaves no injected files, and
     a `DISPLAY` that cannot open keeps `DISPLAY_START_FAILED`.
-- CI on the fork at 86636e0: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 74d20cf: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 
@@ -106,7 +108,10 @@ All in `bridge/launcher.py`:
   with `GAME_STARTUP_ERROR`.
 - Some early exits change code: a bare mention of display, X11 or Wayland no
   longer makes `DISPLAY_START_FAILED`, an exit with a report is
-  `GAME_STARTUP_ERROR` whatever its output says about audio, and an exit whose
+  `GAME_STARTUP_ERROR` whatever its output says about audio, an exit without a
+  report that only mentions audio with "fail" or "error" (such as
+  `Selected audio device: default` before an unrelated crash) is
+  `RENPY_PROCESS_EXITED` (was `AUDIO_INITIALIZATION_FAILED`), and an exit whose
   `log.txt` says the display never opened is `DISPLAY_START_FAILED` (was
   `RENPY_PROCESS_EXITED`).
 - A game whose own `config.exception_handler` handles an error raised before
