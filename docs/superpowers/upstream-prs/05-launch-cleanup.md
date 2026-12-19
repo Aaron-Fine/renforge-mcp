@@ -75,7 +75,7 @@ Refs #115 (launch reliability).
     releases the lock after the bound, and a session folder left alone is
     retried without the lock;
   - a simulated interrupt during a bridge file write leaves no partial file.
-- CI on the fork at 01c6266: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at c3088c9: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 - macOS: passed on the final commit.
