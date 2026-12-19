@@ -722,10 +722,14 @@ live tools answer `ok=false` with `code="NO_RUNNING_GAME"` (start one with
 
 ```python
 snapshot = renforge_observe(project_path=project, screenshot=False)
-if snapshot["forward"] == "choose":
-    chosen = snapshot["controls"][0]
+if snapshot["forward"] == "choose" and snapshot["controls"]:
+    chosen = snapshot["controls"][0]          # the control the agent picked
     renforge_act(project_path=project, observation_id=snapshot["observation_id"],
                  id=chosen["id"])
+elif snapshot["forward"] == "choose":
+    # No listed control (a modal screen alone): decide from keys, chrome,
+    # input_candidates and the screenshot instead.
+    ...
 elif snapshot["forward"] == "dismiss":
     renforge_act(project_path=project, observation_id=snapshot["observation_id"])
 ```
@@ -744,10 +748,15 @@ observation. The loop is observe once, then act repeatedly:
 
 ```python
 snapshot = renforge_observe(project_path=project)
-result = renforge_act(project_path=project,
-                      observation_id=snapshot["observation_id"],
-                      id=chosen["id"])          # or no id to continue
-snapshot = result["observation"]
+if snapshot["forward"] == "choose" and snapshot["controls"]:
+    chosen = snapshot["controls"][0]            # the control the agent picked
+    result = renforge_act(project_path=project,
+                          observation_id=snapshot["observation_id"],
+                          id=chosen["id"])
+else:                                           # no id: continue
+    result = renforge_act(project_path=project,
+                          observation_id=snapshot["observation_id"])
+snapshot = result["observation"]                # None when it did not settle
 ```
 
 It takes the `observation_id` the action was chosen from and one of:
@@ -857,9 +866,17 @@ bounded event buffer or a failed retrieval. `stop` is:
   with an error during progression, and `cancelled` when the operation was
   stopped.
 
-If the final frame cannot settle, `observation` is null and
-`last_observation` is the last one read, marked historical; it is never proof
-of an ending.
+`observation` is the current frame when there is one, and null only when
+there is no usable current frame: the final frame did not settle, or settling
+lost the bridge or the game. Then `last_observation` is the last one read,
+marked historical; it is never proof of an ending. A present `observation`
+is not always a settled one: when the budget ends inside a pause or
+transition, that frame stays current (`stable: false` with its
+`unstable_reason`; continuing waits it out), and when the bridge answers the
+final screenshot request with an error or without the image, the settled text
+observation stays current with `observation_status: "bridge_error"` and
+`progress.observation_error`.
+Check `observation_status` and `stable` even when `observation` is present.
 
 Launched games run with vsync off: skipping draws at least one frame per line,
 and a hidden or locked-screen window can throttle each frame, so vsync would
