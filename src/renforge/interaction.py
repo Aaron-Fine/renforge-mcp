@@ -177,8 +177,12 @@ def strip_text_tags(value: str) -> str:
     # it, so long text is scanned once rather than once per tag. -1 once none
     # is left.
     close = value.find("}}")
+    # The next "{" at or after index, kept the same way, so a run of "}}"
+    # pairs does not search the rest of the text for "{" once per pair.
+    start = value.find("{")
     while index < length:
-        start = value.find("{", index)
+        if 0 <= start < index:
+            start = value.find("{", index)
         if 0 <= close < index:
             close = value.find("}}", index)
         if close >= 0 and (start < 0 or close < start):
