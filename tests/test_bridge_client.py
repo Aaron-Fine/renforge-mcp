@@ -855,3 +855,13 @@ def test_a_frame_descriptor_click_is_refused_by_a_bridge_that_cannot_check_it(mo
     client, sent = _scripted_client(monkeypatch, ["select_choice_guards", "click_at_frame_descriptor"])
     assert client.click_at(10, 10, coordinate_space="screenshot", expected_frame_id=descriptor) == {"ok": True}
     assert sent[-1][0] == "click_at"
+
+
+def test_progression_options_never_replace_the_operation_id(monkeypatch):
+    """progression("stop", "A", id="B") must stop A, not B."""
+    client = BridgeClient(BridgeConfig(port=1, token="t" * 64))
+    sent = []
+    monkeypatch.setattr(client, "request",
+                        lambda command, payload, **_kwargs: sent.append((command, payload)) or {"ok": True})
+    client.progression("stop", "A", id="B", reason="host_deadline")
+    assert sent == [("progression", {"action": "stop", "id": "A", "reason": "host_deadline"})]

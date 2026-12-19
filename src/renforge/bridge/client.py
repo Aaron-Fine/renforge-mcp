@@ -360,9 +360,13 @@ class BridgeClient:
         return self._normalize_error_reply(reply)
 
     def progression(self, action: str, operation_id: str, *, deadline: float | None = None, **options) -> dict:
-        """Start or stop an owned, leased native-skip operation."""
+        """Start or stop an owned, leased native-skip operation.
+
+        ``options`` (``reason`` and the like) never replace the operation's
+        ``id``.
+        """
         return self._normalize_error_reply(self.request("progression", {
-            "action": action, "id": operation_id, **options,
+            **options, "action": action, "id": operation_id,
         }, deadline=deadline))
 
     def act(
