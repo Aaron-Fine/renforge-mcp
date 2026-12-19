@@ -65,6 +65,8 @@ versioning.
   `value_required`, `text_required`, `unsupported`, `unsupported_input`,
   `key_or_control`, `no_pointer_target`, and an unknown key. A request that
   times out while the game is busy is asked again while the budget remains.
+  A requested screenshot the bridge does not capture leaves the settled text
+  observation with `observation_status: "bridge_error"`.
 - Bridge commands `act`, `progression` (start, poll or stop a leased native
   skip) and `dismiss_if` (dismiss only while a given line is still current).
 - The bridge's `observe` reply carries a running progression's

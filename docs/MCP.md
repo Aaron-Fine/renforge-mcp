@@ -799,7 +799,8 @@ not start or be polled (`stop: "unsupported"` with the bridge's reason, such as
 `already_skipping` or `progression_busy`, in `progress.error`). The follow-up
 is reported separately in `observation_status`: `ready`, `timeout`,
 `transport_error` (the connection was lost), `bridge_error` (the bridge
-answered with an error, or a screenshot that does not decode), `exited`, or
+answered with an error, or a screenshot that does not decode or was not
+captured), `exited`, or
 `crash`. `action_outcome=unknown` with
 `retry_safe=false` marks a lost input reply: observe before deciding whether to
 retry. A successful action must not be repeated merely because its follow-up

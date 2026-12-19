@@ -1457,8 +1457,8 @@ def _fetch_observation(client: BridgeClient, process: Any, *, screenshot: bool, 
     ``png_box["png"]`` (see :func:`_attach_png`). The status of a request
     that failed is :func:`failure_status`'s (``transport_error`` for a lost
     connection); a bridge that answered with an error, an unusable reply,
-    or a screenshot that does not decode is ``bridge_error``: the bridge and
-    the game are still running.
+    or a screenshot that does not decode or was requested and not captured
+    is ``bridge_error``: the bridge and the game are still running.
     """
     try:
         reply = client.observe(screenshot=screenshot, deadline=deadline)
@@ -1472,6 +1472,9 @@ def _fetch_observation(client: BridgeClient, process: Any, *, screenshot: bool, 
         raw, png = apply_screenshot(reply)
     except _INVALID_SCREENSHOT as exc:
         return {"ok": False, "status": "bridge_error", "error": f"invalid screenshot: {exc}"}
+    if screenshot and not isinstance(png, bytes):
+        # As observe refuses it: the bridge answered without the image.
+        return {"ok": False, "status": "bridge_error", "error": "screenshot capture failed"}
     if isinstance(png, bytes):
         png_box["png"] = png
     raw["ok"] = True

@@ -636,3 +636,24 @@ def test_a_superseded_bridge_does_not_overwrite_the_new_bridges_cursor(monkeypat
     assert len(kept) <= 4
     assert live._crossed_since(project, bridge(19)) == 19
     assert live._crossed_since(project, old) == 0
+
+
+def test_a_requested_screenshot_the_bridge_did_not_capture_is_reported(monkeypatch) -> None:
+    """The bridge settled on line A but answered the screenshot request without an image."""
+    game = _MovingGame("A")  # answers a screenshot request with the frame alone
+    monkeypatch.setattr(live, "_crossed_after", {})
+    monkeypatch.setattr(live, "_client", lambda _path: game)
+    monkeypatch.setattr(live, "_owned_session", lambda _path: None)
+    monkeypatch.setattr(live, "run_native_skip", lambda *_a, **_k: {
+        "ok": True, "stop": "choose", "steps": 0, "observation": None})
+    line = {"ok": True, "observation_id": "o1", "interaction": 3, "forward": "dismiss", "say_dismiss": "dismiss"}
+    monkeypatch.setattr(live, "_observe", lambda *_a, **_k: dict(line))
+
+    result = live.play("/tmp/renforge-shot-missing", "o1", timeout=2.0, screenshot=True)
+
+    assert result["observation_status"] == "bridge_error"
+    assert "screenshot" in result["progress"]["observation_error"]
+    # The text observation stays current and the step's own outcome stands.
+    assert result["ok"] is True and result["progress"]["ok"] is True, result
+    assert result["observation"]["observation_id"] == "obs-A"
+    assert "_png" not in result
