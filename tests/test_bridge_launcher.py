@@ -2618,6 +2618,14 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         "ValueError: Bad setting\nFileNotFoundError: optional file\n"
     )
     assert _game_error_line(continued) == "ValueError: Bad setting"
+    # A message line that names a file is not a traceback frame.
+    file_in_message = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 4, in <module>\n'
+        "    raise ValueError(message)\n"
+        'ValueError: Bad setting\nFile "settings.json" is missing\nCheck your installation\n'
+    )
+    assert _game_error_line(file_in_message) == "ValueError: Bad setting"
     assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
     assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
 
@@ -3155,13 +3163,20 @@ def test_a_report_does_not_fail_a_game_whose_bridge_has_published(monkeypatch, t
 def test_an_exit_without_a_report_whose_output_names_an_audio_failure_is_an_audio_error(
     monkeypatch, tmp_path: Path
 ) -> None:
-    """Without a report, output naming "audio" with "fail" or "error" is an audio failure."""
+    """Without a report, output with SDL's or ALSA's own audio failure message is an audio failure."""
     error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(
         stderr=b"ALSA: Couldn't open audio device: error\n"))
     assert error.code == "AUDIO_INITIALIZATION_FAILED", error.to_dict()
     assert error.suggested_fix == "Relaunch with audio='dummy'."
     assert error.message == "Game exited (rc=1) before the bridge came up."
     assert error.details["returncode"] == 1
+
+
+def test_an_exit_without_a_report_after_audio_started_is_not_an_audio_error(monkeypatch, tmp_path: Path) -> None:
+    """A game prints its audio device when audio works; the exit's own error decides."""
+    error = _launch_error(monkeypatch, tmp_path, lambda _root, _env: _exited(
+        stdout=b"Selected audio device: default\nNameError: name 'volume' is not defined\n"))
+    assert error.code == "RENPY_PROCESS_EXITED", error.to_dict()
 
 
 def test_an_exit_with_a_report_is_the_reports_error_whatever_its_output_says_about_audio(

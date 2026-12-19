@@ -997,22 +997,31 @@ def _game_error_line(summary: str) -> str:
     script that does not parse) lists ``File "...", line N: message`` entries
     and ends with the version and date.
     """
-    lines = [line.strip() for line in summary.splitlines() if line.strip()]
+    raw = [line for line in summary.splitlines() if line.strip()]
+    lines = [line.strip() for line in raw]
     if lines and lines[0].startswith("I'm sorry, but errors were detected"):
         # errors.txt: the first error follows the two-line apology.
         rest = [line for line in lines[1:] if "errors listed below" not in line]
         return rest[0] if rest else lines[0]
     # A named exception (ValueError, renpy.game.FullRestartException) or a bare
     # Exception/Error, whose message may continue on the lines after it. The
-    # exception is the first such line after the last traceback frame: a
+    # exception is the first such line after the traceback's frames: a
     # message's own later lines can look like one too ("Bad setting\n
-    # FileNotFoundError: optional file").
-    frames = [i for i, line in enumerate(lines) if line.startswith('File "')]
-    start = frames[-1] + 1 if frames else 0
+    # FileNotFoundError: optional file"), or like a frame ('File
+    # "settings.json" is missing'). The frames are the indented block that
+    # starts at the first ``File "...", line N`` line, so the block ends where
+    # the unindented exception line starts.
+    frame = re.compile(r'\s*File "[^"]*", line \d+')
+    first = next((i for i, line in enumerate(raw) if frame.match(line)), None)
+    start = 0
+    if first is not None:
+        start = first + 1
+        while start < len(raw) and (raw[start][:1].isspace() or frame.match(raw[start])):
+            start += 1
     exceptions = [line for line in lines[start:]
                   if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
-        return exceptions[0] if frames else exceptions[-1]
+        return exceptions[0] if first is not None else exceptions[-1]
     return lines[-1] if lines else ""
 
 
@@ -1048,6 +1057,12 @@ _DISPLAY_FAILURE: Final = re.compile(
 # every renderer has failed (renpy/display/core.py).
 _DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + (
     r"|could not set video mode|connect to (?:the )?wayland display"))
+# What SDL or ALSA says when audio cannot start, matched as phrases: a game
+# prints "Selected audio device: ..." when audio works, then may exit for an
+# unrelated reason.
+_AUDIO_EXIT: Final = re.compile(
+    r"(?:no available|couldn't open|could not open|unable to open) audio device|audio device failed to open"
+    r"|audio target \S+ not available|(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio")
 
 
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:
@@ -1089,10 +1104,10 @@ def _startup_failure(
     elif report is not None:
         code, message = "GAME_STARTUP_ERROR", f"The game stopped on an error during startup: {line}"
         fix = f"Read {report['file']} in the project root. Ren'Py shows this error to players too."
-    elif "audio" in text and ("fail" in text or "error" in text):
-        # A loose match on the exit's output, for an exit without a report:
-        # Ren'Py normally logs an audio failure and carries on with the dummy
-        # driver, writing no report (renpy/audio/audio.py).
+    elif _AUDIO_EXIT.search(text):
+        # For an exit without a report: Ren'Py normally logs an audio failure
+        # and carries on with the dummy driver, writing no report
+        # (renpy/audio/audio.py).
         code, message, fix = "AUDIO_INITIALIZATION_FAILED", exited, "Relaunch with audio='dummy'."
     else:
         code, message, fix = "RENPY_PROCESS_EXITED", exited, (

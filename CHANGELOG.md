@@ -38,8 +38,12 @@ versioning.
     as a traceback through Ren'Py's display code or a game's own
     "open display settings" log line, no longer counts.
   - With a report it is `GAME_STARTUP_ERROR`, whatever its output says about
-    audio. Without one, the audio check is as before, and the display check
-    still comes first.
+    audio. Without one, it is `AUDIO_INITIALIZATION_FAILED` only on SDL's or
+    ALSA's own audio failure message (`Couldn't open audio device`,
+    `No available audio device`, `Audio target '...' not available`), not
+    on any output naming audio with "fail" or "error" (such as
+    `Selected audio device: default` before an unrelated crash), and the
+    display check still comes first.
   - `DISPLAY_START_FAILED` says "The game could not open its display before
     the bridge came up." and its fix adds "(or launch with display='xvfb')";
     the `RENPY_PROCESS_EXITED` fix points at `details.log_tail` first.
