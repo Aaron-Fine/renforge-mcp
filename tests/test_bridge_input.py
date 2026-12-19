@@ -186,20 +186,28 @@ def test_hover_refuses_a_control_with_no_reachable_point(running_bridge):
 
 
 class _FailingInput:
-    """Input whose InputValue callback raises, as Input.update_text runs it."""
+    """Input whose InputValue callback raises, as Input.update_text runs it.
+
+    Like Ren'Py's: the text is drawn first, then stored, then the setter runs
+    only when the content changed.
+    """
 
     def __init__(self):
         self.content = "Sam"
-        self.caret_pos = 4
+        self.caret_pos = 3
+        self.displayed = ("Sam", 3)
         self.length = None
         self.allow = None
         self.exclude = None
         self.calls = 0
 
     def update_text(self, new_content, editable, check_size=False):
-        self.calls += 1
-        self.content = new_content
-        raise ValueError("name is reserved")
+        old_content = self.content
+        self.displayed = (new_content, self.caret_pos)
+        if new_content != old_content:
+            self.content = new_content
+            self.calls += 1
+            raise ValueError("name is reserved")
 
 
 def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
@@ -215,6 +223,16 @@ def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
     reply = running_bridge.client.request("send_input", {"text": "Alex"})
     assert reply.get("ok") is not True
     assert "ValueError: name is reserved" in str(reply.get("error"))
+
+
+def test_a_failed_setter_puts_the_drawn_text_back_without_running_it_again(running_bridge):
+    """The field shows the old text again, with its caret, and the setter ran once."""
+    widget = _FailingInput()
+    with pytest.raises(ValueError, match="reserved"):
+        running_bridge.globs["_renforge_replace_input_text"](widget, "Alex")
+    assert widget.content == "Sam" and widget.caret_pos == 3
+    assert widget.displayed == ("Sam", 3)
+    assert widget.calls == 1
 
 
 def test_a_retry_after_a_failed_setter_runs_the_setter_again(running_bridge):

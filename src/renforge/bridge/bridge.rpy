@@ -786,14 +786,22 @@ init python:
                         raise
                     update(filtered, True)
             except Exception:
-                # update_text stores the new content before it runs the game's
-                # setter, and skips the setter when content is unchanged; put
-                # the old text back so a retry runs the setter again.
+                # update_text shows and stores the new content before it runs
+                # the game's setter, and skips the setter when content is
+                # unchanged; put the old text back so a retry runs the setter
+                # again. Content and caret go back first, so redrawing the old
+                # text is no change and runs no setter.
                 try:
                     widget.content = previous_content
                     widget.caret_pos = previous_caret
                 except Exception:
                     pass
+                else:
+                    if isinstance(previous_content, builtins.str):
+                        try:
+                            update(previous_content, True)
+                        except Exception:
+                            pass
                 raise
             current = getattr(widget, "content", None)
             if current != filtered:
