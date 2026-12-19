@@ -710,3 +710,25 @@ def test_plays_own_look_names_a_lost_request_and_observe_is_unchanged(monkeypatc
     assert public == {"ok": False, "error": "connection reset"}
     # play's first look reports the failure as before, with no status.
     assert live.play("/tmp/renforge-lost-look", "o1", timeout=1.0) == {"ok": False, "error": "connection reset"}
+
+
+def test_a_repeated_line_recovered_from_a_progression_frame_is_marked_seen(monkeypatch) -> None:
+    """Line C's say event left the bridge's buffer; the stable frame of C says it is a repeat."""
+
+    class _RepeatGame(_MovingGame):
+        def observe(self, screenshot=False, deadline=None):
+            return {**super().observe(screenshot, deadline), "seen": self.current == "C"}
+
+        def poll_events(self, since=0, deadline=None):
+            shown = _LINES[self.current][1]
+            return {"ok": True, "events": [], "cursor": max(since, shown), "truncated": True}
+
+    _play_with(monkeypatch, _RepeatGame("A"), then="C")
+    seen = live.observe("/tmp/renforge-play-repeat", screenshot=False)
+
+    result = live.play("/tmp/renforge-play-repeat", seen["observation_id"], timeout=5.0, screenshot=False)
+
+    says = [entry for entry in result["progress"]["crossed"] if entry["type"] == "say"]
+    assert says == [{"type": "say", "who": None, "what": "The gate opens.", "seen": True}], says
+    # Recovering one line does not recover the lost events.
+    assert result["progress"]["crossed_truncated"] is True

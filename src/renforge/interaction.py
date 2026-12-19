@@ -458,7 +458,8 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
     ``events`` are bridge label and say records with ``seq``. ``frames`` are
     the stable snapshots progression already read, each stamped with
     ``event_seq``. A say event and a frame that show the same line are one
-    entry. The label is recorded only when it changes. Text tags are removed,
+    entry, marked ``seen`` when either says the line is a repeat. The label
+    is recorded only when it changes. Text tags are removed,
     except from a frame or event marked ``plain_text`` (the bridge removed
     them already; a second pass would drop an escaped brace).
     """
@@ -503,6 +504,8 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
                 # rendered snapshot is authoritative for that same occurrence.
                 if not event:
                     notes[seen_occurrences[occurrence]].update({"who": speaker, "what": text})
+                    if seen is True:
+                        notes[seen_occurrences[occurrence]]["seen"] = True
                     last_say = key
                 return
             seen_occurrences[occurrence] = len(notes)
@@ -538,7 +541,7 @@ def crossed_transcript(events: list[Any], frames: list[Any]) -> list[dict[str, A
         dialogue = frame.get("dialogue")
         if isinstance(dialogue, Mapping):
             emit_say(dialogue.get("who"), dialogue.get("what"), occurrence=frame.get("say_id"),
-                     plain=frame.get("plain_text") is True)
+                     seen=frame.get("seen"), plain=frame.get("plain_text") is True)
     drain(2**31 - 1)
     return notes
 

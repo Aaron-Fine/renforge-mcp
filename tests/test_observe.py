@@ -1629,6 +1629,19 @@ def test_seen_marks_repeated_statements_and_lines():
     ]
 
 
+def test_a_repeated_line_recovered_from_a_frame_keeps_its_repeat_marker():
+    """The line's say event left the buffer: the stable frame that showed it still says it was seen."""
+    frame = {"event_seq": 3, "say_id": 3, "dialogue": {"who": "Elder", "what": "Attack?"}, "seen": True}
+    assert crossed_transcript([], [frame]) == [{"type": "say", "who": "Elder", "what": "Attack?", "seen": True}]
+    # A frame with no repeat status keeps the event's marker.
+    event = {"seq": 3, "type": "say", "who": "Elder", "what": "Attack?", "say_id": 3, "seen": True}
+    assert crossed_transcript([event], [dict(frame, seen=None)]) == [
+        {"type": "say", "who": "Elder", "what": "Attack?", "seen": True}]
+    # A first reading stays unmarked either way.
+    assert crossed_transcript([dict(event, seen=False)], [dict(frame, seen=False)]) == [
+        {"type": "say", "who": "Elder", "what": "Attack?"}]
+
+
 def test_the_dismiss_guard_agrees_with_classify_about_kept_up_hud_buttons():
     """The bridge's dismiss_if spun on a kept-up HUD: classify said dismiss, the guard refused."""
     hud = [_element(screen="notebook_button", action="Show('Notebook')", text="Notebook")]
