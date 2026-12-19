@@ -173,20 +173,28 @@ def test_click_and_hover_refuse_a_control_with_no_reachable_point(running_bridge
 
 
 class _FailingInput:
-    """Input whose InputValue callback raises, as Input.update_text runs it."""
+    """Input whose InputValue callback raises, as Input.update_text runs it.
+
+    Like Ren'Py's: the text is drawn first, then stored, then the setter runs
+    only when the content changed.
+    """
 
     def __init__(self):
         self.content = "Sam"
-        self.caret_pos = 4
+        self.caret_pos = 3
+        self.displayed = ("Sam", 3)
         self.length = None
         self.allow = None
         self.exclude = None
         self.calls = 0
 
     def update_text(self, new_content, editable, check_size=False):
-        self.calls += 1
-        self.content = new_content
-        raise ValueError("name is reserved")
+        old_content = self.content
+        self.displayed = (new_content, self.caret_pos)
+        if new_content != old_content:
+            self.content = new_content
+            self.calls += 1
+            raise ValueError("name is reserved")
 
 
 def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
@@ -202,6 +210,16 @@ def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
     reply = running_bridge.client.request("send_input", {"text": "Alex"})
     assert reply.get("ok") is not True
     assert "ValueError: name is reserved" in str(reply.get("error"))
+
+
+def test_a_failed_setter_puts_the_drawn_text_back_without_running_it_again(running_bridge):
+    """The field shows the old text again, with its caret, and the setter ran once."""
+    widget = _FailingInput()
+    with pytest.raises(ValueError, match="reserved"):
+        running_bridge.globs["_renforge_replace_input_text"](widget, "Alex")
+    assert widget.content == "Sam" and widget.caret_pos == 3
+    assert widget.displayed == ("Sam", 3)
+    assert widget.calls == 1
 
 
 def test_a_retry_after_a_failed_setter_runs_the_setter_again(running_bridge):
@@ -625,6 +643,33 @@ def test_scene_tree_reports_menu_entries_past_the_control_cap(running_bridge, mo
     screen.scope = {"items": screen.scope["items"][:400]}
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is False and tree["omitted"]["by_reason"] == {}
+
+
+def test_an_unreadable_menu_item_past_the_cap_leaves_the_count_incomplete(running_bridge, monkeypatch):
+    """An item past the cap whose action raises is counted apart; the listed entries stay."""
+    renpy = running_bridge.renpy
+
+    class Unreadable:
+        caption = "Broken"
+
+        @property
+        def action(self):
+            raise RuntimeError("store is gone")
+
+    _custom_widget_scene(running_bridge, [])
+    screen = renpy.display.render.screen_render.render_of[0]
+    items = [types.SimpleNamespace(caption="Item %d" % index, action=object()) for index in range(3)]
+    screen.scope = {"items": items[:2] + [Unreadable(), items[2]]}
+    renpy.display.focus.focus_list[:] = []
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
+    inventory = running_bridge.globs["_renforge_scene_inventory"]()
+    entries = running_bridge.globs["_renforge_menu_entries"](inventory)
+    assert [caption for _screen, _index, caption, _action in entries] == ["Item 0", "Item 1"]
+    assert inventory["menu_omitted"] == 1 and inventory["menu_omitted_unread"] == 1
+
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_menu_entries": 1, "max_menu_entries_unread": 1}
 
 
 class IgnoreLayers(Exception):

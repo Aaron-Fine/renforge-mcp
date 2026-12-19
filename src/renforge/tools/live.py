@@ -1508,6 +1508,7 @@ def observe(project_path: str, *, screenshot: bool = True, deadline: float | Non
     """Read one interaction snapshot for the agent. ``stable`` false is still returned.
 
     ``deadline`` (a ``time.monotonic()`` value) bounds the bridge request.
+    A requested screenshot the bridge could not capture is an error.
     What the snapshot shows counts as reported: a later progression's
     ``crossed`` transcript starts after it.
     """
@@ -1525,6 +1526,9 @@ def _observe(project_path: str, *, screenshot: bool, deadline: float | None, mar
     def _handler(client: BridgeClient) -> dict:
         reply = client.observe(screenshot=bool(screenshot), deadline=deadline)
         snapshot = _observation_from_reply(reply if isinstance(reply, dict) else {})
+        if screenshot and snapshot.get("ok") is True and "_png" not in snapshot:
+            return {"ok": False, "error": "screenshot capture failed; observe again, "
+                                          "or pass screenshot=false for the snapshot alone"}
         if mark and isinstance(reply, dict) and snapshot.get("ok") is not False:
             _mark_crossed(project_path, client, reply.get("event_seq"))
         return snapshot

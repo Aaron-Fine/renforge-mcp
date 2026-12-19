@@ -20,13 +20,15 @@ versioning.
   handle input themselves, with no inferred action. Controls beyond the
   collector's cap of 400 are counted in `omitted.by_reason.max_controls`, and
   menu entries past it in `omitted.by_reason.max_menu_entries`, with
-  `truncated: true`.
+  `truncated: true`; items past the cap that cannot be read are counted in
+  `max_menu_entries_unread` instead of stopping the scan.
 - `renforge_observe` returns one compact snapshot of the current interaction:
   `session_id`, `interaction`, `observation_id`, stability, dialogue,
   statement and label, `seen`, screens, controls, chrome, readout, key
   bindings, input candidates, `omitted` discovery limits, lifecycle and
   ending evidence, `game_error`, `forward` (`dismiss`, `wait`, `choose` or
-  `none`), and an optional PNG (at most 384 KiB) with its `frame` descriptor.
+  `none`), and an optional PNG (at most 384 KiB) with its `frame` descriptor;
+  a requested PNG that cannot be captured is an error.
 - `renforge_select_choice` accepts `interaction`, `session_id` and
   `observation_id` from `renforge_observe`, and refuses a choice on a changed
   game (`stale`) or an unsettled screen (`unstable`).
@@ -47,7 +49,8 @@ versioning.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session, of another
-  capture size, or missing a field is refused.
+  capture size, or missing a field is refused. A descriptor is matched by its
+  `frame_id` alone, never by a `sha256` added to it.
 - `renforge_act(project_path, observation_id, id, value, screenshot, timeout)`
   acts on one control from an observation (with a `value`: text, a number,
   `{x, y}` for a viewport, or a drop target id), presses a `key/<name>`, or
