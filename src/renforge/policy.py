@@ -221,6 +221,8 @@ def classify(name: str, params: Mapping[str, Any] | None = None) -> tuple[str, s
         return _classify_scenario(payload.get("steps"))
     if name == "renforge_observe":
         return name, RISK_OBSERVATIONAL
+    if name == "renforge_act":
+        return name, RISK_MUTATING
     return name, RISK_UNMANAGED
 
 
