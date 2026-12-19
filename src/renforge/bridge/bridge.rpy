@@ -802,14 +802,22 @@ init python:
                         raise
                     update(filtered, True)
             except Exception:
-                # update_text stores the new content before it runs the game's
-                # setter, and skips the setter when content is unchanged; put
-                # the old text back so a retry runs the setter again.
+                # update_text shows and stores the new content before it runs
+                # the game's setter, and skips the setter when content is
+                # unchanged; put the old text back so a retry runs the setter
+                # again. Content and caret go back first, so redrawing the old
+                # text is no change and runs no setter.
                 try:
                     widget.content = previous_content
                     widget.caret_pos = previous_caret
                 except Exception:
                     pass
+                else:
+                    if isinstance(previous_content, builtins.str):
+                        try:
+                            update(previous_content, True)
+                        except Exception:
+                            pass
                 raise
             current = getattr(widget, "content", None)
             if current != filtered:
@@ -3383,11 +3391,15 @@ init python:
         """Whether ``expected`` names the capture ``data``, and the capture's SHA-256.
 
         ``expected`` is a hash, base64 PNG or bytes, or a dict holding one:
-        ``sha256`` first, then ``hash``, ``frame_id`` (an observation frame
-        descriptor, which carries no ``sha256``), ``id`` and ``base64``.
+        ``sha256`` first, then ``hash``, ``frame_id``, ``id`` and ``base64``.
+        An observation frame descriptor is matched by its ``frame_id`` (the
+        SHA-256 of its capture) alone, so a ``sha256`` added to it from
+        another frame cannot pass for it.
         """
         digest = hashlib.sha256(data).hexdigest()
-        if isinstance(expected, builtins.dict):
+        if _renforge_runtime.interaction.is_frame_descriptor(expected):
+            expected = expected.get("frame_id")
+        elif isinstance(expected, builtins.dict):
             expected = expected.get(
                 "sha256",
                 expected.get(
@@ -4355,6 +4367,10 @@ init python:
         # Menu entries past the same cap, which the collector did not read.
         if inventory.get("menu_omitted"):
             omit_by_reason["max_menu_entries"] = inventory["menu_omitted"]
+        # Items past the cap whose action or caption raised: the count above
+        # may be short by up to this many.
+        if inventory.get("menu_omitted_unread"):
+            omit_by_reason["max_menu_entries_unread"] = inventory["menu_omitted_unread"]
 
         return {
             "ok": True,
@@ -5434,7 +5450,9 @@ init python:
         """(screen, index, caption, action) for each item of an active menu screen's ``items``.
 
         Entries past _RENFORGE_CONTROL_MAX_CONTROLS are not read; how many
-        there were is kept in ``inventory["menu_omitted"]``.
+        there were is kept in ``inventory["menu_omitted"]``, and how many of
+        them could not be told apart from a non-entry (their ``action`` or
+        ``caption`` raised) in ``inventory["menu_omitted_unread"]``.
         """
         screens = []
         seen = set()
@@ -5449,6 +5467,7 @@ init python:
                 seen.add(id(screen))
         entries = []
         omitted = 0
+        unread = 0
         for screen in screens:
             scope = getattr(screen, "scope", None) or {}
             items = scope.get("items") if isinstance(scope, builtins.dict) else None
@@ -5456,15 +5475,25 @@ init python:
                 continue
             index = 0
             for item_number, item in enumerate(items):
+                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
+                    # Count the rest without reading them as entries, so
+                    # scene_tree can say the menu was cut. A read that raises
+                    # here only leaves the count incomplete: it must not lose
+                    # the entries already collected.
+                    try:
+                        actionable = (getattr(item, "action", None) is not None
+                                      and getattr(item, "caption", None) is not None)
+                    except Exception:
+                        inventory["menu_truncated"] = True
+                        unread += 1
+                        continue
+                    if actionable:
+                        inventory["menu_truncated"] = True
+                        omitted += 1
+                    continue
                 action = getattr(item, "action", None)
                 caption = getattr(item, "caption", None)
                 if action is None or caption is None:
-                    continue
-                if item_number >= _RENFORGE_CONTROL_MAX_CONTROLS or len(entries) >= _RENFORGE_CONTROL_MAX_CONTROLS:
-                    # Count the rest without reading them, so scene_tree can
-                    # say the menu was cut.
-                    inventory["menu_truncated"] = True
-                    omitted += 1
                     continue
                 # Show the caption as the screen does, with [variables] substituted.
                 substitute = getattr(getattr(renpy, "substitutions", None), "substitute", None)
@@ -5477,6 +5506,7 @@ init python:
                 entries.append((screen, index, _renforge_strip_say_tags(str(caption)) or str(caption), action))
                 index += 1
         inventory["menu_omitted"] = omitted
+        inventory["menu_omitted_unread"] = unread
         return entries
 
 

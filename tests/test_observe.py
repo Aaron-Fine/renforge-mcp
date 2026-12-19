@@ -610,6 +610,25 @@ def test_bounded_png_refuses_a_damaged_end_chunk(size, damage):
         assert len(data) <= MCP_PNG_MAX_BYTES
 
 
+@pytest.mark.parametrize("kind", [b"a1!x", b"ab_c", b"\xc3\xa9bc"])
+def test_bounded_png_refuses_a_chunk_not_named_by_four_letters(kind):
+    """Pillow's load() skips a misnamed chunk after the image data; its CRC is right."""
+    import zlib
+
+    from renforge.util.images import bounded_png
+
+    png = _real_png()
+    body = b"hi"
+    chunk = len(body).to_bytes(4, "big") + kind + body + zlib.crc32(kind + body).to_bytes(4, "big")
+    damaged = png[:-12] + chunk + png[-12:]
+    with pytest.raises(ValueError, match="four ASCII letters"):
+        bounded_png(damaged)
+    # An ancillary chunk with a proper name still passes.
+    named = len(body).to_bytes(4, "big") + b"teXt" + body + zlib.crc32(b"teXt" + body).to_bytes(4, "big")
+    data, _meta = bounded_png(png[:-12] + named + png[-12:])
+    assert data.endswith(png[-12:])
+
+
 def test_custom_overlay_hub_and_input_remain_decisions():
     for role in ("button", "input"):
         snapshot = classify(_raw(
@@ -840,6 +859,21 @@ def test_observe_reports_a_screenshot_that_does_not_decode(monkeypatch, encoded)
     monkeypatch.setattr(live, "_client", lambda _path: _Client())
     reply = live.observe("/tmp/renforge-observe-bad-png")
     assert reply["ok"] is False and reply["error"].startswith("invalid screenshot")
+
+
+def test_observe_reports_a_requested_screenshot_the_bridge_could_not_capture(monkeypatch) -> None:
+    """The bridge leaves the PNG out when the capture fails; only an unasked-for one may be absent."""
+    from renforge.tools import live
+
+    class _Client:
+        def observe(self, **_kwargs):
+            return _raw(frame_hash=None)
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    reply = live.observe("/tmp/renforge-observe-no-png")
+    assert reply["ok"] is False and reply["error"].startswith("screenshot capture failed")
+    snapshot = live.observe("/tmp/renforge-observe-no-png", screenshot=False)
+    assert snapshot["ok"] is True and "_png" not in snapshot
 
 
 def test_select_choice_sends_only_the_guards_given_and_classifies_a_refusal(monkeypatch) -> None:
