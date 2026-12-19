@@ -105,6 +105,7 @@ def _fake_renpy(store):
         label_callbacks=[],
         periodic_callbacks=[],
         all_character_callbacks=[],
+        statement_callbacks=[],
         exception_handler=None,
     )
     renpy = types.ModuleType("renpy")
