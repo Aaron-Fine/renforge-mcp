@@ -109,14 +109,17 @@ def test_private_use_characters_in_text_are_kept():
 
 
 class _CountingText(str):
-    """Text that counts the characters each search for ``}}`` scans."""
+    """Text that counts the characters each search for ``}}`` (and, separately, ``{``) scans."""
 
     scanned = 0
+    opening_scanned = 0
 
     def find(self, sub, start=0, *args):
         found = str.find(self, sub, start, *args)
         if sub == "}}":
             type(self).scanned += (found if found >= 0 else len(self)) - start
+        elif sub == "{":
+            type(self).opening_scanned += (found if found >= 0 else len(self)) - start
         return found
 
 
@@ -133,3 +136,13 @@ def test_escaped_braces_around_and_after_tags_still_strip_alike():
     assert strip_text_tags("}}{i}x{/i}}}") == "}x}"
     assert strip_text_tags("{b}}}") == "}"
     assert strip_text_tags("a{b") == "a{b"
+
+
+def test_a_run_of_escaped_closing_braces_scans_for_an_opening_brace_once():
+    """Searching the rest of the text for ``{`` at every ``}}`` pair made stripping quadratic."""
+    for tail in ("", "{b}y{/b}"):
+        text = _CountingText("}}" * 5000 + tail)
+        _CountingText.scanned = _CountingText.opening_scanned = 0
+        assert strip_text_tags(text) == "}" * 5000 + ("y" if tail else "")
+        assert _CountingText.opening_scanned <= 2 * len(text)
+        assert _CountingText.scanned <= 2 * len(text)
