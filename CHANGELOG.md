@@ -27,7 +27,8 @@ versioning.
   statement and label, `seen`, screens, controls, chrome, readout, key
   bindings, input candidates, `omitted` discovery limits, lifecycle and
   ending evidence, `game_error`, `forward` (`dismiss`, `wait`, `choose` or
-  `none`), and an optional PNG (at most 384 KiB) with its `frame` descriptor.
+  `none`), and an optional PNG (at most 384 KiB) with its `frame` descriptor;
+  a requested PNG that cannot be captured is an error.
 - `renforge_select_choice` accepts `interaction`, `session_id` and
   `observation_id` from `renforge_observe`, and refuses a choice on a changed
   game (`stale`) or an unsettled screen (`unstable`).

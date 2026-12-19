@@ -861,6 +861,21 @@ def test_observe_reports_a_screenshot_that_does_not_decode(monkeypatch, encoded)
     assert reply["ok"] is False and reply["error"].startswith("invalid screenshot")
 
 
+def test_observe_reports_a_requested_screenshot_the_bridge_could_not_capture(monkeypatch) -> None:
+    """The bridge leaves the PNG out when the capture fails; only an unasked-for one may be absent."""
+    from renforge.tools import live
+
+    class _Client:
+        def observe(self, **_kwargs):
+            return _raw(frame_hash=None)
+
+    monkeypatch.setattr(live, "_client", lambda _path: _Client())
+    reply = live.observe("/tmp/renforge-observe-no-png")
+    assert reply["ok"] is False and reply["error"].startswith("screenshot capture failed")
+    snapshot = live.observe("/tmp/renforge-observe-no-png", screenshot=False)
+    assert snapshot["ok"] is True and "_png" not in snapshot
+
+
 def test_select_choice_sends_only_the_guards_given_and_classifies_a_refusal(monkeypatch) -> None:
     from renforge.tools import live
 
