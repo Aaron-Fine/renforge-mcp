@@ -110,10 +110,10 @@ Refs #115 (item 3, the agent play loop).
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
     Hide button is clickable and dismisses it; ending detection tells a
     script `return` from `renpy.full_restart()` (parametrized).
-- CI on the fork at 88dd8c4: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at bcfaaf8: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed at 88dd8c4.
+- macOS: passed at bcfaaf8.
 
 ## User-facing changes
 

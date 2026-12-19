@@ -96,10 +96,10 @@ Refs #115 (item 3, the agent play loop).
     removes its `.rpy` files, and checks the label index, a label's menu
     conditions, bounded variable reads, and the conditions traced for a
     control on a used screen and inside a tuple `for` loop.
-- CI on the fork at 7d2be77: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+- CI on the fork at 0b42360: the Linux (Python 3.11 and 3.12) and Windows jobs and the
   engine integration job (Ren'Py 8.5.3) passed. The engine job is the first run of
   `explain.rpy` as its own `init 1` block in a real game.
-- macOS: passed at 7d2be77.
+- macOS: passed at 0b42360.
 
 ## User-facing changes
 
