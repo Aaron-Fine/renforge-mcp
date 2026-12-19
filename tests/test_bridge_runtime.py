@@ -7338,6 +7338,40 @@ def test_delivered_frame_clicks_and_guards(running_bridge):
     assert len(running_bridge.renpy._clicks) == count
 
 
+def test_a_frame_descriptor_is_matched_by_its_frame_id_not_an_added_sha256(running_bridge):
+    """Frame A's descriptor carrying frame B's sha256 does not pass once the game shows B."""
+    import hashlib
+    import io
+    from PIL import Image
+    from renforge.observe import apply_screenshot
+
+    def capture(colour):
+        output = io.BytesIO()
+        Image.new('RGB', (100, 50), colour).save(output, format='PNG')
+        return output.getvalue()
+
+    frame_a, frame_b = capture('black'), capture('white')
+    running_bridge.renpy.config.screen_width = 1000
+    running_bridge.renpy.config.screen_height = 500
+    running_bridge.renpy.screenshot_to_bytes = lambda _size: frame_a
+    raw, _png = apply_screenshot(running_bridge.client.observe(screenshot=True))
+    mixed = dict(raw['frame'], sha256=hashlib.sha256(frame_b).hexdigest())
+
+    running_bridge.renpy.screenshot_to_bytes = lambda _size: frame_b
+    count = len(running_bridge.renpy._clicks)
+    refused = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=mixed)
+    assert refused['ok'] is False, refused
+    element = running_bridge.client.list_ui_elements()[1]
+    hovered = running_bridge.client.hover_element(id=element['id'], expected_frame_id=mixed)
+    assert hovered['ok'] is False and hovered['error'] == 'expected_frame_id guard failed', hovered
+    assert len(running_bridge.renpy._clicks) == count and running_bridge.renpy._moves == []
+
+    # On frame A itself the same descriptor still passes.
+    running_bridge.renpy.screenshot_to_bytes = lambda _size: frame_a
+    allowed = running_bridge.client.click_at(10, 10, coordinate_space='screenshot', expected_frame_id=mixed)
+    assert allowed['ok'] is True, allowed
+
+
 def test_one_pixel_custom_handler_is_a_key_listener_not_unclassified_input(running_bridge):
     from renforge.interaction import classify
     renpy = running_bridge.renpy

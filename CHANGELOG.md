@@ -49,7 +49,8 @@ versioning.
 - `renforge_click_at` accepts a `renforge_observe` `frame` descriptor as
   `expected_frame_id`: screenshot coordinates then refer to the delivered,
   possibly scaled, image, and a descriptor from another session, of another
-  capture size, or missing a field is refused.
+  capture size, or missing a field is refused. A descriptor is matched by its
+  `frame_id` alone, never by a `sha256` added to it.
 
 ### Changed
 

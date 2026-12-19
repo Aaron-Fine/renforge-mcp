@@ -3386,11 +3386,15 @@ init python:
         """Whether ``expected`` names the capture ``data``, and the capture's SHA-256.
 
         ``expected`` is a hash, base64 PNG or bytes, or a dict holding one:
-        ``sha256`` first, then ``hash``, ``frame_id`` (an observation frame
-        descriptor, which carries no ``sha256``), ``id`` and ``base64``.
+        ``sha256`` first, then ``hash``, ``frame_id``, ``id`` and ``base64``.
+        An observation frame descriptor is matched by its ``frame_id`` (the
+        SHA-256 of its capture) alone, so a ``sha256`` added to it from
+        another frame cannot pass for it.
         """
         digest = hashlib.sha256(data).hexdigest()
-        if isinstance(expected, builtins.dict):
+        if _renforge_runtime.interaction.is_frame_descriptor(expected):
+            expected = expected.get("frame_id")
+        elif isinstance(expected, builtins.dict):
             expected = expected.get(
                 "sha256",
                 expected.get(
