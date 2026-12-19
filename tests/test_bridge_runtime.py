@@ -6931,6 +6931,8 @@ def test_a_sayer_is_unknown_when_the_running_statement_cannot_be_looked_up(runni
     ("[names[0]]", None),
     ("[speaker_name!i]", None),        # !i interpolates the value again
     ("[speaker_name!ti]", None),
+    ("[pc.name:>3!i]", None),          # a conversion after the format spec still applies
+    ("[pc.name:>3]", "[pc.name:>3]"),  # a format spec alone is a lookup
     ("[pc.name:[width()]]", None),     # a field nested in the format spec
     ("[pc.name!u] [[aside]", "Sam [aside]"),
 ])

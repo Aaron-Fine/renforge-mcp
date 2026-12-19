@@ -5089,9 +5089,9 @@ init python:
         dotted path, with optional ``!`` conversions and ``:`` format, is a
         lookup, and is accepted only when the lookup itself runs no game code
         (``_renforge_interpolation_is_data``). ``[[`` is an escaped bracket.
-        The ``!i`` conversion interpolates the value again, and a bracket
-        inside a field nests another one, so either could reach an
-        expression and is refused.
+        The ``!i`` conversion (before or after the format) interpolates the
+        value again, and a bracket inside a field nests another one, so
+        either could reach an expression and is refused.
         """
         index = 0
         while True:
@@ -5113,9 +5113,10 @@ init python:
                 return False
             if not _renforge_interpolation_is_data(field):
                 return False
-            if len(parts) == 3 and parts[1] == "!":
-                conversion = parts[2].split(":", 1)[0]
-                if "i" in conversion:
+            # Ren'Py starts a conversion at any "!", after a ":" format spec
+            # too ([name:>12!i]), so look at every conversion in the field.
+            for conversion in body.split("!")[1:]:
+                if "i" in conversion.split(":", 1)[0]:
                     return False
             index = end + 1
 
