@@ -204,6 +204,41 @@ def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
     assert "ValueError: name is reserved" in str(reply.get("error"))
 
 
+def test_a_retry_after_a_failed_setter_runs_the_setter_again(running_bridge):
+    """Ren'Py's update_text stores the text, then runs the setter only on a change."""
+
+    class Input:
+        """Named like Ren'Py's Input, which the focused-input check accepts."""
+
+        def __init__(self):
+            self.content = "Sam"
+            self.caret_pos = 3
+            self.length = None
+            self.allow = None
+            self.exclude = None
+            self.bound = "Sam"
+            self.refuse = True
+
+        def update_text(self, new_content, editable, check_size=False):
+            old_content = self.content
+            self.content = new_content
+            if new_content != old_content:
+                if self.refuse:
+                    raise ValueError("name is reserved")
+                self.bound = new_content
+
+    widget = Input()
+    running_bridge.renpy._focused_widget = widget
+    reply = running_bridge.client.request("send_input", {"text": "Alex"})
+    assert "ValueError: name is reserved" in str(reply.get("error"))
+    assert widget.content == "Sam" and widget.caret_pos == 3
+
+    widget.refuse = False
+    reply = running_bridge.client.request("send_input", {"text": "Alex"})
+    assert reply.get("ok") is True and reply["replaced"] is True, reply
+    assert widget.bound == "Alex"
+
+
 def test_input_value_errors_are_reported_not_swallowed(running_bridge):
     """A widget without update_text is replaced through its InputValue."""
 
@@ -570,7 +605,26 @@ def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, mon
     monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is True
-    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
+    # The menu's third entry, past the cap, is reported apart: it was not read.
+    expected = {"max_controls": 1, "max_menu_entries": 1} if as_menu else {"max_controls": 1}
+    assert tree["omitted"]["by_reason"] == expected
+
+
+def test_scene_tree_reports_menu_entries_past_the_control_cap(running_bridge, monkeypatch):
+    """401 menu entries with no focus rectangles: the 400 listed fit the cap, the rest are counted."""
+    renpy = running_bridge.renpy
+    _custom_widget_scene(running_bridge, [])
+    screen = renpy.display.render.screen_render.render_of[0]
+    screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=object())
+                              for index in range(401)]}
+    renpy.display.focus.focus_list[:] = []
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_menu_entries": 1}
+
+    screen.scope = {"items": screen.scope["items"][:400]}
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is False and tree["omitted"]["by_reason"] == {}
 
 
 class IgnoreLayers(Exception):
@@ -598,6 +652,21 @@ def test_hovering_a_semantic_control_skips_a_point_a_later_modal_takes(running_b
     """A window modal drawn over the control's left part takes its centre: hover beside it."""
     element = _semantic_modal_hotspot(running_bridge, monkeypatch, lambda screen_render:
         screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True)))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] >= 40, hovered
+
+
+def test_hovering_a_shared_control_skips_a_point_a_modal_takes_from_the_copy_there(running_bridge, monkeypatch):
+    """A copy drawn after the modal, elsewhere, does not make the modal's point reachable."""
+
+    def add_modal_then_copy(screen_render):
+        hotspot = screen_render.children[0][0].render_of[0]
+        screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True))
+        screen_render.children.append((_completed_render(60, 40, [hotspot]), 300, 100, True, True))
+
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch, add_modal_then_copy)
+    assert element["bounds"]["x"] == 0, element
     hovered = running_bridge.client.hover_element(id=element["id"])
     assert hovered.get("ok") is True, hovered
     assert hovered["x"] >= 40, hovered
