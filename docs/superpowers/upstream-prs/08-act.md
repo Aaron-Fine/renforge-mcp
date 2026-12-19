@@ -99,9 +99,9 @@ Refs #115 (item 3, the agent play loop).
     and returns the next stable line; terminal boundaries (a custom screen, a
     clean exit, a non-zero exit) do not count as story endings; the play loop
     reaches a gate, refuses a stale choice, marks repeated lines, and chooses.
-- CI on the fork at 38dcad7: the Linux (Python 3.11 and 3.12) and Windows jobs and the
+- CI on the fork at cca9552: the Linux (Python 3.11 and 3.12) and Windows jobs and the
   engine integration job (Ren'Py 8.5.3) passed.
-- macOS: passed at 38dcad7.
+- macOS: passed at cca9552.
 
 ## User-facing changes
 
