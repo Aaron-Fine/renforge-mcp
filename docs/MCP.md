@@ -532,8 +532,10 @@ with `#2`, `#3` on repeats. Each element also carries `control_id`, a canonical
 `screen/...` id, and the UI-element tools accept either.
 
 Menu entries are identified by current engine actions on any active layer,
-independently of screen names or caption equality. Duplicate captions remain
-distinct. `renforge_list_choices` indices retain the broader textual-control
+independently of screen names or caption equality. Only the `MenuEntry` items
+that Ren'Py's own menu (`menu`, `nvl_menu`, `renpy.display_menu`) passes its
+screen count, so a game screen with an `items` list of its own is not a menu.
+Duplicate captions remain distinct. `renforge_list_choices` indices retain the broader textual-control
 ordering; use the returned index rather than counting menu rows yourself. A
 current menu action whose button viewport clipping hides is still listed by
 `renforge_list_ui_elements`, with `semantic=true` and `bounds=null`.

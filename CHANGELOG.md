@@ -42,7 +42,9 @@ versioning.
   "completed-render-alpha"` (was `rendered-alpha`).
 - `renforge_list_choices` lists the entries of the active Ren'Py menu on any
   screen and layer that have an on-screen focus rectangle, rather than
-  controls on a screen named `choice`. Duplicate captions stay distinct.
+  controls on a screen named `choice`. Only items Ren'Py's own menu built
+  count, so a game screen with `items` of its own (an inventory) is no menu.
+  Duplicate captions stay distinct.
 - `renforge_click_element` clicks a control's proven `click_point` when it
   has one, else the centre of its focus rectangle. It refuses a listed control
   without a focus rectangle (a clipped menu entry, a click-anywhere key
