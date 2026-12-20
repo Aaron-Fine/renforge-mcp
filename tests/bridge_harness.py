@@ -98,6 +98,18 @@ class _FakeInput:
     """Stands in for ``renpy.display.behavior.Input``."""
 
 
+class _FakeMenuEntry(tuple):
+    """Stands in for ``renpy.exports.MenuEntry``, what ``renpy.display_menu`` passes a menu screen."""
+
+
+def _menu_entry(caption, action):
+    """One item as ``renpy.display_menu`` builds it: a MenuEntry tuple with ``caption`` and ``action``."""
+    entry = _FakeMenuEntry((caption, action))
+    entry.caption = caption
+    entry.action = action
+    return entry
+
+
 def _fake_renpy(store):
     """Build a fake ``renpy`` module over *store*: config, focus list, test mouse, image bounds and show."""
     config = types.SimpleNamespace(
@@ -105,6 +117,7 @@ def _fake_renpy(store):
         label_callbacks=[],
         periodic_callbacks=[],
         all_character_callbacks=[],
+        statement_callbacks=[],
         exception_handler=None,
     )
     renpy = types.ModuleType("renpy")
@@ -117,7 +130,8 @@ def _fake_renpy(store):
     renpy._ran_actions = []
     renpy._invoked = []
     renpy.exports = types.SimpleNamespace(
-        queue_event=lambda name, **kw: renpy._queued_events.append(name)
+        queue_event=lambda name, **kw: renpy._queued_events.append(name),
+        MenuEntry=_FakeMenuEntry,
     )
     renpy.run = lambda action, *a, **k: renpy._ran_actions.append(action) or action
     renpy.invoke_in_main_thread = lambda fn, *a, **k: renpy._invoked.append((fn, a, k)) or fn(*a, **k)

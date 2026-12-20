@@ -10,7 +10,15 @@ import struct
 import types
 
 import pytest
-from bridge_harness import _arm_stable_interaction, _completed_render, _FakeFocus, _FakeWidget
+from bridge_harness import (
+    _arm_stable_interaction,
+    _completed_render,
+    _count_inventories,
+    _FakeFocus,
+    _FakeMenuEntry,
+    _FakeWidget,
+    _menu_entry,
+)
 
 
 # --- custom click attributes ----------------------------------------------
@@ -134,8 +142,9 @@ def test_hit_test_reports_no_receiver_when_the_engine_hits_nothing(running_bridg
 # --- hover uses the click's point ------------------------------------------
 
 
-def test_hover_goes_to_the_point_a_click_would_use(running_bridge):
-    """Half the control is behind another one: hover the proven visible half."""
+@pytest.mark.parametrize("command", ["click_element", "hover_element"])
+def test_click_and_hover_go_to_the_point_a_click_would_use(running_bridge, command):
+    """Half the control is behind another one: click and hover the proven visible half."""
     renpy = running_bridge.renpy
     target = _FakeWidget("Partly visible")
     upper = object()
@@ -143,31 +152,17 @@ def test_hover_goes_to_the_point_a_click_would_use(running_bridge):
     renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
         focus_at_point=lambda x, y, _screen: (target if x < 45 else upper, None, None)))
     element = running_bridge.client.list_ui_elements()[0]
+    assert element["covered"] is False and element["clickable"] is True
     clicked_x = element["click_point"]["x"]
     assert clicked_x < 45
-    hovered = running_bridge.client.hover_element(id=element["id"])
-    assert hovered["ok"] is True, hovered
-    assert (hovered["x"], hovered["y"]) == (clicked_x, element["click_point"]["y"])
+    reply = running_bridge.client.request(command, {"id": element["id"]})
+    assert reply["ok"] is True, reply
+    assert (reply["x"], reply["y"]) == (clicked_x, element["click_point"]["y"])
 
 
-def test_click_element_clicks_the_proven_point_not_a_center_another_widget_owns(running_bridge):
-    """A masked button whose center belongs to another widget is clicked where it is proven."""
-    renpy = running_bridge.renpy
-    target = _FakeWidget("Masked")
-    other = object()
-    renpy.display.focus.focus_list[:] = [_FakeFocus("", 10, 10, 100, 20, widget=target)]
-    renpy.display.render = types.SimpleNamespace(screen_render=types.SimpleNamespace(
-        focus_at_point=lambda x, y, _screen: (target if x < 45 else other, None, None)))
-    element = running_bridge.client.list_ui_elements()[0]
-    point = element["click_point"]
-    assert point["x"] < 45
-
-    clicked = running_bridge.client.request("click_element", {"id": element["id"]})
-    assert clicked["ok"] is True, clicked
-    assert renpy._clicks[-1] == (1, point["x"], point["y"])
-
-
-def test_hover_refuses_a_control_with_no_reachable_point(running_bridge):
+@pytest.mark.parametrize("command", ["click_element", "hover_element"])
+def test_click_and_hover_refuse_a_control_with_no_reachable_point(running_bridge, command):
+    """A control nothing can click (clickable false) is refused, and the pointer never moves."""
     renpy = running_bridge.renpy
     target = _FakeWidget("Hidden")
     upper = object()
@@ -176,30 +171,38 @@ def test_hover_refuses_a_control_with_no_reachable_point(running_bridge):
         focus_at_point=lambda x, y, _screen: (upper, None, None)))
     element = running_bridge.client.list_ui_elements()[0]
     assert element["clickable"] is False
-    hovered = running_bridge.client.hover_element(id=element["id"])
-    assert hovered["ok"] is False
-    assert hovered["error"] == "UI element has no eligible click"
-    assert renpy._moves == []
+    reply = running_bridge.client.request(command, {"id": element["id"]})
+    assert reply["ok"] is False
+    assert reply["error"] == "UI element has no eligible click"
+    assert renpy._moves == [] and renpy._clicks == []
 
 
 # --- input replacement errors ---------------------------------------------
 
 
 class _FailingInput:
-    """Input whose InputValue callback raises, as Input.update_text runs it."""
+    """Input whose InputValue callback raises, as Input.update_text runs it.
+
+    Like Ren'Py's: the text is drawn first, then stored, then the setter runs
+    only when the content changed.
+    """
 
     def __init__(self):
         self.content = "Sam"
-        self.caret_pos = 4
+        self.caret_pos = 3
+        self.displayed = ("Sam", 3)
         self.length = None
         self.allow = None
         self.exclude = None
         self.calls = 0
 
     def update_text(self, new_content, editable, check_size=False):
-        self.calls += 1
-        self.content = new_content
-        raise ValueError("name is reserved")
+        old_content = self.content
+        self.displayed = (new_content, self.caret_pos)
+        if new_content != old_content:
+            self.content = new_content
+            self.calls += 1
+            raise ValueError("name is reserved")
 
 
 def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
@@ -215,6 +218,51 @@ def test_input_callback_errors_are_reported_not_swallowed(running_bridge):
     reply = running_bridge.client.request("send_input", {"text": "Alex"})
     assert reply.get("ok") is not True
     assert "ValueError: name is reserved" in str(reply.get("error"))
+
+
+def test_a_failed_setter_puts_the_drawn_text_back_without_running_it_again(running_bridge):
+    """The field shows the old text again, with its caret, and the setter ran once."""
+    widget = _FailingInput()
+    with pytest.raises(ValueError, match="reserved"):
+        running_bridge.globs["_renforge_replace_input_text"](widget, "Alex")
+    assert widget.content == "Sam" and widget.caret_pos == 3
+    assert widget.displayed == ("Sam", 3)
+    assert widget.calls == 1
+
+
+def test_a_retry_after_a_failed_setter_runs_the_setter_again(running_bridge):
+    """Ren'Py's update_text stores the text, then runs the setter only on a change."""
+
+    class Input:
+        """Named like Ren'Py's Input, which the focused-input check accepts."""
+
+        def __init__(self):
+            self.content = "Sam"
+            self.caret_pos = 3
+            self.length = None
+            self.allow = None
+            self.exclude = None
+            self.bound = "Sam"
+            self.refuse = True
+
+        def update_text(self, new_content, editable, check_size=False):
+            old_content = self.content
+            self.content = new_content
+            if new_content != old_content:
+                if self.refuse:
+                    raise ValueError("name is reserved")
+                self.bound = new_content
+
+    widget = Input()
+    running_bridge.renpy._focused_widget = widget
+    reply = running_bridge.client.request("send_input", {"text": "Alex"})
+    assert "ValueError: name is reserved" in str(reply.get("error"))
+    assert widget.content == "Sam" and widget.caret_pos == 3
+
+    widget.refuse = False
+    reply = running_bridge.client.request("send_input", {"text": "Alex"})
+    assert reply.get("ok") is True and reply["replaced"] is True, reply
+    assert widget.bound == "Alex"
 
 
 def test_input_value_errors_are_reported_not_swallowed(running_bridge):
@@ -354,7 +402,7 @@ def test_vpgrid_reports_its_scroll_adjustments(running_bridge):
     grid.xadjustment = None
     grid.yadjustment = types.SimpleNamespace(value=40, range=400, step=10, page=200)
 
-    adjustment = running_bridge.globs["_renforge_observe_adjustment"](grid)
+    adjustment = running_bridge.globs["_renforge_control_adjustment"](grid)
 
     assert adjustment == {"y": {"value": 40, "range": 400, "step": 10, "page": 200}}
 
@@ -374,9 +422,9 @@ def test_drag_subclass_keeps_its_drag_name_image_and_dragged_action(running_brid
     card.dragged = Dropped()
     globs = running_bridge.globs
 
-    assert globs["_renforge_observe_drag_name"](card) == "ace"
-    assert globs["_renforge_observe_drag_image"](card) is not None
-    assert globs["_renforge_observe_action_class"](card) == "Dropped"
+    assert globs["_renforge_control_drag_name"](card) == "ace"
+    assert globs["_renforge_control_drag_image"](card) is not None
+    assert globs["_renforge_control_action_class"](card) == "Dropped"
 
 
 def test_input_subclass_is_an_input(running_bridge):
@@ -510,11 +558,13 @@ def _acting_hotspot(running_bridge, monkeypatch):
 
 
 def _semantic_hotspot_under(running_bridge, monkeypatch, focus_at_point):
-    """A custom semantic control at (0, 100, 60x40) and the engine hit test given."""
-    _acting_hotspot(running_bridge, monkeypatch)
+    """A custom semantic control at (0, 100, 60x40) and the engine hit test given; its action's runs go in ``runs``."""
+    runs = _acting_hotspot(running_bridge, monkeypatch)
     running_bridge.renpy.display.render.screen_render.focus_at_point = focus_at_point
     running_bridge.renpy._moves[:] = []
-    return running_bridge.client.list_ui_elements()[0]
+    element = running_bridge.client.list_ui_elements()[0]
+    element["runs"] = runs
+    return element
 
 
 def test_hovering_a_semantic_control_avoids_a_point_another_control_takes(running_bridge, monkeypatch):
@@ -528,13 +578,19 @@ def test_hovering_a_semantic_control_avoids_a_point_another_control_takes(runnin
 
 
 def test_hovering_a_semantic_control_another_control_covers_is_refused(running_bridge, monkeypatch):
-    """Another control takes every probe point: the hover is refused and the pointer stays put."""
+    """Another control takes every probe point: the control is covered, the hover refused, the pointer stays put.
+
+    Its action is not run either: a pointer click there would reach the other control.
+    """
     upper = object()
     element = _semantic_hotspot_under(running_bridge, monkeypatch, lambda x, y, _screen: (upper, None, None))
-    assert element["clickable"] is True  # its action can still run
+    assert element["covered"] is True and element["clickable"] is False
     hovered = running_bridge.client.hover_element(id=element["id"])
-    assert hovered.get("ok") is False and hovered["error"] == "UI element has no pointer target", hovered
+    assert hovered.get("ok") is False, hovered
     assert running_bridge.renpy._moves == []
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked.get("ok") is False, clicked
+    assert element["runs"] == []
 
 
 def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, monkeypatch):
@@ -546,7 +602,7 @@ def test_scene_tree_reports_controls_the_collector_cap_left_out(running_bridge, 
     tree = running_bridge.client.scene_tree()
     assert "max_controls" not in tree["omitted"]["by_reason"]
 
-    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is True
     assert tree["omitted"]["by_reason"] == {"max_controls": 1}
@@ -568,14 +624,60 @@ def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, mon
     if as_menu:
         screen = renpy.display.render.screen_render.render_of[0]
         # The menu lists the last button first, so its entry is inside the cap.
-        screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=button.clicked)
+        screen.scope = {"items": [_menu_entry("Item %d" % index, button.clicked)
                                   for index, button in enumerate(reversed(buttons))]}
     renpy.display.focus.focus_list[:] = [_FakeFocus(None, 100 * index, 100, 60, 40, widget=button)
                                         for index, button in enumerate(buttons)]
-    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_OBSERVE_MAX_CONTROLS", 2)
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     tree = running_bridge.client.scene_tree()
     assert tree["truncated"] is True
-    assert tree["omitted"]["by_reason"] == {"max_controls": 1}
+    # The menu's third entry, past the cap, is reported apart: it was not read.
+    expected = {"max_controls": 1, "max_menu_entries": 1} if as_menu else {"max_controls": 1}
+    assert tree["omitted"]["by_reason"] == expected
+
+
+def test_scene_tree_reports_menu_entries_past_the_control_cap(running_bridge, monkeypatch):
+    """401 menu entries with no focus rectangles: the 400 listed fit the cap, the rest are counted."""
+    renpy = running_bridge.renpy
+    _custom_widget_scene(running_bridge, [])
+    screen = renpy.display.render.screen_render.render_of[0]
+    screen.scope = {"items": [_menu_entry("Item %d" % index, object())
+                              for index in range(401)]}
+    renpy.display.focus.focus_list[:] = []
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_menu_entries": 1}
+
+    screen.scope = {"items": screen.scope["items"][:400]}
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is False and tree["omitted"]["by_reason"] == {}
+
+
+def test_an_unreadable_menu_item_past_the_cap_leaves_the_count_incomplete(running_bridge, monkeypatch):
+    """An item past the cap whose action raises is counted apart; the listed entries stay."""
+    renpy = running_bridge.renpy
+
+    class Unreadable(_FakeMenuEntry):
+        caption = "Broken"
+
+        @property
+        def action(self):
+            raise RuntimeError("store is gone")
+
+    _custom_widget_scene(running_bridge, [])
+    screen = renpy.display.render.screen_render.render_of[0]
+    items = [_menu_entry("Item %d" % index, object()) for index in range(3)]
+    screen.scope = {"items": items[:2] + [Unreadable(()), items[2]]}
+    renpy.display.focus.focus_list[:] = []
+    monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
+    inventory = running_bridge.globs["_renforge_scene_inventory"]()
+    entries = running_bridge.globs["_renforge_menu_entries"](inventory)
+    assert [caption for _screen, _index, caption, _action in entries] == ["Item 0", "Item 1"]
+    assert inventory["menu_omitted"] == 1 and inventory["menu_omitted_unread"] == 1
+
+    tree = running_bridge.client.scene_tree()
+    assert tree["truncated"] is True
+    assert tree["omitted"]["by_reason"] == {"max_menu_entries": 1, "max_menu_entries_unread": 1}
 
 
 class IgnoreLayers(Exception):
@@ -603,6 +705,21 @@ def test_hovering_a_semantic_control_skips_a_point_a_later_modal_takes(running_b
     """A window modal drawn over the control's left part takes its centre: hover beside it."""
     element = _semantic_modal_hotspot(running_bridge, monkeypatch, lambda screen_render:
         screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True)))
+    hovered = running_bridge.client.hover_element(id=element["id"])
+    assert hovered.get("ok") is True, hovered
+    assert hovered["x"] >= 40, hovered
+
+
+def test_hovering_a_shared_control_skips_a_point_a_modal_takes_from_the_copy_there(running_bridge, monkeypatch):
+    """A copy drawn after the modal, elsewhere, does not make the modal's point reachable."""
+
+    def add_modal_then_copy(screen_render):
+        hotspot = screen_render.children[0][0].render_of[0]
+        screen_render.children.append((_completed_render(40, 40, modal="window"), 0, 100, True, True))
+        screen_render.children.append((_completed_render(60, 40, [hotspot]), 300, 100, True, True))
+
+    element = _semantic_modal_hotspot(running_bridge, monkeypatch, add_modal_then_copy)
+    assert element["bounds"]["x"] == 0, element
     hovered = running_bridge.client.hover_element(id=element["id"])
     assert hovered.get("ok") is True, hovered
     assert hovered["x"] >= 40, hovered
@@ -656,3 +773,144 @@ def test_empty_text_clears_the_focused_input(running_bridge):
     assert reply.get("ok") is True, reply
     assert reply["replaced"] is True and reply["characters"] == 0
     assert widget.content == ""
+
+
+def test_click_element_builds_the_scene_inventory_once(running_bridge, monkeypatch):
+    element = running_bridge.client.list_ui_elements()[1]
+    calls = _count_inventories(running_bridge, monkeypatch)
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is True, clicked
+    assert clicked["received_by"]["id"] == element["id"]
+    assert len(calls) == 1
+
+
+def test_click_element_names_no_receiver_for_an_unlisted_engine_hit(running_bridge, monkeypatch):
+    """After the click the engine names a widget the list omits: received_by is unknown."""
+    globs = running_bridge.globs
+    element = running_bridge.client.list_ui_elements()[1]
+    unlisted = object()
+    hit_stack = globs["_renforge_hit_stack"]
+
+    def after_the_click(x, y, elements=None):
+        # Only the receiver lookup sees the unlisted widget; the click's own
+        # coverage probes ran before it.
+        monkeypatch.setitem(globs, "_renforge_render_hit", lambda _x, _y: ("displayable", unlisted))
+        return hit_stack(x, y, elements)
+
+    monkeypatch.setitem(globs, "_renforge_hit_stack", after_the_click)
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is True, clicked
+    assert clicked["received_by"] is None
+    assert clicked["unlisted_receiver"] is True
+    assert "does not describe" in clicked["warning"]
+
+
+def test_click_element_refuses_a_control_a_modal_screen_covers(running_bridge, monkeypatch):
+    """A control a modal screen covers at every point is refused rather than clicked through."""
+    renpy = running_bridge.renpy
+    under = _FakeWidget("Under")
+    renpy.display.focus.focus_list[:] = [_FakeFocus("Under", 10, 10, 100, 20, widget=under)]
+    # Every probe lands on a modal screen above the control.
+    monkeypatch.setitem(running_bridge.globs, "_renforge_render_hit", lambda _x, _y: "modal")
+    element = running_bridge.client.list_ui_elements()[0]
+    assert element["covered"] is True and element["clickable"] is False, element
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked["ok"] is False
+    assert clicked["error"] == "UI element has no eligible click"
+    assert renpy._moves == [] and renpy._clicks == []
+
+
+# --- observe and the semantic click agree -------------------------------------
+
+
+def test_custom_click_attributes_are_judged_alike_by_discovery_and_the_click(running_bridge, monkeypatch):
+    """Actions make an enabled control, nothing a disabled one, a counter none."""
+    from renforge.interaction import classify
+
+    renpy = running_bridge.renpy
+
+    class Action:
+        def __call__(self):
+            return None
+
+    class Hotspot:
+        def __init__(self, **attrs):
+            vars(self).update(attrs)
+
+        def event(self, ev, x, y, st):
+            raise AssertionError("inspection must not invoke custom input")
+
+    acting, empty, counter = Hotspot(click_action=[Action()]), Hotspot(action=None), Hotspot(click_count=0)
+    monkeypatch.setattr(renpy, "ui", types.SimpleNamespace(Action=Action), raising=False)
+    _custom_widget_scene(running_bridge, [acting, empty, counter])
+
+    controls = classify(running_bridge.client.observe(screenshot=False))["controls"]
+    listed = {control["bounds"]["x"]: control["enabled"] for control in controls}
+    assert listed == {0: True, 100: False}
+
+    value = running_bridge.globs["_renforge_custom_action_value"]
+    assert value(acting) == acting.click_action
+    assert value(empty) is None and value(counter) is None
+
+
+def test_a_semantic_click_builds_the_scene_inventory_once(running_bridge, monkeypatch):
+    runs = _acting_hotspot(running_bridge, monkeypatch)
+    element = running_bridge.client.list_ui_elements()[0]
+    calls = _count_inventories(running_bridge, monkeypatch)
+
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked.get("ok") is True and clicked.get("via") == "action", clicked
+    assert runs == [1]
+    assert len(calls) == 1
+
+
+def test_a_semantic_click_on_an_unsettled_frame_is_refused_with_the_observation(running_bridge, monkeypatch):
+    runs = _acting_hotspot(running_bridge, monkeypatch)
+    element = running_bridge.client.list_ui_elements()[0]
+    monkeypatch.setitem(running_bridge.globs, "_renforge_transition_pending", lambda: True)
+
+    refused = running_bridge.client.click_element(id=element["id"])
+    assert refused.get("ok") is False and refused.get("error") == "unstable", refused
+    assert refused["observation"]["unstable_reason"] == "transition"
+    assert runs == []
+
+
+def test_observe_lists_an_unfocused_engine_subclass_as_its_kind(running_bridge, monkeypatch):
+    from renforge.interaction import classify
+
+    subclasses = _engine_kinetic_classes(running_bridge.renpy, monkeypatch)
+    grid = subclasses["viewport"]()
+    _custom_widget_scene(running_bridge, [grid])
+
+    raw = running_bridge.client.observe(screenshot=False)
+    assert [element["role"] for element in raw["elements"]] == ["viewport"], raw["elements"]
+    assert classify(raw)["omitted"]["unclassified"] is False
+
+
+def test_a_custom_click_runs_the_action_discovery_listed_not_a_clicked_flag(running_bridge, monkeypatch):
+    """A game displayable may keep ``action`` and a ``clicked`` press flag."""
+    renpy = running_bridge.renpy
+    runs = []
+
+    class Action:
+        def __call__(self):
+            runs.append(1)
+
+    class Hotspot:
+        def __init__(self):
+            self.action = Action()
+            self.clicked = False
+
+        def event(self, ev, x, y, st):
+            raise AssertionError("a semantic click runs the action, not the event")
+
+    ran = []
+    monkeypatch.setattr(renpy, "ui", types.SimpleNamespace(Action=Action), raising=False)
+    renpy.display.behavior.run = lambda action: ran.append(action) or (action() if callable(action) else None)
+    _custom_widget_scene(running_bridge, [Hotspot()])
+    element = running_bridge.client.list_ui_elements()[0]
+
+    clicked = running_bridge.client.click_element(id=element["id"])
+    assert clicked.get("ok") is True and clicked.get("via") == "action", clicked
+    assert runs == [1]
+    assert all(isinstance(action, Action) for action in ran), ran
