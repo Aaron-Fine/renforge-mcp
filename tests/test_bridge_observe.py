@@ -9,6 +9,7 @@ from __future__ import annotations
 import sys
 import types
 
+from bridge_harness import _menu_entry
 
 
 class _Character:
@@ -326,7 +327,7 @@ def test_menu_entry_whose_sensitivity_raises_does_not_break_observe(running_brid
         pass
 
     choice = ScreenDisplayable("choice", True)
-    choice.scope = {"items": [types.SimpleNamespace(caption="Left", action=Choose())]}
+    choice.scope = {"items": [_menu_entry("Left", Choose())]}
     _show_screens(renpy, choice)
 
     def is_sensitive(action):
