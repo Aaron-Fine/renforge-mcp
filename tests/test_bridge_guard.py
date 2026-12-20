@@ -101,9 +101,17 @@ def _undefined_globals(body):
 
 
 def test_the_bridge_reads_no_global_it_does_not_define():
-    """A missing helper would fail only when a game reaches the code that calls it."""
+    """A missing helper would fail only when a game reaches the code that calls it.
+
+    A later block (explain.rpy) may read what an earlier one defines: they
+    share the store, and Ren'Py runs them in order.
+    """
+    import ast
+
+    defined = set()
     for _line, body in _blocks(bridge_payload().decode("utf-8")):
-        assert _undefined_globals(body) == set()
+        assert _undefined_globals(body) - defined == set()
+        defined |= _module_bindings(ast.parse(body))
 
 
 def test_a_local_assignment_does_not_define_a_global():
@@ -129,7 +137,8 @@ def test_renpy_own_store_names_are_left_to_the_store():
 
 
 def test_guarding_keeps_line_numbers():
-    for path in (_EDITOR_RESOURCE, _EDITOR_RESOURCE.with_name("bridge.rpy")):
+    for path in (_EDITOR_RESOURCE, _EDITOR_RESOURCE.with_name("bridge.rpy"),
+                 _EDITOR_RESOURCE.with_name("explain.rpy")):
         text = path.read_text(encoding="utf-8")
         guarded = guard_rpy(text).splitlines()
         assert len(guarded) == len(text.splitlines())

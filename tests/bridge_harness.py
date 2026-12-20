@@ -14,12 +14,18 @@ from pathlib import Path
 
 
 def _load_bridge_body():
-    """Return the Python body of bridge.rpy's ``init python:`` block, dedented."""
+    """Return the Python body of the injected bridge, dedented.
+
+    The payload is bridge.rpy's ``init python:`` block followed by
+    explain.rpy's ``init 1 python:`` block; Ren'Py runs them in that order
+    with the store as their globals, and so does this one body.
+    """
     from renforge.bridge.launcher import bridge_payload
 
     lines = bridge_payload().decode("utf-8").splitlines()
     assert lines[0].strip() == "init python:"
-    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:])
+    return "\n".join(line[4:] if line.startswith("    ") else line for line in lines[1:]
+                     if not (line.startswith("init ") and line.rstrip().endswith("python:")))
 
 
 class _GameCharacter:
@@ -313,3 +319,31 @@ def _completed_render(width, height, widgets=(), children=(), reverse=None, **ex
     extra.setdefault("mesh", not children)
     return types.SimpleNamespace(width=width, height=height, render_of=list(widgets),
         children=list(children), reverse=reverse, **extra)
+
+
+def _node(kind: str, **attrs):
+    """A syntax-tree node whose class is named *kind* (the bridge dispatches on class names)."""
+    node = type(kind, (), {})()
+    for key, value in attrs.items():
+        setattr(node, key, value)
+    return node
+
+
+def _script_node(kind: str, filename: str, line: int, **attrs):
+    """A script statement node at *filename*:*line*."""
+    return _node(kind, filename=filename, linenumber=line, **attrs)
+
+
+def _set_script(bridge, labels: dict) -> None:
+    """Install *labels* (name to node) as the loaded script's namemap."""
+    bridge.renpy.game = types.SimpleNamespace(script=types.SimpleNamespace(namemap=labels))
+
+
+def _set_screens(bridge, screens: dict) -> None:
+    """Install *screens* as the engine's registered screens."""
+    bridge.renpy.display.screen = types.SimpleNamespace(screens=screens)
+
+
+def _screen(location, ast=None, parameters=None):
+    """A registered screen for explain: where it is defined, its tree and its parameters."""
+    return types.SimpleNamespace(location=location, ast=ast, parameters=parameters)
