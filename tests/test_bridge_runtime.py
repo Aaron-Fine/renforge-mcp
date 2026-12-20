@@ -28,6 +28,7 @@ from bridge_harness import (
     _exec_bridge_with_env,
     _fake_renpy,
     _load_bridge_body,
+    _menu_entry,
     _native_skip_setup,
     _seed_starting_bridge,
 )
@@ -806,8 +807,8 @@ def test_list_choices_schema_is_unchanged_when_menu_items_are_active(running_bri
     running_bridge.renpy.get_screen = lambda _name: types.SimpleNamespace(
         scope={
             "items": [
-                types.SimpleNamespace(caption="Alpha choice", action=object()),
-                types.SimpleNamespace(caption="Beta choice", action=object()),
+                _menu_entry("Alpha choice", object()),
+                _menu_entry("Beta choice", object()),
             ]
         }
     )
@@ -827,9 +828,9 @@ def test_list_menu_choices_returns_only_items_from_their_active_screen(running_b
     focus_list[3].widget._text = "Alpha choice"
 
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=object()),
-        types.SimpleNamespace(caption="Beta choice", action=object()),
-        types.SimpleNamespace(caption="Narrator caption", action=None),
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
+        _menu_entry("Narrator caption", None),
     ]
     screens = {
         "story_menu": types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items}),
@@ -853,8 +854,8 @@ def test_a_menu_listing_names_its_frame_and_select_choice_refuses_its_index_afte
     """A HUD control that goes away shifts the listed indexes: the listing's frame guard refuses the old index."""
     focus_list = running_bridge.renpy.display.focus.focus_list
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=object()),
-        types.SimpleNamespace(caption="Beta choice", action=object()),
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
     ]
     menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
     running_bridge.renpy.get_screen = {"story_menu": menu}.get
@@ -883,12 +884,62 @@ def test_a_menu_listing_names_its_frame_and_select_choice_refuses_its_index_afte
     assert reply.get("ok") is True and reply["text"] == "Beta choice", reply
 
 
+def _items_screen(running_bridge, screen_name, items):
+    """Two focused buttons on ``screen_name`` whose actions are those of the first two ``items``."""
+    focus_list = running_bridge.renpy.display.focus.focus_list
+    screen = types.SimpleNamespace(screen_name=(screen_name, None), scope={"items": items})
+    running_bridge.renpy.get_screen = {screen_name: screen}.get
+    for focus, item in zip(focus_list[1:3], items):
+        focus.screen_name = screen_name
+        focus.screen = screen
+        focus.widget.clicked = item.action
+    return screen
+
+
+def test_a_game_screen_with_its_own_items_is_not_a_menu(running_bridge):
+    """``textbutton item.caption action item.action`` over a game's inventory: no engine menu is up."""
+    items = [types.SimpleNamespace(caption=caption, action=object())
+             for caption in ("Alpha choice", "Beta choice", "Potion")]
+    _items_screen(running_bridge, "inventory", items)
+    client = running_bridge.client
+
+    assert client.list_menu_choices() == []
+    elements = client.list_ui_elements()
+    assert "Potion" not in [element.get("text") for element in elements]
+    assert not [element for element in elements if "/item/" in str(element.get("control_id"))]
+    pairs, _truncated = running_bridge.globs["_renforge_control_focus_pairs"]()
+    assert [record.get("menu_index") for _focus, record in pairs if record.get("screen") == "inventory"] == [None, None]
+    # The buttons stay ordinary controls that list_choices still reports.
+    assert [choice["text"] for choice in client.list_choices()][:2] == ["Alpha choice", "Beta choice"]
+
+
+@pytest.mark.parametrize("screen_name", ["choice", "story_menu", "nvl_choice"])
+def test_an_engine_menu_is_listed_whatever_its_screen_is_called(running_bridge, screen_name):
+    """renpy.display_menu's MenuEntry items count on ``choice``, a ``menu`` ``screen=`` and nvl_menu's screen."""
+    items = [_menu_entry("Alpha choice", object()), _menu_entry("Beta choice", object())]
+    _items_screen(running_bridge, screen_name, items)
+
+    assert running_bridge.client.list_menu_choices() == [
+        {"index": 0, "text": "Alpha choice", "screen": screen_name},
+        {"index": 1, "text": "Beta choice", "screen": screen_name},
+    ]
+
+
+def test_an_engine_without_menu_entry_reads_captioned_items_as_before(running_bridge, monkeypatch):
+    """No MenuEntry class to tell them apart: any item with a caption and an action is an entry."""
+    monkeypatch.delattr(running_bridge.renpy.exports, "MenuEntry")
+    items = [types.SimpleNamespace(caption=caption, action=object()) for caption in ("Alpha choice", "Beta choice")]
+    _items_screen(running_bridge, "story_menu", items)
+
+    assert [choice["text"] for choice in running_bridge.client.list_menu_choices()] == ["Alpha choice", "Beta choice"]
+
+
 def test_a_menu_button_whose_action_is_nested_in_a_list_is_its_entry(running_bridge):
     """Ren'Py runs nested action lists, so ``action [[item.action]]`` selects the item."""
     focus_list = running_bridge.renpy.display.focus.focus_list
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=object()),
-        types.SimpleNamespace(caption="Beta choice", action=object()),
+        _menu_entry("Alpha choice", object()),
+        _menu_entry("Beta choice", object()),
     ]
     menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
     running_bridge.renpy.get_screen = {"story_menu": menu}.get
@@ -922,10 +973,10 @@ def test_a_menu_entry_with_no_focus_rectangle_runs_its_action_and_is_never_point
             ran.append(self.name)
 
     menu_items = [
-        types.SimpleNamespace(caption="Alpha choice", action=Choose("alpha")),
-        types.SimpleNamespace(caption="Beta choice", action=Choose("beta")),
+        _menu_entry("Alpha choice", Choose("alpha")),
+        _menu_entry("Beta choice", Choose("beta")),
         # Clipped by its viewport: Ren'Py has no focus rectangle for it.
-        types.SimpleNamespace(caption="Gamma choice", action=Choose("gamma")),
+        _menu_entry("Gamma choice", Choose("gamma")),
     ]
     menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": menu_items})
     renpy.get_screen = {"story_menu": menu}.get
@@ -981,7 +1032,7 @@ def test_a_menu_button_runs_its_whole_action_list(running_bridge):
         def __call__(self):
             ran.append(self.name)
 
-    item = types.SimpleNamespace(caption="Alpha choice", action=Record("alpha"))
+    item = _menu_entry("Alpha choice", Record("alpha"))
     menu = types.SimpleNamespace(screen_name=("story_menu", None), scope={"items": [item]})
     renpy.get_screen = {"story_menu": menu}.get
     focus_list[1].screen = menu
@@ -1036,7 +1087,7 @@ def test_a_clipped_menu_button_that_wraps_its_item_runs_the_wrapper(running_brid
     """``action Function(on_choice, item=i)``: the clipped entry runs the callback, as a click would."""
     globs = running_bridge.globs
     monkeypatch.setattr(running_bridge.renpy.display.behavior, "is_sensitive", lambda action: True, raising=False)
-    item = types.SimpleNamespace(caption="Alpha choice", action=object())
+    item = _menu_entry("Alpha choice", object())
     owner = types.SimpleNamespace(screen_name=("story_menu", None), layer="screens")
     wrapper = types.SimpleNamespace(args=(), kwargs={"item": item})
     button = types.SimpleNamespace(action=wrapper, sensitive=None, is_sensitive=lambda: True)
@@ -7579,10 +7630,10 @@ def test_unfocused_menu_actions_are_sensitive_distinct_and_guarded(running_bridg
 
     first, second, disabled = Action(1), Action(2), Action(3, False)
     screen = ScreenDisplayable()
-    screen.scope = {'items': [types.SimpleNamespace(caption='Repeat', action=first),
-        types.SimpleNamespace(caption='Repeat', action=second),
-        types.SimpleNamespace(caption='Disabled', action=disabled),
-        types.SimpleNamespace(caption='Caption', action=None)]}
+    screen.scope = {'items': [_menu_entry('Repeat', first),
+        _menu_entry('Repeat', second),
+        _menu_entry('Disabled', disabled),
+        _menu_entry('Caption', None)]}
     _arm_stable_interaction(running_bridge, generation=9)
     _showing(renpy, screen, layer='custom_layer')
     renpy.display.behavior.is_sensitive = lambda action: action.enabled
@@ -7734,7 +7785,7 @@ def test_a_hiding_choice_screen_offers_no_menu_entries(running_bridge):
         hiding = False
         widgets = {}
 
-    item = types.SimpleNamespace(caption="Team A", action=object())
+    item = _menu_entry("Team A", object())
     screen = ScreenDisplayable()
     screen.scope = {"items": [item]}
     screen.children = []
@@ -9213,8 +9264,8 @@ def test_a_choice_the_screen_draws_without_an_action_is_disabled(running_bridge)
 
     locked_action, done = Action("locked"), Action("continue")
     screen = ScreenDisplayable()
-    screen.scope = {'items': [types.SimpleNamespace(caption='Take the locked path', action=locked_action),
-                              types.SimpleNamespace(caption='Continue', action=done)]}
+    screen.scope = {'items': [_menu_entry('Take the locked path', locked_action),
+                              _menu_entry('Continue', done)]}
     locked = _FakeWidget('Take the locked path')
     locked.clicked = None
     button = _FakeWidget('Continue')
@@ -9271,8 +9322,8 @@ def test_a_choice_button_that_wraps_its_item_in_a_function_is_the_item(running_b
         calls.append("intercepted")
         menu_item.action()
 
-    items = [types.SimpleNamespace(caption='Open the hatch.', action=Action("hatch")),
-             types.SimpleNamespace(caption='Wait by the door.', action=Action("door"))]
+    items = [_menu_entry('Open the hatch.', Action("hatch")),
+             _menu_entry('Wait by the door.', Action("door"))]
     screen = ScreenDisplayable()
     screen.scope = {'items': items}
     class Button(_FakeWidget):

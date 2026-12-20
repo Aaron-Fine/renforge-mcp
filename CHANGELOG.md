@@ -113,8 +113,9 @@ versioning.
   "completed-render-alpha"` (was `rendered-alpha`).
 - `renforge_list_choices` lists the entries of the active Ren'Py menu on any
   screen and layer, entries clipped out of view and disabled ones included,
-  rather than controls on a screen named `choice`. Duplicate captions stay
-  distinct.
+  rather than controls on a screen named `choice`. Only items Ren'Py's own
+  menu built count, so a game screen with `items` of its own (an inventory)
+  is no menu. Duplicate captions stay distinct.
 - `renforge_select_choice` and `renforge_click_element` run a menu entry's or
   key binding's action (`via: "action"`) instead of moving the pointer, so
   clipped entries can be chosen; before running an action on an unsettled
