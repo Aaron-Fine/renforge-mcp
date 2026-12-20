@@ -1,7 +1,7 @@
 """Compact observations for agents: the same facts without defaults or repeats.
 
-``renforge_observe`` always returns this form, and so does an observation a
-refused click or choice carries; ``renforge_list_ui_elements`` gives a
+``renforge_observe`` and ``renforge_act`` always return this form, and so does
+an observation a refused click or choice carries; ``renforge_list_ui_elements`` gives a
 control's full record. It keeps every fact an agent acts on and drops fields
 that only restate defaults (``null``, ``false``, empty lists), per-occurrence
 render paths, and data repeated elsewhere. Chrome (the game's menu and
