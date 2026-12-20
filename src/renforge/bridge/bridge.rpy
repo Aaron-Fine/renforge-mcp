@@ -5442,8 +5442,30 @@ init python:
         return {"who": who, "what": what}
 
 
+    def _renforge_menu_entry_class():
+        """Ren'Py's MenuEntry class, or None where the engine has none.
+
+        renpy.display_menu wraps every item it passes to the menu screen in
+        a MenuEntry (renpy/exports.py in 8.0-8.2, renpy/exports/menuexports.py
+        from 8.3), whatever the screen is called: ``menu`` with ``screen=``,
+        nvl_menu's ``nvl_choice``/``nvl`` screens and ``choice`` alike. A
+        game's own screen that happens to have ``items`` with a caption and
+        an action holds the game's objects instead.
+        """
+        for owner in (getattr(renpy, "exports", None), renpy):
+            entry_class = getattr(owner, "MenuEntry", None)
+            if isinstance(entry_class, type):
+                return entry_class
+        return None
+
+
     def _renforge_menu_entries(inventory):
         """(screen, index, caption, action) for each item of an active menu screen's ``items``.
+
+        Only items that Ren'Py's own menu built (MenuEntry objects) count, so
+        a game screen with ``items`` of its own (an inventory) is no menu. On
+        an engine without MenuEntry, any item with a caption and an action
+        counts, as before.
 
         Entries past _RENFORGE_CONTROL_MAX_CONTROLS are not read; how many
         there were is kept in ``inventory["menu_omitted"]``, and how many of
@@ -5461,6 +5483,7 @@ init python:
             if screen is not None and id(screen) not in seen and not _renforge_screen_leaving(screen):
                 screens.append(screen)
                 seen.add(id(screen))
+        entry_class = _renforge_menu_entry_class()
         entries = []
         omitted = 0
         unread = 0
@@ -5477,7 +5500,8 @@ init python:
                     # here only leaves the count incomplete: it must not lose
                     # the entries already collected.
                     try:
-                        actionable = (getattr(item, "action", None) is not None
+                        actionable = ((entry_class is None or isinstance(item, entry_class))
+                                      and getattr(item, "action", None) is not None
                                       and getattr(item, "caption", None) is not None)
                     except Exception:
                         inventory["menu_truncated"] = True
@@ -5486,6 +5510,8 @@ init python:
                     if actionable:
                         inventory["menu_truncated"] = True
                         omitted += 1
+                    continue
+                if entry_class is not None and not isinstance(item, entry_class):
                     continue
                 action = getattr(item, "action", None)
                 caption = getattr(item, "caption", None)

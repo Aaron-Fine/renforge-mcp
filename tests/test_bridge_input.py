@@ -10,7 +10,15 @@ import struct
 import types
 
 import pytest
-from bridge_harness import _arm_stable_interaction, _completed_render, _count_inventories, _FakeFocus, _FakeWidget
+from bridge_harness import (
+    _arm_stable_interaction,
+    _completed_render,
+    _count_inventories,
+    _FakeFocus,
+    _FakeMenuEntry,
+    _FakeWidget,
+    _menu_entry,
+)
 
 
 # --- custom click attributes ----------------------------------------------
@@ -616,7 +624,7 @@ def test_drawn_buttons_past_the_control_cap_are_counted_once(running_bridge, mon
     if as_menu:
         screen = renpy.display.render.screen_render.render_of[0]
         # The menu lists the last button first, so its entry is inside the cap.
-        screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=button.clicked)
+        screen.scope = {"items": [_menu_entry("Item %d" % index, button.clicked)
                                   for index, button in enumerate(reversed(buttons))]}
     renpy.display.focus.focus_list[:] = [_FakeFocus(None, 100 * index, 100, 60, 40, widget=button)
                                         for index, button in enumerate(buttons)]
@@ -633,7 +641,7 @@ def test_scene_tree_reports_menu_entries_past_the_control_cap(running_bridge, mo
     renpy = running_bridge.renpy
     _custom_widget_scene(running_bridge, [])
     screen = renpy.display.render.screen_render.render_of[0]
-    screen.scope = {"items": [types.SimpleNamespace(caption="Item %d" % index, action=object())
+    screen.scope = {"items": [_menu_entry("Item %d" % index, object())
                               for index in range(401)]}
     renpy.display.focus.focus_list[:] = []
     tree = running_bridge.client.scene_tree()
@@ -649,7 +657,7 @@ def test_an_unreadable_menu_item_past_the_cap_leaves_the_count_incomplete(runnin
     """An item past the cap whose action raises is counted apart; the listed entries stay."""
     renpy = running_bridge.renpy
 
-    class Unreadable:
+    class Unreadable(_FakeMenuEntry):
         caption = "Broken"
 
         @property
@@ -658,8 +666,8 @@ def test_an_unreadable_menu_item_past_the_cap_leaves_the_count_incomplete(runnin
 
     _custom_widget_scene(running_bridge, [])
     screen = renpy.display.render.screen_render.render_of[0]
-    items = [types.SimpleNamespace(caption="Item %d" % index, action=object()) for index in range(3)]
-    screen.scope = {"items": items[:2] + [Unreadable(), items[2]]}
+    items = [_menu_entry("Item %d" % index, object()) for index in range(3)]
+    screen.scope = {"items": items[:2] + [Unreadable(()), items[2]]}
     renpy.display.focus.focus_list[:] = []
     monkeypatch.setitem(running_bridge.globs, "_RENFORGE_CONTROL_MAX_CONTROLS", 2)
     inventory = running_bridge.globs["_renforge_scene_inventory"]()
