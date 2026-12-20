@@ -56,7 +56,9 @@ Refs #115 (item 3, the agent play loop).
   no action is listed with `enabled: false`.
 - **Choices**: `renforge_list_choices` lists the active Ren'Py menu's entries
   on any screen and layer that have an on-screen focus rectangle. Duplicate
-  captions stay distinct.
+  captions stay distinct. Only items that Ren'Py's own menu built
+  (`renpy.exports.MenuEntry`, through `menu`, `screen=` menus and NVL menus)
+  count, so a game screen with its own `items` list is not a menu.
 - **Clicks and hover**: `renforge_click_element` clicks the proven
   `click_point`, else the centre of the focus rectangle, and refuses a control
   without a focus rectangle with `UI element has no pointer target`.
@@ -90,7 +92,7 @@ Refs #115 (item 3, the agent play loop).
     click on a custom displayable that decides hover while rendering; a
     scaled, scrolling menu on a custom layer; autopilot finishing past a menu
     with clipped entries.
-- CI on the fork at 82fa8e0: the Linux (Python 3.11 and 3.12), Windows and
+- CI on the fork at 37ddc37: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
 - macOS: passed on the final commit.
@@ -117,6 +119,8 @@ Refs #115 (item 3, the agent play loop).
 ## Breaking changes
 
 - `renforge_list_choices` is no longer limited to a screen named `choice`.
+  A game that shows the `choice` screen itself with hand-made items, not
+  through `menu` or `renpy.display_menu`, is no longer treated as a menu.
 - `renforge_send_input` text replaces the input's text instead of appending
   to it.
 - `renforge_click_element` refuses a control without a focus rectangle, and
