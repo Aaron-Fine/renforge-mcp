@@ -72,7 +72,7 @@ All in `bridge/launcher.py`:
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1688 passed, 69 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1689 passed, 69 skipped (Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no change under `ui/`)
 - Manual verification:
   - unit tests run the launcher against a fake game on a clock that moves

@@ -68,7 +68,7 @@ Refs #115 (launch reliability).
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1661 passed, 66 skipped (Python 3.12, ubuntu; 18 new tests)
+- `python -m pytest -q`: 1662 passed, 66 skipped (Python 3.12, ubuntu; 19 new tests)
 - `npm --prefix ui run build`: passed in the fork CI UI build job (it runs `i18n:check` first)
 - Manual verification:
   - the reaper tests run on a fake clock: a bridge file that never goes away
