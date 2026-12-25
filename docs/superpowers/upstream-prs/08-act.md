@@ -15,19 +15,25 @@ preferences that progression changes are restored when it stops, on every
 exit path. It never selects a control on its own.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6. A cross-fork
-PR can only target `main`, so it also shows those PRs' 115 commits. This PR's
+PR can only target `main`, so it also shows those PRs' 130 commits. This PR's
 own commits are the 32 from ea56ec1 (feat(act): add renforge_act with bounded
 native-skip progression) to c8412f9 (fix(play): settle looks again when less
-than one poll is left), and ten review commits, 36bb774 to 3e5523e and
-90d36c6. The 32 were written on an earlier PR 7 commit. Twenty-one merge
-commits,
-e14c614, 236fb9d, 31fd876, e163692, 459a4f6, 8a09909, 869c580, 329bb51, f27595a, 762da73, 11a93f7, 6b752f0, a6fa69b, d2bd3e9, 03426c7, a7e118d, 491551d, 45a9eb5, c8269c8, 1dc36f9 and 4de5508, bring in PR 7's later commits. They add nothing
-of their own beyond keeping both sides where the two PRs add lines to the same
-place (the covered tools in `docs/POLICY.md`, the tool table in `docs/MCP.md`,
-the end of `tests/test_bridge_runtime.py`, and `_renforge_observe_raw`), and,
-in 1dc36f9, renaming this PR's calls of PR 6's helpers to their new names. GitHub lists commits by date, so PR 7's
-later commits may appear among this PR's. To see only this PR's changes, compare
-`upstream-pr/observe` with `upstream-pr/act`.
+than one poll is left), and eighteen review commits, 36bb774 to 3e5523e,
+90d36c6, and 212ff07 to cca9552. The 32 were written on an earlier PR 7
+commit. Twenty-six merge commits, e14c614, 236fb9d, 31fd876, e163692,
+459a4f6, 8a09909, 869c580, 329bb51, f27595a, 762da73, 11a93f7, 6b752f0,
+a6fa69b, d2bd3e9, 03426c7, a7e118d, 491551d, 45a9eb5, c8269c8, 1dc36f9,
+4de5508, cb1ff99, 38dcad7, 29044d9, 128af4c and 4093f14, bring in PR 7's
+later commits. They add nothing of their own beyond keeping both sides where
+the two PRs add lines to the same place (the covered tools in
+`docs/POLICY.md`, the tool table in `docs/MCP.md`, the ends of
+`tests/test_bridge_runtime.py` and `tests/test_bridge_client.py`,
+`_renforge_observe_raw`, and `observe` in `tools/live.py`), renaming this
+PR's calls of PR 6's helpers to their new names (1dc36f9), and moving this
+PR's menu tests to PR 6's `_menu_entry` helper (4093f14). GitHub lists
+commits by date, so PR 7's later commits may appear among this PR's. To see
+only this PR's changes, compare `upstream-pr/observe` with
+`upstream-pr/act`.
 
 ## Motivation and related issue
 
@@ -52,11 +58,16 @@ Refs #115 (item 3, the agent play loop).
   - Refusals: `stale`, `unstable`, `missing` (with the current observation),
     `disabled`, `covered`, `value_required`, `text_required`, `unsupported`,
     `unsupported_input`, `key_or_control`, `no_pointer_target`, and an
-    unknown key. Continuing is never refused.
+    unknown key. Text or a value sent to a control that only takes a click
+    is refused as `unsupported` before any input. Continuing is never
+    refused.
   - Returns `ok`, `action_outcome` (`succeeded`, `refused`, `unknown`,
     `none`), the next compact observation with `observation_status`, and
     `progress` (`stop`, `steps`, `crossed` with `seen: true` on repeated
-    lines, `ending`), plus a `hint` when nothing could continue.
+    lines, `ending`), plus a `hint` when nothing could continue. A requested
+    screenshot the bridge did not capture leaves the settled text
+    observation current with `observation_status: "bridge_error"` and the
+    reason in `progress.observation_error`; the action's outcome stands.
   - `timeout` (0.1 to 120 s, default 30) budgets the action and the
     progression; a request that times out while the game is busy is asked
     again while the budget remains.
@@ -66,7 +77,12 @@ Refs #115 (item 3, the agent play loop).
   actionable screens, interactions it cannot classify, a line already passed
   in this call (`stop: "loop"`), an ending, the main menu, an error, or the
   budget. A stuck pause is clicked once; a click the bridge refuses as stale or
-  unstable (nothing posted) is tried again, up to three tries.
+  unstable (nothing posted) is tried again, up to three tries. When cleanup
+  finds that the run already ended (`max_steps`, `loop`), it reports that
+  stop rather than `timeout`; a bridge lost, or a game that exited or
+  crashed, while clicking past a line with no budget left is the outcome,
+  not a timeout. A repeated line recovered from a saved frame keeps
+  `seen: true` in `crossed`.
 - **Restored settings**: while it progresses, the game's skip preferences,
   text speed, transitions and `config.skip_delay` (set to 0) are changed;
   they are restored when it stops, including when the game quits, reloads or
@@ -75,7 +91,8 @@ Refs #115 (item 3, the agent play loop).
   game's error screen.
 - **Bridge commands**: `act`, `progression` (start, poll or stop) and
   `dismiss_if` (dismiss only while a given line is still current, used to
-  click past a line that only has optional buttons beside it).
+  click past a line that only has optional buttons beside it). The client's
+  `progression` options never replace the operation's id.
 - **Observe**: `forward` hints point at `renforge_act`; each `keys` entry
   names the `key/<name>` that fires it (`act`); the bridge's `observe` reply
   carries a running progression's record.
@@ -89,8 +106,8 @@ Refs #115 (item 3, the agent play loop).
 
 ## Validation
 
-- `python -m compileall src tests`: passed
-- `python -m pytest -q`: 2107 passed, 79 skipped (fork CI, Python 3.12 on Linux)
+- `python -m compileall src tests`: passed (fork CI)
+- `python -m pytest -q`: 2139 passed, 79 skipped (fork CI, Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - five new real-engine tests in `test_integration_sdk.py`: act edits an
@@ -98,9 +115,11 @@ Refs #115 (item 3, the agent play loop).
     preferences and stops at a custom hub; native skip obeys its step budget
     and returns the next stable line; terminal boundaries (a custom screen, a
     clean exit, a non-zero exit) do not count as story endings; the play loop
-    reaches a gate, refuses a stale choice, marks repeated lines, and chooses.
-- CI on the fork at 4093f14: the Linux (Python 3.11 and 3.12) and Windows jobs and the
-  engine integration job (Ren'Py 8.5.3) passed.
+    reaches a gate, refuses a stale choice, marks repeated lines, and chooses
+    (with temporary saves, so the demo's own saves are untouched).
+- CI on the fork at 4093f14: the Linux (Python 3.11 and 3.12), Windows and
+  macOS jobs and the engine integration job (Ren'Py 8.5.3,
+  `test_integration_sdk.py`) passed.
 - macOS: passed at 4093f14.
 
 ## User-facing changes
@@ -109,7 +128,8 @@ Refs #115 (item 3, the agent play loop).
   (contract snapshot regenerated).
 - New environment variables `RENFORGE_VSYNC` and `RENFORGE_TRANSITIONS`.
 - New fields `oldest_cursor` and `truncated` on `renforge_poll_events`, and
-  `say_id` and `seen` on say events.
+  `say_id` and `seen` on say events. `progress.observation_error` when a
+  requested screenshot was not captured.
 
 ## Internationalization
 
@@ -128,7 +148,9 @@ Refs #115 (item 3, the agent play loop).
 
 ## Documentation
 
-`docs/MCP.md` (new Act section, the `renforge_act` row, the observe example),
+`docs/MCP.md` (new Act section, the `renforge_act` row, the observe and act
+examples, which pick a listed control only when there is one, and when an
+observation counts as current),
 `docs/ARCHITECTURE.md` (progression), `docs/POLICY.md` (`renforge_act` is
 `mutating`), `docs/CLOUD_ENVIRONMENT.md` (the two new variables),
 `CHANGELOG.md`, and the tool descriptions.
@@ -151,6 +173,34 @@ Refs #115 (item 3, the agent play loop).
   `_play_continue`, and `_advance_with_client` leaves the settled frame to
   `_apply_settled_frame`. `play` is the entry point; `_act` and
   `_advance_until` are private and not in `__all__`.
+
+## Known limits
+
+- The progression check tests the lease deadline before it observes, so a
+  slow observe can still turn skip on or post a dismiss after the lease has
+  ended. A fix would check the deadline again after observing and
+  classifying.
+- The per-control fingerprint that refreshes a token leaves out the effects
+  of sibling actions, so a changed side effect can refresh an old token. A
+  fix would fingerprint the whole action list for equality.
+- Ren'Py's rollback, load and restart signals derive from `BaseException`,
+  and the act handlers catch only `Exception`, so their metadata is lost on
+  those paths. A fix would add a `BaseException` branch that attaches the
+  metadata and re-raises.
+- `dismiss_if` is bounded only by the socket deadline and can post after the
+  caller gave up. A fix would send an `expires_at` that the bridge checks
+  before posting.
+- A held key is recorded only by its physical key, so a late release can end
+  a later hold of the same key. A fix would give each hold a token, checked
+  with the session on release.
+- A continue with no control resolves the bridge separately in each phase,
+  so a game replaced in between can slip in. A fix would use one client per
+  step and stop if its session changes.
+- When the lease ends it restores the saved preferences even where game
+  script changed them during the run. A fix would restore only values still
+  equal to what the lease set.
+- Tests: the `running_bridge` pump also ticks progression, so some tests can
+  race it. A fix would stop the pump after setup in those tests.
 
 ## Series
 

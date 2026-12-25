@@ -17,11 +17,14 @@ observation: a menu entry runs its own action, and a choice made from an
 observation that is out of date is refused as `stale`.
 
 This PR is stacked on PR 6 (control discovery). A cross-fork PR can only
-target `main`, so it also shows PR 6's 28 commits. Review the 87 commits
+target `main`, so it also shows PR 6's 33 commits. Review the 97 commits
 that `upstream-pr/collector` does not have, starting at 733fa1a
-(feat(observe): add renforge_observe and act on observed controls): 85 of
-this PR's own and two merges, 919ea44, that brings in PR 6's review fixes,
-and c4e715a, that brings in PR 6's renamed helpers and renames this PR's
+(feat(observe): add renforge_observe and act on observed controls): 91 of
+this PR's own and six merges that bring in PR 6's later commits. 919ea44,
+391ebaa, 93d7194, a2ab58a and 6ed047a bring in its review fixes, keeping
+both sides where the two PRs change the same lines (CHANGELOG.md, test
+imports); 6ed047a also moves this PR's menu tests to PR 6's `_menu_entry`
+helper. c4e715a brings in PR 6's renamed helpers and renames this PR's
 calls of them to match. Or compare `upstream-pr/collector` with
 `upstream-pr/observe`.
 
@@ -50,8 +53,12 @@ Refs #115 (item 3, the agent play loop).
   Defaults and repeats are left out (`compact.py`); the bridge returns raw
   records and the host classifies them (`interaction.classify`).
 - **Screenshot**: scaled down to at most 384 KiB of PNG
-  (`util/images.bounded_png`), whose pixels must decode and whose IEND chunk must be intact,
-  with `frame_hash` and a `frame` descriptor. A guard object is read by `sha256` before `frame_id`, as before.
+  (`util/images.bounded_png`), whose pixels must decode, whose chunks must
+  have four-letter ASCII names and valid CRCs, and whose IEND chunk must be
+  intact, with `frame_hash` and a `frame` descriptor. A requested screenshot
+  that cannot be captured is an error (`screenshot capture failed`).
+  A `frame` descriptor guard is matched by its `frame_id` alone; a plain hash
+  object is still read by `sha256` before `frame_id`, as before.
   `renforge_click_at` accepts that descriptor as `expected_frame_id`, so
   screenshot coordinates refer to the delivered image; a descriptor from
   another session or of another capture size is refused.
@@ -68,25 +75,29 @@ Refs #115 (item 3, the agent play loop).
   `matches`); text with its listed `index` picks among equal captions.
   Refusals are `ok: false` with an `error`. `renforge_list_choices` returns
   the listing's `observation_id`, so a listed index can be sent with its
-  guard. A guarded selection, or a `frame` descriptor click, sent to a game
-  whose running bridge predates the guards is refused with
-  `GUARD_UNSUPPORTED` (the bridge's `ping` now names the guards it checks).
-  A `renforge_run_scenario` `select_choice`, `click` or `click_at` step whose
-  action opens a nested interaction is marked `nested_interaction: true`, and
-  the bridge emits `nested_action.ended` (and `bridge.error` on a failure)
-  when that action ends.
+  guard. A guarded selection, or a click with a `frame` descriptor in
+  `expected_frame_id` or `expected_screenshot`, sent to a game whose running
+  bridge predates the guards is refused with `GUARD_UNSUPPORTED` (the
+  bridge's `ping` now names the guards it checks).
 - **Clicks** (`renforge_click_element`): accepts ids from
   `renforge_observe`; runs a semantic control's action once the screen is
   settled (else `unstable`); refuses a control listed as `covered` or not
   `clickable` with `UI element has no eligible click` instead of clicking
   whatever is on top. A drawn semantic control that another control takes
   the pointer over is `covered` too, so its action does not run; an entry
-  clipped out of view has nothing drawn to check and still runs. A quick save, quick load or rollback run this way emits
-  its business event, so `wait_for_effect` resolves.
+  clipped out of view has nothing drawn to check and still runs. A quick
+  save, quick load or rollback run this way emits its business event, so
+  `wait_for_effect` resolves. A pointer click that waits for its effect gets
+  its own interaction id when none was sent, and only an event carrying that
+  id ends the wait; a strict correlation wait that names no interaction is
+  refused.
 - **Nested interactions**: an action that opens a nested interaction (a menu
   screen outside the game menu) replies early with `nested_interaction: true`
-  and the caller's `interaction_id`; observe to see it. A scenario step
-  answered this way is marked `nested_interaction: true`.
+  and the caller's `interaction_id`; observe to see it. A
+  `renforge_run_scenario` `select_choice`, `click` or `click_at` step
+  answered this way is marked `nested_interaction: true`. When the action
+  ends, a `nested_action.ended` event (`command`, `ok`, `error`) says how; a
+  failure, raised or returned, is also a `bridge.error` event.
 - **Bridge faults**: a fault in the bridge's per-interaction callback no
   longer reaches the game. It is reported once as a `bridge.error` event,
   which `renforge_get_errors` also returns.
@@ -95,16 +106,18 @@ Refs #115 (item 3, the agent play loop).
   `bridge metadata failed validation`.
 - **Autopilot** selects a menu entry by caption and listed index, so entries
   that share a caption are both explored, and reports refused choices in
-  `choice_errors`.
-- **Say events** carry the speaker's display name as `who`; a line shown
-  twice is recorded twice. A speaker name is substituted only through plain
-  variables, never by running game code again (a property, `__getattr__`
-  or `__getattribute__` is not read), and is reported unknown otherwise.
+  `choice_errors`. A selection refused as `stale` or `unstable` is listed
+  again and retried, up to three attempts, while the captions are unchanged.
+- **Say events** carry the speaker's display name as `who` (for `extend`,
+  the speaker it continues); a line shown twice is recorded twice. A speaker
+  name is substituted only through plain variables, never by running game
+  code again (a property, `__getattr__` or `__getattribute__` is not read),
+  and is reported unknown otherwise.
 
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1918 passed, 72 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1941 passed, 72 skipped (fork CI, Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - two new real-engine tests in `test_integration_sdk.py`: a modal screen's
@@ -117,13 +130,15 @@ Refs #115 (item 3, the agent play loop).
 
 ## User-facing changes
 
-- New tool `renforge_observe`.
+- New tool `renforge_observe`; with `screenshot=true`, a capture that fails
+  is an error.
 - `renforge_select_choice` gains `interaction`, `session_id` and
   `observation_id`; `renforge_click_at` `expected_frame_id` also takes an
   object (the `frame` descriptor). Contract snapshot regenerated.
 - `renforge_list_choices` returns `observation_id`.
-- New error codes `NO_RUNNING_GAME`, `GAME_STARTING` and `GUARD_UNSUPPORTED`; new events `ending`
-  and `bridge.error`; new reply fields `nested_interaction`, `via`,
+- New error codes `NO_RUNNING_GAME`, `GAME_STARTING` and
+  `GUARD_UNSUPPORTED`; new events `ending`, `nested_action.ended` and
+  `bridge.error`; new reply fields `nested_interaction`, `via`,
   `unlisted_receiver`, `choice_errors`.
 
 ## Internationalization
@@ -146,8 +161,12 @@ Refs #115 (item 3, the agent play loop).
 ## Documentation
 
 `docs/MCP.md` (new Observe section, the tool rows, the observation click
-path), `docs/POLICY.md` (covered tools; a click or choice runs the game's own action), `docs/ARCHITECTURE.md` (how observe reads and classifies the
-collector's records), `CHANGELOG.md`, and the tool descriptions.
+path), `docs/POLICY.md` (`renforge_observe` among the covered tools; a
+scenario click or choice step is `mutating`, a standalone
+`renforge_click_element` or `renforge_select_choice` call is unmanaged, and
+either runs the game's own action), `docs/ARCHITECTURE.md` (how observe
+reads and classifies the collector's records), `CHANGELOG.md`, and the tool
+descriptions.
 
 ## Reviewer notes
 
@@ -165,6 +184,23 @@ collector's records), `CHANGELOG.md`, and the tool descriptions.
   the screenshot. The callbacks `_renforge_install_callbacks` installs hand
   the answer to a nested request and the root-gameplay check to helpers too.
   The bridge runtime tests show screens through one `_showing()` helper.
+
+## Known limits
+
+- A click that falls back to the synthetic cursor is pressed about 0.1 s
+  after its frame guard passed, and only a new interaction cancels it, so a
+  hover redraw in the same interaction can put another control under the
+  point. `docs/MCP.md` says so. A fix would check the frame guard and the
+  receiving widget again at press time.
+- `renforge_select_choice` and `renforge_click_at` cannot send an
+  `interaction_id`, so when nested actions answered early overlap, their
+  `nested_action.ended` events do not say which request ended. A fix would
+  give every command that can answer early an id, returned in its reply and
+  put on the event.
+- After a stale refusal, autopilot accepts a fresh listing with the same
+  captions in the same order, so a different menu with the same captions can
+  be chosen while the old branch counts as explored. A fix would compare a
+  stable menu identity before retrying.
 
 ## Series
 

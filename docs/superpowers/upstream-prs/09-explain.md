@@ -18,20 +18,23 @@ for games that ship only `.rpa`/`.rpyc` files.
 
 This PR is stacked on PR 7 (observe), which is stacked on PR 6, and does not
 depend on PR 8 (act). A cross-fork PR can only target `main`, so it also
-shows PRs 6 and 7's 115 commits. This PR's own commits are the 31 from baf2e2d
-(feat(explain): add renforge_explain, read from the loaded syntax trees) to
-dd12e08 (fix(bridge): explain leaves a screen's locals out of only that
-screen's conditions), and ten review commits, e5063e5 to 326ca7c, 09c1239,
-and 82b64f6 to 2bb170d. The 31
-were written on an earlier PR 7 commit. Twenty-one merge commits,
-50fee50, 48ecc1d, bf3de6e, 61a40c1, f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121, f49864f, f4a157f, e1b883c, 71552e4, 2c1e5d0, 037448f, 0047d0d, d6be957 and a204729, bring in PR 7's later commits. They add nothing
-of their own beyond keeping both sides where the two PRs add lines to the same
-place (the tool table in `docs/MCP.md` and the end of
-`tests/test_bridge_runtime.py`), and, in d6be957, renaming this PR's calls of
-PR 6's helpers to their new names. Commit 2517a2e adds `renforge_explain` to the
-covered tools in `docs/POLICY.md`. GitHub lists commits by date, so PR 7's later commits may
-appear among this PR's. To see only this PR's changes, compare
-`upstream-pr/observe` with `upstream-pr/explain`.
+shows PRs 6 and 7's 130 commits. This PR's own commits are the 31 from
+baf2e2d (feat(explain): add renforge_explain, read from the loaded syntax
+trees) to dd12e08 (fix(bridge): explain leaves a screen's locals out of only
+that screen's conditions), and eleven review commits, e5063e5 to 326ca7c,
+09c1239, and 82b64f6 to 0b42360. The 31 were written on an earlier PR 7
+commit. Twenty-six merge commits, 50fee50, 48ecc1d, bf3de6e, 61a40c1,
+f40d083, 7f748be, c1441ad, 2d278c4, d305d2d, e2871a3, 1f981e3, e8a6121,
+f49864f, f4a157f, e1b883c, 71552e4, 2c1e5d0, 037448f, 0047d0d, d6be957,
+a204729, ba95800, fba55e1, 7d2be77, 94cec7a and 63f6c50, bring in PR 7's
+later commits. They add nothing of their own beyond keeping both sides where
+the two PRs add lines to the same place (the tool table in `docs/MCP.md` and
+the end of `tests/test_bridge_runtime.py`), and, in d6be957, renaming this
+PR's calls of PR 6's helpers to their new names. Commit 2517a2e adds
+`renforge_explain` to the covered tools in `docs/POLICY.md`. GitHub lists
+commits by date, so PR 7's later commits may appear among this PR's. To see
+only this PR's changes, compare `upstream-pr/observe` with
+`upstream-pr/explain`.
 
 ## Motivation and related issue
 
@@ -57,25 +60,32 @@ Refs #115 (item 3, the agent play loop).
     or `source` (a `file:line`): the statement, its keyword arguments, and
     the enclosing conditions. When several `use` paths lead to an `id`
     control, `conditions` keeps only their shared leading conditions and
-    `paths` lists each (at most 8; `paths_truncated` when some were left out,
-    and then no condition is claimed). For a script statement, a menu, `if`
-    or `while` lists what each branch does;
+    `paths` lists each (at most 8; when some were left out,
+    `paths_truncated` is true, the paths found are still listed, even one,
+    and no condition is claimed). A script statement's text is cut at 4,000
+    characters (`text_truncated`), and a menu, `if` or `while` lists what
+    each branch does;
   - `search`: text in every loaded statement (dialogue, Python source,
     conditions, menu choices, jump targets), with `file:line` and the
     enclosing label or screen;
   - `variables`: up to 100 store variables or dotted fields (`player.day`),
     read as data. Passed alone; never through a module or a `_`-private
-    field.
+    field. A name may be any Python identifier (NFKC-normalised, as the
+    compiler stores it), and a name passed twice is read once.
 - **`values`**: results for a label, screen, id or source carry the current
   values of the plain variables their conditions read, when any could be
-  read.
+  read. A dotted operand is read as an attribute, not a dict key; a loop's
+  names (any Python identifier) are left out only for the conditions in the
+  scope the loop runs in; names past 40 are named in `values_truncated`
+  without being read.
 - **Bounded, side-effect-free reads**: values are read from instance and
   class namespaces, so no function, method, property or `__getattr__` of the
-  game's own classes runs. Limits: 40 entries per container, 3 levels, 200
-  characters per string or dict key, 400 values, an int wider than 1024 bits
-  as `<int: N bits>`, 16 MiB of encoded values per reply; `truncated` and
-  `cut` say what was left out. Reads are cycle-safe, and a name that cannot
-  be read is an error entry of its own.
+  game's own classes runs, and lookups compare only exact string keys, so a
+  game-defined key object is never compared with a name. Limits: 40 entries
+  per container, 3 levels, 200 characters per string, dict key or enum
+  member name, 400 values, an int wider than 1024 bits as `<int: N bits>`, 16 MiB of encoded
+  values per reply; `truncated` and `cut` say what was left out. Reads are
+  cycle-safe, and a name that cannot be read is an error entry of its own.
 - `limit` (1-2000, default 200) bounds statements, nodes or index entries;
   `renforge_observe`'s description points at `renforge_explain(id=...)`.
 - The explain code is in its own file, `src/renforge/bridge/explain.rpy`, so
@@ -88,17 +98,18 @@ Refs #115 (item 3, the agent play loop).
 
 ## Validation
 
-- `python -m compileall src tests`: passed
-- `python -m pytest -q`: 2019 passed, 73 skipped (fork CI, Python 3.12 on Linux)
+- `python -m compileall src tests`: passed (fork CI)
+- `python -m pytest -q`: 2052 passed, 73 skipped (fork CI, Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - a new real-engine test in `test_integration_sdk.py` compiles a game,
     removes its `.rpy` files, and checks the label index, a label's menu
     conditions, bounded variable reads, and the conditions traced for a
     control on a used screen and inside a tuple `for` loop.
-- CI on the fork at 63f6c50: the Linux (Python 3.11 and 3.12) and Windows jobs and the
-  engine integration job (Ren'Py 8.5.3) passed. The engine job is the first run of
-  `explain.rpy` as its own `init 1` block in a real game.
+- CI on the fork at 63f6c50: the Linux (Python 3.11 and 3.12), Windows and
+  macOS jobs and the engine integration job (Ren'Py 8.5.3,
+  `test_integration_sdk.py`) passed. The engine job runs `explain.rpy` as its
+  own `init 1` block in a real game.
 - macOS: passed at 63f6c50.
 
 ## User-facing changes
@@ -129,8 +140,6 @@ None
   syntax trees and namespaces.
 - It is classified `observational`, like `renforge_observe`, and annotated
   read-only and idempotent.
-- `source` has no host screen, so its conditions do not include the `use`
-  that leads to it; `id` traces from the screen the control is shown in.
 - To review the move, run `git show --color-moved 9ecec0b`: apart from the
   handler registration, every line is shown as moved. The next two commits
   only rename explain's generic store names (`_RENFORGE_VALUE_*` →
@@ -138,6 +147,18 @@ None
   enum, scalar, container and object helpers (and share the menu-choice
   text that a label's walk and the search each built), with no change in
   behaviour.
+
+## Known limits
+
+- `source` has no host screen, so its conditions do not include a host's
+  conditions or the `use` that leads to it; `id` traces from the screen the
+  control is shown in. A fix would take a host screen as a second argument
+  to `source`.
+- The `use`-path search does not follow a `use` back into a screen it is
+  already searching, and stops after 256 screen searches. Past that bound
+  `paths_truncated` is set and no condition is claimed, so a control reached
+  through many shared screens can come back with no conditions. Raising the
+  bound trades reply time for completeness.
 
 ## Series
 

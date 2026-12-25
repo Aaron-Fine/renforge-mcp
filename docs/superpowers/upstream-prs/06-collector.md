@@ -41,8 +41,11 @@ Refs #115 (item 3, the agent play loop).
   and focus-masked buttons. `renforge_list_ui_elements`, `renforge_hit_test`,
   `renforge_scene_tree`, `renforge_hover_element`,
   `renforge_get_ui_element_bounds` and `renforge_list_choices` read the same
-  records. The collector stops at 400 controls and says so in
-  `omitted.by_reason.max_controls` with `truncated: true`.
+  records. The collector stops at 400 controls. `renforge_scene_tree` counts
+  the controls past the cap in `omitted.by_reason.max_controls` and the menu
+  entries past it in `max_menu_entries`, with `truncated: true`; an item past
+  the cap that cannot be read is counted in `max_menu_entries_unread` instead
+  of stopping the scan.
 - **Shared contract** (`src/renforge/interaction.py`, new): control ids, roles
   and operations. It uses only the standard library and runs on the Python
   embedded in Ren'Py 8.0 onward. `bridge_payload()` puts its source into the
@@ -75,6 +78,8 @@ Refs #115 (item 3, the agent play loop).
   through its input value and applies its allow, exclude and length filters;
   the reply has `replaced: true`, `text=""` clears the input, refused text
   returns `text_rejected`, and an input that is not editable refuses text.
+  An error raised by the input's value or callback is returned, and the input
+  keeps (and shows) the text it had.
 - **Scene tree**: `renforge_scene_tree` reports `input_candidates`, custom
   displayables that handle input themselves, with no inferred action.
 - **Tests**: shared bridge fakes move to `tests/bridge_harness.py` and
@@ -85,7 +90,7 @@ Refs #115 (item 3, the agent play loop).
 ## Validation
 
 - `python -m compileall src tests`: passed (fork CI)
-- `python -m pytest -q`: 1706 passed, 69 skipped (Python 3.12, ubuntu)
+- `python -m pytest -q`: 1717 passed, 69 skipped (fork CI, Python 3.12, ubuntu)
 - `npm --prefix ui run build`: Not applicable (no UI change)
 - Manual verification:
   - three new real-engine tests in `test_integration_sdk.py`: a coordinate
@@ -95,14 +100,15 @@ Refs #115 (item 3, the agent play loop).
 - CI on the fork at 37ddc37: the Linux (Python 3.11 and 3.12), Windows and
   macOS jobs and the engine integration job (Ren'Py 8.5.3,
   `test_integration_sdk.py`) passed.
-- macOS: passed on the final commit.
+- macOS: passed at 37ddc37.
 
 ## User-facing changes
 
 - New fields on `renforge_list_ui_elements` elements: `control_id`,
   `operations`, `source`, `occurrences`, `click_point`, `semantic`,
   `bounds_reason`. New `input_candidates` on `renforge_scene_tree`, and
-  `unlisted_receiver` on `renforge_hit_test`.
+  `unlisted_receiver` on `renforge_hit_test`. New `omitted.by_reason` counts
+  `max_menu_entries` and `max_menu_entries_unread` on `renforge_scene_tree`.
 - The UI-element tools accept a `control_id` wherever they accept an element
   id.
 - Tool descriptions changed for `renforge_click_element`, `renforge_hit_test`,
@@ -132,8 +138,9 @@ Refs #115 (item 3, the agent play loop).
 ## Documentation
 
 `docs/MCP.md` (new Control discovery section, the UI tool rows, the scene-tree
-`max_controls` note), `docs/ARCHITECTURE.md` (shared control contract and
-discovery), `CHANGELOG.md`, and the tool descriptions listed above.
+`max_controls` and `max_menu_entries` notes), `docs/ARCHITECTURE.md` (shared
+control contract and discovery), `CHANGELOG.md`, and the tool descriptions
+listed above.
 
 ## Reviewer notes
 
@@ -152,6 +159,23 @@ discovery), `CHANGELOG.md`, and the tool descriptions listed above.
   named `_renforge_control_*`, and the `(file, line)` normaliser
   `_renforge_location_tuple`; observe (PR 7) and explain (PR 9) call them
   under those names.
+
+## Known limits
+
+- `control_id` and published UI-element ids share one namespace, and a
+  published id wins. A widget published with the id `hub/door` therefore
+  takes the `control_id` of widget `door` on screen `hub`. A fix needs a
+  separate `control_id` selector, or a prefix that published ids cannot use;
+  either is a contract change.
+- Menu entries past the 400-control cap are classified by reading each
+  remaining item's caption and action on the game thread, with no bound. A
+  fix would inspect a bounded number and count the rest as unread.
+- Coverage is decided from sampled probe points. Small overlays on the probes
+  can mark a mostly visible control `covered`, which `renforge_hover_element`
+  refuses (and, from PR 7, `renforge_click_element` and
+  `renforge_select_choice`), and only one drawing of a shared control is
+  probed. A fix would claim coverage only where it is proven and probe every
+  visible drawing.
 
 ## Series
 
