@@ -1183,3 +1183,36 @@ def test_a_failed_download_of_the_recorded_engine_says_how_to_choose_another(
     monkeypatch.setattr(sdk, "_download_archive", broken)
     with pytest.raises(ValueError, match=r"Could not download Ren'Py 8\.1\.2.*renforge\.json"):
         sdk.get_or_install_sdk("stable", project_root=project)
+
+
+def test_version_file_of_blank_lines_is_read_quickly(tmp_path: Path) -> None:
+    # A pattern that let ``^\s*`` cross newlines rescanned the whole run of
+    # blank lines from each line start, so the time grew with its square.
+    import time
+
+    root = tmp_path / "sdk"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("\n" * 200_000, encoding="utf-8")
+
+    started = time.monotonic()
+    assert sdk._sdk_internal_version(root) is None
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("version_tuple = (8, 0, 3)", "8.0.3"),
+        ("version_tuple = (8, 0, 3, vc_version)", "8.0.3"),
+        ("version_tuple = (8, 0, 3, 23051307)", "8.0.3.23051307"),
+        ("version_tuple = (8, 0, 3oops)", None),
+        ("version_tuple = (8, 0, 3", None),
+    ],
+)
+def test_version_tuple_must_close(tmp_path: Path, line: str, expected: str | None) -> None:
+    root = tmp_path / "sdk"
+    (root / "renpy").mkdir(parents=True)
+    (root / "renpy" / "vc_version.py").write_text("vc_version = 23051307\n", encoding="utf-8")
+    (root / "renpy" / "__init__.py").write_text(line + "\n", encoding="utf-8")
+
+    assert sdk._sdk_internal_version(root) == expected

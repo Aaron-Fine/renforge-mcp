@@ -291,7 +291,9 @@ def _sdk_internal_version(root: Path, *, follow_links: bool = False) -> str | No
     """
     text = _read_version_file(root, "renpy", "vc_version.py", follow_links=follow_links)
     match = re.search(
-        rf"(?m)^\s*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
+        # ``[ \t]*``, not ``\s*``: ``\s`` matches newlines, so a file of
+        # blank lines would be rescanned from each line start.
+        rf"(?m)^[ \t]*version\s*=\s*[uU]?(['\"])(?P<version>{_TRIPLE}{_BUILD_SUFFIX})\1",
         text,
     )
     if match is not None:
@@ -299,7 +301,10 @@ def _sdk_internal_version(root: Path, *, follow_links: bool = False) -> str | No
     init_text = _read_version_file(root, "renpy", "__init__.py", follow_links=follow_links)
     tuples: list[tuple[tuple[int, int, int], str | None]] = []
     for found in re.finditer(
-        rf"version_tuple\s*=\s*{_TUPLE}(?:\s*,\s*([0-9]{{1,12}}))?",
+        # The tuple must close: ``(8, 0, 3oops)`` is not 8.0.3. A fourth item
+        # is a build number or a name such as ``vc_version``.
+        rf"version_tuple\s*=\s*{_TUPLE}"
+        rf"\s*(?:,\s*(?:([0-9]{{1,12}})|[A-Za-z_][A-Za-z0-9_]*)\s*)?,?\s*\)",
         init_text,
     ):
         triple = tuple(int(found.group(index)) for index in range(1, 4))
