@@ -1046,23 +1046,30 @@ def _report_parts(report: dict[str, Any]) -> tuple[str, str]:
 # log.txt shows with an unreachable DISPLAY.
 # SDL says "<driver> not available" when SDL_VIDEODRIVER pins a driver that
 # cannot start, and Ren'Py logs that too.
-# "open display" must end the phrase: a game's own log line such as
-# "Couldn't open display settings file" is not a display failure.
+# "open display" and "initialize display" must end the phrase: a game's own
+# log line such as "Couldn't open display settings file" or "Could not
+# initialize display settings" is not a display failure.
 _DISPLAY_FAILURE: Final = re.compile(
     r"no available video device|(?:x11|wayland|kmsdrm) not available"
-    r"|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display")
+    r"|open (?:x11 )?display\b(?![ \t]+[a-z])|could not initialize display\b(?![ \t]+[a-z])")
 # What a game that exits for that reason prints, matched as phrases: a
 # traceback through renpy/display/ names those words in its frames whatever
 # the game's own error was. Ren'Py raises "Could not set video mode." once
-# every renderer has failed (renpy/display/core.py).
+# every renderer has failed (renpy/display/core.py). That and the Wayland
+# phrase count only in what an exiting game prints, not in log.txt: SDL may
+# fail to reach Wayland, or one renderer may fail, and the game go on with
+# the next.
 _DISPLAY_EXIT: Final = re.compile(_DISPLAY_FAILURE.pattern + (
     r"|could not set video mode|connect to (?:the )?wayland display"))
 # What SDL or ALSA says when audio cannot start, matched as phrases: a game
 # prints "Selected audio device: ..." when audio works, then may exit for an
-# unrelated reason.
+# unrelated reason. "audio" must end the phrase or go on with device,
+# subsystem or driver: a game's "Failed to open audio settings file" is not
+# an audio failure.
 _AUDIO_EXIT: Final = re.compile(
     r"(?:no available|couldn't open|could not open|unable to open) audio device|audio device failed to open"
-    r"|audio target \S+ not available|(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio")
+    r"|audio target \S+ not available|(?:failed|couldn't|could not|unable) to (?:init|initialize|open) (?:the )?audio"
+    r"\b(?![ \t]+(?!(?:device|subsystem|driver)\b)[a-z])")
 
 
 def _display_failed(project_root: Path, before: FileStamp | None) -> bool:
