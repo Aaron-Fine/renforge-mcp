@@ -2626,6 +2626,14 @@ def test_the_error_line_is_read_from_either_kind_of_report() -> None:
         'ValueError: Bad setting\nFile "settings.json" is missing\nCheck your installation\n'
     )
     assert _game_error_line(file_in_message) == "ValueError: Bad setting"
+    # A game's own exception type need not end in Error or Exception.
+    custom = (
+        "I'm sorry, but an uncaught exception occurred.\n\nWhile running game code:\n"
+        '  File "game/script.rpy", line 3, in <module>\n'
+        "    boom()\n"
+        "StartupFailure: Missing required setting\nCheck config.json\n"
+    )
+    assert _game_error_line(custom) == "StartupFailure: Missing required setting"
     assert _game_error_line("Error: bad value\nmore\n") == "Error: bad value"
     assert _game_error_line("renpy.game.FullRestartException\nmore\n") == "renpy.game.FullRestartException"
 

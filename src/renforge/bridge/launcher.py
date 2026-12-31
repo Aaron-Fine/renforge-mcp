@@ -1018,10 +1018,14 @@ def _game_error_line(summary: str) -> str:
         start = first + 1
         while start < len(raw) and (raw[start][:1].isspace() or frame.match(raw[start])):
             start += 1
+    if first is not None and start < len(raw):
+        # Whatever its name (StartupFailure, KeyboardInterrupt), the first line
+        # after the frames is the exception; its message may go on below it.
+        return lines[start]
     exceptions = [line for line in lines[start:]
                   if re.match(r"^(?:[A-Za-z_][\w.]*(?:Error|Exception|Exit)\b|(?:Exception|Error)(?::|$))", line)]
     if exceptions:
-        return exceptions[0] if first is not None else exceptions[-1]
+        return exceptions[-1]
     return lines[-1] if lines else ""
 
 
